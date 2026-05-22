@@ -1,0 +1,93 @@
+const http = require('http');
+const WebSocket = require('ws');
+
+const wss = new WebSocket.Server({ noServer: true });
+
+let activeSocket = null;
+let waitingRequest = null;
+
+wss.on('connection', ws => {
+    console.log('Web app connected.');
+    activeSocket = ws;
+
+    if (waitingRequest) {
+        console.log('Found waiting request, sending code to web app.');
+        const { code } = waitingRequest;
+        activeSocket.send(JSON.stringify({ type: 'execute', payload: code }));
+        // CORRECTED: Do NOT set waitingRequest to null here. This is the race condition.
+    }
+
+    ws.on('message', message => {
+        try {
+            const data = JSON.parse(message);
+            if (data.type === 'log' && waitingRequest) {
+                waitingRequest.res.write(data.payload + '\n');
+            } else if (data.type === 'eot' && waitingRequest) {
+                console.log('Execution finished, closing curl connection.');
+                waitingRequest.res.end('\n--- End of Transmission ---\n');
+                // CORRECTED: Only nullify the request after the job is fully complete.
+                waitingRequest = null;
+            }
+        } catch (e) {
+            console.error("Error processing message from client:", e);
+        }
+    });
+
+    ws.on('close', () => {
+        console.log('Web app disconnected.');
+        activeSocket = null;
+        if (waitingRequest) {
+            waitingRequest.res.writeHead(503, { 'Content-Type': 'text/plain' });
+            waitingRequest.res.end('Error: Web app disconnected during execution.');
+            waitingRequest = null;
+        }
+    });
+});
+
+const server = http.createServer((req, res) => {
+    if (req.url === '/run' && req.method === 'POST') {
+        if (waitingRequest) {
+            res.writeHead(429, { 'Content-Type': 'text/plain' });
+            res.end('Server is busy with another request.');
+            return;
+        }
+
+        let body = '';
+        req.on('data', chunk => { body += chunk.toString(); });
+        req.on('end', () => {
+            console.log('Received curl request.');
+            let code = body;
+            try {
+                const decoded = Buffer.from(body, 'base64').toString('utf8');
+                if (decoded.includes('async') || decoded.includes('runtime')) {
+                    code = decoded;
+                }
+            } catch (e) {}
+            
+            waitingRequest = { code, res };
+            res.writeHead(200, { 'Content-Type': 'text/plain', 'Transfer-Encoding': 'chunked' });
+
+            if (activeSocket) {
+                console.log('Web app connected, sending code.');
+                activeSocket.send(JSON.stringify({ type: 'execute', payload: code.trim() }));
+            } else {
+                console.log('Web app not connected, waiting for connection.');
+                res.write('Waiting for web app to connect...\n');
+            }
+        });
+    } else {
+        res.writeHead(404);
+        res.end();
+    }
+});
+
+server.on('upgrade', (request, socket, head) => {
+    wss.handleUpgrade(request, socket, head, ws => {
+        wss.emit('connection', ws, request);
+    });
+});
+
+const PORT = 8080;
+server.listen(PORT, () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+});
