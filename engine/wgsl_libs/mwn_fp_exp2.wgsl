@@ -19,7 +19,7 @@ fn mwn_fp_exp2(a: MWN, ln2_fp: MWN) -> MWN {
     // Calculate 2^i (the integer power)
     var power_of_2: MWN;
     for(var i:u32=0u; i<LIMB_COUNT; i=i+1u){ power_of_2.limbs[i] = 0u; }
-    let shift = integer_part;
+    let shift = FP_BITS + integer_part;
     if (shift < LIMB_COUNT * 32u) {
         let word_shift = shift / 32u;
         let bit_shift = shift % 32u;
@@ -40,8 +40,8 @@ fn mwn_fp_exp2(a: MWN, ln2_fp: MWN) -> MWN {
     }
 
     // --- Embedded FP Multiply: term = fract_part * ln2_fp ---
-    let DOUBLE_LIMB_COUNT = LIMB_COUNT * 2u;
-    var full_prod_term: array<u32, 16>;
+    const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
+    var full_prod_term: array<u32, DOUBLE_LIMB_COUNT>;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i=i+1u) { full_prod_term[i] = 0u; }
     for (var i: u32 = 0u; i < LIMB_COUNT; i=i+1u) {
         var carry: u32 = 0u;
@@ -103,7 +103,7 @@ fn mwn_fp_exp2(a: MWN, ln2_fp: MWN) -> MWN {
     }
 
     // --- Embedded FP Multiply: result = power_of_2 * approx_2f ---
-    var full_prod_final: array<u32, 16>;
+    var full_prod_final: array<u32, DOUBLE_LIMB_COUNT>;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i=i+1u) { full_prod_final[i] = 0u; }
     for (var i: u32 = 0u; i < LIMB_COUNT; i=i+1u) {
         var carry: u32 = 0u;

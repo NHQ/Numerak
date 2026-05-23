@@ -2,8 +2,13 @@
 import { processRegistry } from './ProcessRegistry.js';
 
 export class GraphCompiler {
-    constructor(runtime) {
+    constructor(runtime, options = {}) {
         this.runtime = runtime;
+        this.options = {
+            limbCount: 8,
+            fpBits: 128,
+            ...options
+        };
     }
 
     compile(graph) {
@@ -128,7 +133,7 @@ export class GraphCompiler {
         const WORKGROUP_SIZE = 256;
 
         // Definitive, correct assembly of the final shader string.
-        const final_wgsl = `\n${workgroup_declarations}\n\nconst LIMB_COUNT: u32 = 8u;\nconst FP_BITS: u32 = 128u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nstruct DoubleMWN { limbs: array<u32, 16> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n\n    let thread_idx = local_id.x;\n    let job_id = workgroup_id.x;\n\n${main_body}\n}\n`;
+        const final_wgsl = `\n${workgroup_declarations}\n\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n\n    let thread_idx = local_id.x;\n    let job_id = workgroup_id.x;\n\n${main_body}\n}\n`;
         console.log("--- BEGIN GENERATED WGSL ---");
         console.log(final_wgsl);
         console.log("--- END GENERATED WGSL ---");

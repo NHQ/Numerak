@@ -7,8 +7,8 @@
 
 fn mwn_fp_multiply(a: MWN, b: MWN) -> MWN {
     // Step 1: Full multiplication (a * b) into a double-width intermediate
-    let DOUBLE_LIMB_COUNT = LIMB_COUNT * 2u;
-    var full_product: array<u32, 16>; // Max supported size (512-bit)
+    const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
+    var full_product: array<u32, DOUBLE_LIMB_COUNT>;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i = i + 1u) {
         full_product[i] = 0u;
     }

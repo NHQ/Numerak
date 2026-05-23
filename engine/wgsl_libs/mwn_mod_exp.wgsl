@@ -5,8 +5,8 @@
 // struct MWN { limbs: array<u32, LIMB_COUNT> }
 
 fn multiply_and_reduce(a_in: MWN, b_in: MWN, mod_in: MWN) -> MWN {
-    let DOUBLE_LIMB_COUNT = LIMB_COUNT * 2u;
-    var full_product: array<u32, 16>; // Hardcoded array bounds to 16
+    const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
+    var full_product: array<u32, DOUBLE_LIMB_COUNT>;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i=i+1u) { full_product[i] = 0u; }
 
     for (var i: u32 = 0u; i < LIMB_COUNT; i = i + 1u) {

@@ -8,8 +8,8 @@
 
 fn mwn_fp_divide(a: MWN, b: MWN) -> MWN {
     // Step 1: Pre-shift the numerator left by FP_BITS into a double-width intermediate.
-    let DOUBLE_LIMB_COUNT = LIMB_COUNT * 2u;
-    var num: array<u32, 16>; // Max supported size (512-bit)
+    const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
+    var num: array<u32, DOUBLE_LIMB_COUNT>;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i = i + 1u) { num[i] = 0u; }
 
     let word_shift = FP_BITS / 32u;
@@ -34,7 +34,7 @@ fn mwn_fp_divide(a: MWN, b: MWN) -> MWN {
     }
 
     // Step 2: Perform division: double-width `num` by single-width `b`.
-    var quotient: array<u32, 16>;
+    var quotient: array<u32, DOUBLE_LIMB_COUNT>;
     var remainder: MWN;
     for (var i: u32 = 0u; i < DOUBLE_LIMB_COUNT; i=i+1u) { quotient[i] = 0u; }
     for (var i: u32 = 0u; i < LIMB_COUNT; i=i+1u) { remainder.limbs[i] = 0u; }
@@ -57,9 +57,14 @@ fn mwn_fp_divide(a: MWN, b: MWN) -> MWN {
 
         // Compare remainder and denominator
         var rem_ge_den = true;
-        for (var j: i32 = i32(LIMB_COUNT) - 1; j >= 0; j=j-1) {
-            if (remainder.limbs[j] < b.limbs[j]) { rem_ge_den = false; break; }
-            if (remainder.limbs[j] > b.limbs[j]) { break; }
+        if (rem_carry == 1u) {
+            // If the shifted remainder overflowed 256 bits, it is definitely >= b
+            rem_ge_den = true;
+        } else {
+            for (var j: i32 = i32(LIMB_COUNT) - 1; j >= 0; j=j-1) {
+                if (remainder.limbs[j] < b.limbs[j]) { rem_ge_den = false; break; }
+                if (remainder.limbs[j] > b.limbs[j]) { break; }
+            }
         }
 
         if (rem_ge_den) {
