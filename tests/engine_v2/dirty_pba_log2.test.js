@@ -2,7 +2,6 @@
 // Verifies that the DirtyPbaLog2Process can correctly find the MSB of multiple dirty PBAs in a single batch.
 // Also measures performance of the reduce and log2 stages.
 
-(async () => {
     function runTest() {
         return new Promise(async (resolveTest, rejectTest) => {
             try {
@@ -85,6 +84,10 @@
             setTimeout(startTests, 100);
         }
     }
+        const isReady = await window.runtimeReadyPromise;
+    if (!isReady) {
+        test.fail("Runtime initialization failed.");
+    }else{
+      startTests()
+    }
 
-    return startTests();
-})();
