@@ -190,5 +190,7 @@ export class Numerak {
     }
 }
 
-window.NumerakGraph = NumerakGraph;
-window.Numerak = Numerak;
+if (typeof window !== 'undefined') {
+    window.NumerakGraph = NumerakGraph;
+    window.Numerak = Numerak;
+}
