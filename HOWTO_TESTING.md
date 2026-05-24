@@ -23,37 +23,33 @@ The testing harness relies on four core pillars:
 
 The goal of a robust test is to mathematically prove a GPU kernel works by blasting it with thousands of randomized inputs and comparing the results against native CPU calculations.
 
-*(Reference `tests/engine_v2/robust_mwn_test.js` for the complete implementation of this pattern.)*
+*(Reference `tests/engine_v2/graph_chain_test.js` for the complete implementation of this pattern.)*
 
-### Step 1: Define the Process Node
-Create a class that extends `Process`. This node acts as the entry point for your GPU logic.
-*   **Declare Dependencies:** List the standard libraries your WGSL will use. The compiler will automatically fetch and inject them.
-    ```javascript
-    this.libs = ['mwn_add.wgsl', 'mwn_multiply.wgsl'];
-    ```
-*   **Define Bindings:** Specify your input and output memory layouts. Always use unbounded arrays (`array<u32>`) and mark them as `is_batched: true` so the engine allocates the correct memory size for mass parallelism.
-    ```javascript
-    getResources() {
-        return {
-            bindings: [
-                { name: 'a_val', role: 'input', access: 'read', dataType: 'array<u32>', is_batched: true },
-                { name: 'results', role: 'output', access: 'read_write', dataType: 'array<u32>', is_batched: true } 
-            ],
-            libs: this.libs
-        };
-    }
-    ```
+### Step 1: Use the NumerakGraph Builder API
+Do **not** write bespoke `Process` wrapper classes inside your test files. Instead, use the high-level Builder API which automatically leverages the Standard Library.
+```javascript
+const { NumerakGraph, Numerak } = await import('../../numerak.js');
+const builder = new NumerakGraph();
 
-### Step 2: Write the Batched WGSL
-When writing the execution string via `getExecutionWGSL()`, **you must account for parallel execution**. 
-Every thread (job) reads from the same flat memory buffer. You must offset your reads and writes using the `job_id`:
-```wgsl
-let input_offset = job_id * LIMB_COUNT;
-var a_mwn: MWN;
-for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-    a_mwn.limbs[i] = ${resource_map.get('a_val')}[input_offset + i];
+// Chain nodes together!
+const sum_out = builder.add(builder.input('fuzz_a'), builder.input('fuzz_b'));
+const final_out = builder.fpMultiply(sum_out, builder.input('fuzz_c'));
+
+const graph = builder.nodes;
+const finalOutputId = final_out.id;
+```
+
+### Step 2: Understanding Positional I/O Mapping (Under the Hood)
+When the Builder API constructs the `graph`, it generates JSON objects using a strict positional array syntax. The Engine uses this array order to map external memory buffers (`fuzz_a`) to the Process's internal bindings (`input_0`, `input_1`).
+```javascript
+{
+    id: 'fpMultiply_0',
+    process: 'MWNFPMultiplyProcess',
+    inputs: ['add_0_out', 'fuzz_c'], // Maps 'add_0_out' to input_0, 'fuzz_c' to input_1
+    outputs: 'fpMultiply_0_out'      // Maps internal output_0 to 'fpMultiply_0_out'
 }
 ```
+*Note: Always use Arrays for `inputs` and Strings for `outputs`.*
 
 ### Step 3: Format the Inputs
 The WebGPU engine expects flat `Uint32Array` buffers. If your data generator gives you an array of `MultiWordNumber` objects, you must flatten them into a single contiguous array where each job's limbs are appended sequentially.

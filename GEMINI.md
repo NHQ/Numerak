@@ -36,3 +36,10 @@ The following shaders represent the current, correct, and canonical implementati
 To run any test and verify the correctness of the system, use the following command, replacing the test file name as needed:
 
 `base64 -i Numerak/tests/webgpu/pba_orchestrator_v2_test.js | curl -d @- -X POST http://localhost:8080/run`
+
+## Λ_Level_2_Objectives
+
+The Numerak Graph Engine is currently migrating to a "Level 2" architecture capable of sustaining high-performance orchestration. The primary goals are:
+1.  **Persistent Kernels & Continuous Data Injection:** Implement pipeline caching and reuse `device.queue.writeBuffer` to dispatch new inputs without recompiling the monolithic WGSL kernel.
+2.  **On-the-Fly Optimizations & Cross-GPU Clustering:** Introduce a Graph Optimizer middleware to execute AST-style optimizations (constant folding, redundancy elimination) on the serialized JSON graph prior to compilation, and enable splitting the graph for distributed compute.
+3.  **Megakernel Branching (Opcode-driven Virtual Machine):** Transition the `GraphCompiler` from generating sequential pipelines to a true Opcode VM where a massive `switch(opcode)` evaluates branch logic within a single persistent Megakernel.

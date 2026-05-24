@@ -22,102 +22,17 @@
             const BATCH_SIZE = 128;
 
             test.log('2. Defining Process Nodes...');
-
-            // Process 1: A + B = Sum
-            class AddProcess extends Process {
-                constructor() {
-                    super('AddProcess');
-                    this.libs = ['mwn_fp_add.wgsl']; // Assuming mwn_fp_add or we can just use normal mwn_add
-                    // Let's use mwn_add.wgsl (integer addition)
-                }
-                getResources() {
-                    return {
-                        bindings: [
-                            { name: 'a_val', role: 'input', access: 'read', dataType: 'array<u32>', is_batched: true },
-                            { name: 'b_val', role: 'input', access: 'read', dataType: 'array<u32>', is_batched: true },
-                            { name: 'sum_result', role: 'output', access: 'read_write', dataType: 'array<u32>', is_batched: true } 
-                        ],
-                        libs: ['mwn_add.wgsl']
-                    };
-                }
-                getExecutionWGSL(resource_map) {
-                    return `
-    if (thread_idx == 0u) {
-        let input_offset_add = job_id * LIMB_COUNT;
-        var a_mwn: MWN;
-        var b_mwn: MWN;
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            a_mwn.limbs[i] = ${resource_map.get('a_val')}[input_offset_add + i];
-            b_mwn.limbs[i] = ${resource_map.get('b_val')}[input_offset_add + i];
-        }
-        let sum = mwn_add(a_mwn, b_mwn);
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            ${resource_map.get('sum_result')}[input_offset_add + i] = sum.limbs[i];
-        }
-    }
-`;
-                }
-            }
-
-            // Process 2: Sum * C = Final Result
-            class MultiplyProcess extends Process {
-                constructor() {
-                    super('MultiplyProcess');
-                }
-                getResources() {
-                    return {
-                        bindings: [
-                            { name: 'sum_result', role: 'input', access: 'read_write', dataType: 'array<u32>', is_batched: true },
-                            { name: 'c_val', role: 'input', access: 'read', dataType: 'array<u32>', is_batched: true },
-                            { name: 'final_result', role: 'output', access: 'read_write', dataType: 'array<u32>', is_batched: true } 
-                        ],
-                        libs: ['mwn_double_multiply.wgsl', 'mwn_multiply.wgsl'] // Integer multiply
-                    };
-                }
-                getExecutionWGSL(resource_map) {
-                    return `
-    if (thread_idx == 0u) {
-        let input_offset_mul = job_id * LIMB_COUNT;
-        var sum_mwn: MWN;
-        var c_mwn: MWN;
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            sum_mwn.limbs[i] = ${resource_map.get('sum_result')}[input_offset_mul + i];
-            c_mwn.limbs[i] = ${resource_map.get('c_val')}[input_offset_mul + i];
-        }
-        let product = mwn_multiply(sum_mwn, c_mwn);
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            ${resource_map.get('final_result')}[input_offset_mul + i] = product.limbs[i];
-        }
-    }
-`;
-                }
-            }
-
-            processRegistry.register('AddProcess', AddProcess);
-            processRegistry.register('MultiplyProcess', MultiplyProcess);
-            test.pass('Processes defined and registered.');
+            // Import the new Builder API
+            const { NumerakGraph } = await import('../../numerak.js');
+            test.pass('Processes defined and registered (via numerak.js standard library).');
 
             test.log('3. Generating graph and data...');
-            const graph = [
-                {
-                    id: 'node_add',
-                    process: 'AddProcess',
-                    inputs: {
-                        'a_val': 'fuzz_a',
-                        'b_val': 'fuzz_b'
-                    },
-                    params: {}
-                },
-                {
-                    id: 'node_mul',
-                    process: 'MultiplyProcess',
-                    inputs: {
-                        'sum_result': 'sum_result', // This correctly pipes the output of node 1 to node 2
-                        'c_val': 'fuzz_c'
-                    },
-                    params: {}
-                }
-            ];
+            
+            const builder = new NumerakGraph();
+            const sum_out = builder.add(builder.input('fuzz_a'), builder.input('fuzz_b'));
+            const final_out = builder.mul(sum_out, builder.input('fuzz_c'));
+            const graph = builder.nodes;
+            const finalOutputId = final_out.id;
 
             const fuzz_a = [];
             const fuzz_b = [];
@@ -158,7 +73,8 @@
             };
 
             const testPromise = new Promise((resolve, reject) => {
-                const job_id = engine.exec(graph, inputs, 'node_mul', BATCH_SIZE);
+                // Execute using the dynamically generated final output ID
+                const job_id = engine.exec(graph, inputs, finalOutputId, BATCH_SIZE);
                 test.pass(`Graph dispatched to WebGPU engine (Job ID: ${job_id}).`);
 
                 engine.on(job_id, (err, results) => {
@@ -174,7 +90,7 @@
             
             let successCount = 0;
                 for (let i = 0; i < BATCH_SIZE; i++) {
-                    const gpu_result_array = results[i].final_result;
+                    const gpu_result_array = results[i][finalOutputId];
                     const tc = test_cases[i];
 
                     // MultiWordNumber CPU Math Ground Truth: (A + B) * C
@@ -184,7 +100,7 @@
 
                     // GPU Output
                     const offset = i * LIMB_COUNT;
-                    const gpu_result_limbs = results[i].final_result.slice(offset, offset + LIMB_COUNT);
+                    const gpu_result_limbs = results[i][finalOutputId].slice(offset, offset + LIMB_COUNT);
                     const gpu_result_mwn = new MultiWordNumber(Array.from(gpu_result_limbs), LIMB_COUNT);
 
                     if (gpu_result_mwn.compareTo(expected_cpu) !== 0) {

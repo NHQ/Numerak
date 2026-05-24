@@ -18,9 +18,19 @@ export class GraphCompiler {
         
         const final_node = sorted_nodes[sorted_nodes.length - 1];
         const final_output_resource = final_node.process.getResources().bindings.find(b => b.role === 'output');
+        
+        const internal_name = resource_map.get(`${final_node.id}.${final_output_resource.name}`);
+        let external_id_str = '';
+        for (const [ext_id, b] of bindings.entries()) {
+            if (b.internal_name === internal_name) {
+                external_id_str = ext_id;
+                break;
+            }
+        }
+
         const final_output_var = {
-            name: resource_map.get(`${final_node.id}.${final_output_resource.name}`),
-            external_id: final_output_resource.name
+            name: internal_name,
+            external_id: external_id_str
         };
 
         return { wgsl, bindings, uniforms, final_output_var };
@@ -32,10 +42,11 @@ export class GraphCompiler {
 
     _allocateResources(sorted_nodes) {
         const resource_map = new Map();
-        const bindings = new Map();
+        const bindings = new Map(); // Keyed by external_id
         const uniforms = new Map();
         const workgroup_vars = new Map();
         const required_libs = new Set();
+        let binding_gen_id = 0;
 
         for (const node of sorted_nodes) {
             const resources = node.process.getResources();
@@ -45,13 +56,40 @@ export class GraphCompiler {
             }
 
             if (resources.bindings) {
-                for (const binding of resources.bindings) {
-                    const logical_name = `${node.id}.${binding.name}`;
-                    resource_map.set(logical_name, binding.name);
-                    if (!bindings.has(binding.name)) {
-                        bindings.set(binding.name, { ...binding, external_id: node.inputs[binding.name] || binding.name });
+                const inputBindings = resources.bindings.filter(b => b.role === 'input');
+                const outputBindings = resources.bindings.filter(b => b.role === 'output');
+
+                const resolveExternalId = (nodeMapping, bindingsList, binding, index) => {
+                    if (!nodeMapping) return `${node.id}_${binding.name}`; // Auto UUID fallback
+                    if (Array.isArray(nodeMapping)) {
+                        return nodeMapping[index] || `${node.id}_${binding.name}`;
                     }
-                }
+                    if (typeof nodeMapping === 'string' && bindingsList.length === 1) {
+                        return nodeMapping;
+                    }
+                    if (typeof nodeMapping === 'object') {
+                        return nodeMapping[binding.name] || `${node.id}_${binding.name}`;
+                    }
+                    return `${node.id}_${binding.name}`;
+                };
+
+                inputBindings.forEach((binding, idx) => {
+                    const ext_id = resolveExternalId(node.inputs, inputBindings, binding, idx);
+                    if (!bindings.has(ext_id)) {
+                        bindings.set(ext_id, { ...binding, external_id: ext_id, internal_name: `var_${binding_gen_id++}` });
+                    }
+                    const logical_name = `${node.id}.${binding.name}`;
+                    resource_map.set(logical_name, bindings.get(ext_id).internal_name);
+                });
+
+                outputBindings.forEach((binding, idx) => {
+                    const ext_id = resolveExternalId(node.outputs, outputBindings, binding, idx);
+                    if (!bindings.has(ext_id)) {
+                        bindings.set(ext_id, { ...binding, external_id: ext_id, internal_name: `var_${binding_gen_id++}` });
+                    }
+                    const logical_name = `${node.id}.${binding.name}`;
+                    resource_map.set(logical_name, bindings.get(ext_id).internal_name);
+                });
             }
             
             if (resources.uniforms) {
@@ -118,8 +156,8 @@ export class GraphCompiler {
 
         let binding_declarations = '';
         let binding_counter = 0;
-        for (const [name, binding] of bindings.entries()) {
-            binding_declarations += `@group(0) @binding(${binding_counter++}) var<storage, ${binding.access}> ${name}: ${binding.dataType};\n`;
+        for (const [ext_id, binding] of bindings.entries()) {
+            binding_declarations += `@group(0) @binding(${binding_counter++}) var<storage, ${binding.access}> ${binding.internal_name}: ${binding.dataType};\n`;
         }
         for (const [name, uniform] of uniforms.entries()) {
             binding_declarations += `@group(0) @binding(${binding_counter++}) var<uniform> ${name}: ${uniform.dataType};\n`;

@@ -1,27 +1,194 @@
-class Numerak {
-    constructor(engine) {
-        this.engine = engine;
-    }
+// Numerak/numerak.js
+/**
+ * High-level Builder API for Numerak Engine V2
+ */
+import { NumerakEngineV2 } from './engine_v2.js';
+import { processRegistry } from './engine/ProcessRegistry.js';
+import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
+import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
+import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
+import { MWNFPCeilProcess } from './engine/processes/MWNFPCeilProcess.js';
+import { MWNExpProcess } from './engine/processes/MWNExpProcess.js';
+import { MWNFPMultiplyProcess } from './engine/processes/MWNFPMultiplyProcess.js';
+import { MWNFPDivideProcess } from './engine/processes/MWNFPDivideProcess.js';
+import { MWNFPExp2Process } from './engine/processes/MWNFPExp2Process.js';
+import { MWNModMultiplyProcess } from './engine/processes/MWNModMultiplyProcess.js';
+import { MWNModExpProcess } from './engine/processes/MWNModExpProcess.js';
+import { MWNFPDynamicExpScaleProcess } from './engine/processes/MWNFPDynamicExpScaleProcess.js';
 
-    async log2(input, num_limbs = 4, fractional_limbs = 2) {
-        return this.engine.log2(input, num_limbs, fractional_limbs);
-    }
+// Pre-register standard libraries
+processRegistry.register('MWNAddProcess', MWNAddProcess);
+processRegistry.register('MWNMultiplyProcess', MWNMultiplyProcess);
+processRegistry.register('MWNFPRoundProcess', MWNFPRoundProcess);
+processRegistry.register('MWNFPCeilProcess', MWNFPCeilProcess);
+processRegistry.register('MWNExpProcess', MWNExpProcess);
+processRegistry.register('MWNFPMultiplyProcess', MWNFPMultiplyProcess);
+processRegistry.register('MWNFPDivideProcess', MWNFPDivideProcess);
+processRegistry.register('MWNFPExp2Process', MWNFPExp2Process);
+processRegistry.register('MWNModMultiplyProcess', MWNModMultiplyProcess);
+processRegistry.register('MWNModExpProcess', MWNModExpProcess);
+processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
 
-    async srm_log2(input, num_limbs = 4, fractional_limbs = 2) {
-        return this.engine.srm_log2(input, num_limbs, fractional_limbs);
-    }
-
-    async pow(base, exp) {
-        return this.engine.pow(base, exp);
-    }
-
-    async multiply(x, y) {
-        return this.engine.multiply(x, y);
-    }
-
-    async square(n) {
-        return this.engine.square(n);
+export class TensorRef {
+    constructor(id) {
+        this.id = id;
     }
 }
 
+export class NumerakGraph {
+    constructor() {
+        this.nodes = [];
+        this.nodeCounter = 0;
+        this.constants = {};
+    }
+
+    _generateNodeId(prefix) {
+        return `${prefix}_${this.nodeCounter++}`;
+    }
+
+    _resolveId(tensor) {
+        if (tensor instanceof TensorRef) return tensor.id;
+        if (typeof tensor === 'string') return tensor;
+        
+        // Handle raw Numbers or BigInts as constants
+        if (typeof tensor === 'number' || typeof tensor === 'bigint') {
+            const id = `const_${this.nodeCounter++}`;
+            this.constants[id] = BigInt(tensor);
+            return id;
+        }
+        
+        throw new Error(`Invalid tensor input: ${typeof tensor}. Expected TensorRef, String, Number, or BigInt.`);
+    }
+
+    add(tensorA, tensorB) {
+        const nodeId = this._generateNodeId('add');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNAddProcess', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    mul(tensorA, tensorB) {
+        const nodeId = this._generateNodeId('mul');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNMultiplyProcess', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpRound(tensorA) {
+        const nodeId = this._generateNodeId('fpRound');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'MWNFPRoundProcess', inputs: [idA], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpCeil(tensorA) {
+        const nodeId = this._generateNodeId('fpCeil');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'MWNFPCeilProcess', inputs: [idA], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    exp(base, exponent) {
+        const nodeId = this._generateNodeId('exp');
+        const idA = this._resolveId(base);
+        const idB = this._resolveId(exponent);
+        this.nodes.push({ id: nodeId, process: 'MWNExpProcess', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpMultiply(tensorA, tensorB) {
+        const nodeId = this._generateNodeId('fpMultiply');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNFPMultiplyProcess', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpDivide(tensorA, tensorB) {
+        const nodeId = this._generateNodeId('fpDivide');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNFPDivideProcess', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpExp2(tensorA, ln2Fp) {
+        const nodeId = this._generateNodeId('fpExp2');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(ln2Fp);
+        this.nodes.push({ id: nodeId, process: 'MWNFPExp2Process', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    modMultiply(tensorA, tensorB, modulus) {
+        const nodeId = this._generateNodeId('modMultiply');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        const idC = this._resolveId(modulus);
+        this.nodes.push({ id: nodeId, process: 'MWNModMultiplyProcess', inputs: [idA, idB, idC], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    modExp(base, exponent, modulus) {
+        const nodeId = this._generateNodeId('modExp');
+        const idA = this._resolveId(base);
+        const idB = this._resolveId(exponent);
+        const idC = this._resolveId(modulus);
+        this.nodes.push({ id: nodeId, process: 'MWNModExpProcess', inputs: [idA, idB, idC], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpDynamicExpScale(nVal, ratio, offset, ln2Fp) {
+        const nodeId = this._generateNodeId('fpDynamicExpScale');
+        const idA = this._resolveId(nVal);
+        const idB = this._resolveId(ratio);
+        const idC = this._resolveId(offset);
+        const idD = this._resolveId(ln2Fp);
+        this.nodes.push({ id: nodeId, process: 'MWNFPDynamicExpScaleProcess', inputs: [idA, idB, idC, idD], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+    
+    // Allows users to inject external data pointers (e.g. 'fuzz_a')
+    input(external_id) {
+        return new TensorRef(external_id);
+    }
+}
+
+export class Numerak {
+    static async compute(runtime, graph, dataInputs = {}, batchSize = 1) {
+        const engine = new NumerakEngineV2(runtime, { limbCount: 8, fpBits: 128 });
+        
+        // --- SYNTACTIC SUGAR FOR CONSTANTS ---
+        // Dynamically compile constants into engine-sized Uint32Arrays
+        const finalInputs = { ...dataInputs };
+        if (graph.constants) {
+            for (const [id, value] of Object.entries(graph.constants)) {
+                if (!finalInputs[id]) {
+                    const limbCount = engine.compiler.options.limbCount;
+                    const buffer = new Uint32Array(limbCount);
+                    for (let i = 0; i < limbCount; i++) {
+                        buffer[i] = Number((value >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                    }
+                    finalInputs[id] = buffer;
+                }
+            }
+        }
+
+        // Find the final output tensor ID (assuming it's the last node's output)
+        const finalNode = graph.nodes[graph.nodes.length - 1];
+        const finalOutputId = finalNode.outputs;
+        
+        return new Promise((resolve, reject) => {
+            const jobId = engine.exec(graph.nodes, finalInputs, finalOutputId, batchSize);
+            engine.on(jobId, (err, result) => {
+                if (err) reject(err);
+                else resolve(result);
+            });
+        });
+    }
+}
+
+window.NumerakGraph = NumerakGraph;
 window.Numerak = Numerak;
