@@ -19,7 +19,6 @@ export class MWNFPExp2Process extends Process {
     getExecutionWGSL(resource_map) {
         return `
     if (thread_idx == 0u) {
-        let input_offset = job_id * LIMB_COUNT;
         var a_mwn: MWN;
         var b_mwn: MWN;
         for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {

@@ -198,6 +198,32 @@ export class NumerakGraph {
         this.nodes.push({ id: nodeId, process: 'MWNFPDynamicExpScaleProcess', inputs: [idA, idB, idC, idD], outputs: `${nodeId}_out` });
         return new TensorRef(`${nodeId}_out`);
     }
+
+    // --- High-Level Orchestration Macros ---
+    
+    fpTaylorExp(x, terms = 15) {
+        // e^x = 1 + x + x^2/2! + x^3/3! + ...
+        // Requires AFP precision injected or defaults to 128-bit shift if not available via global
+        const one_fp = 1n << 128n; // Assuming FP_BITS = 128
+        let result = one_fp;
+        let term = x;
+        result = this.add(result, term);
+        
+        for (let i = 2; i <= terms; i++) {
+            term = this.fpMultiply(term, x);
+            const i_fp = BigInt(i) << 128n;
+            term = this.fpDivide(term, i_fp);
+            result = this.add(result, term);
+        }
+        return result;
+    }
+
+    fpTaylorExp2(x, terms = 15) {
+        // 2^x = e^{x \ln(2)}
+        const ln2_fp = 235865763225513294137944142764154484399n; // ln(2) * 2^128
+        const x_ln2 = this.fpMultiply(x, ln2_fp);
+        return this.fpTaylorExp(x_ln2, terms);
+    }
     
     // Allows users to inject external data pointers (e.g. 'fuzz_a')
     input(external_id) {
