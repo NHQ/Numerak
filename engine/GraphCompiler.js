@@ -14,7 +14,7 @@ export class GraphCompiler {
     compile(graph, batchSize = 1) {
         const sorted_nodes = this._linearSort(graph);
         const { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
-        const wgsl = this._generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize);
+        const { final_wgsl, uses_intra_op } = this._generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize);
         
         const final_node = sorted_nodes[sorted_nodes.length - 1];
         const final_output_resource = final_node.process.getResources(final_node.params || {}).bindings.find(b => b.role === 'output');
@@ -29,7 +29,7 @@ export class GraphCompiler {
             }
         }
 
-        return { wgsl, heap_map, uniforms, final_output_var, heap_gen_id };
+        return { final_wgsl, heap_map, uniforms, final_output_var, heap_gen_id, uses_intra_op };
     }
 
     _linearSort(graph) {
@@ -67,14 +67,16 @@ export class GraphCompiler {
                     const ext_id = resolveExternalId(nodeMapping, bindingsList, binding, idx);
                     if (!heap_map.has(ext_id)) {
                         const size = binding.size || 1;
-                        heap_map.set(ext_id, { ...binding, external_id: ext_id, heap_index: heap_gen_id, logical_names: [] });
+                        heap_map.set(ext_id, { ...binding, external_id: ext_id, heap_index: heap_gen_id, logical_names: [], size: size });
                         heap_gen_id += size;
                     }
                     const logical_name = `${node.id}.${binding.name}`;
-                    heap_map.get(ext_id).logical_names.push(logical_name);
-                    const heap_idx = heap_map.get(ext_id).heap_index;
+                    const heap_info = heap_map.get(ext_id);
+                    heap_info.logical_names.push(logical_name);
+                    const heap_idx = heap_info.heap_index;
+                    const size = heap_info.size;
                     // Return the WGSL offset expression for this variable
-                    resource_map.set(logical_name, `(${heap_idx}u * BATCH_SIZE * LIMB_COUNT + job_id * LIMB_COUNT)`);
+                    resource_map.set(logical_name, `(${heap_idx}u * BATCH_SIZE * LIMB_COUNT + job_id * ${size}u * LIMB_COUNT)`);
                 };
 
                 inputBindings.forEach((binding, idx) => processBinding(binding, idx, node.inputs, inputBindings));
@@ -104,6 +106,11 @@ export class GraphCompiler {
     }
 
     _generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize) {
+        let uses_intra_op = false;
+        for (const node of sorted_nodes) {
+            if (node.process.is_intra_op_parallel) uses_intra_op = true;
+        }
+
         let main_body = '';
         for (const node of sorted_nodes) {
             const node_resource_map = new Map();
@@ -129,7 +136,9 @@ export class GraphCompiler {
 
             main_body += `\n// --- Process: ${node.process.name} ---\n`;
             main_body += node.process.getExecutionWGSL(node_resource_map);
-            main_body += `\nworkgroupBarrier();\n`;
+            if (uses_intra_op) {
+                main_body += `\nworkgroupBarrier();\n`;
+            }
         }
 
         let std_lib_code = '';
@@ -158,8 +167,27 @@ export class GraphCompiler {
 
         const WORKGROUP_SIZE = 256;
 
-        const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n\n    let thread_idx = local_id.x;\n    let job_id = workgroup_id.x;\n\n${main_body}\n}\n`;
+        let thread_mapping = ``;
+        if (uses_intra_op) {
+            thread_mapping = `
+    let thread_idx = local_id.x;
+    let job_id = workgroup_id.x;
+`;
+        } else {
+            thread_mapping = `
+    let global_job_id = workgroup_id.x * ${WORKGROUP_SIZE}u + local_id.x;
+    if (global_job_id >= BATCH_SIZE) { return; }
+    let job_id = global_job_id;
+    let thread_idx = 0u; // Force to 0 to trigger sequential single-thread processes
+`;
+        }
+
+        const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n${thread_mapping}\n${main_body}\n}\n`;
         
-        return final_wgsl;
+        console.log("=== DEBUG WGSL ===");
+        console.log(final_wgsl);
+        console.log("==================");
+
+        return { final_wgsl, uses_intra_op };
     }
 }

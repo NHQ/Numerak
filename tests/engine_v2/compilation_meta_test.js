@@ -46,8 +46,7 @@ try {
                 // We do not need to call the functions. Merely importing them forces
                 // the WebGPU compiler to parse and strictly validate their syntax.
                 return `
-    let output_offset = job_id * LIMB_COUNT;
-    ${resource_map.get('results')}[output_offset] = 42u;
+            HEAP[${resource_map.get('results')}] = 42u;
 `;
             }
         }
@@ -71,17 +70,17 @@ try {
             const jobId = engine.exec(graph, execution_inputs, 'meta_node', BATCH_SIZE);
             engine.on(jobId, (err, results) => {
                 if (err) return reject(new Error(`Engine execution failed: ${err.message}`));
-                resolve(results[0].results);
+                resolve(results);
             });
         });
 
-        const flatResultData = await testPromise;
+        const results_array = await testPromise;
 
-        if (flatResultData && flatResultData[0] === 42) {
+        if (results_array && results_array[0].results[0] === 42) {
             test.pass(`   [MASSIVE SUCCESS] WebGPU engine successfully parsed and compiled all ${allLibraries.length} libraries simultaneously!`);
             test.pass("\nMETA COMPILATION TEST COMPLETED SUCCESSFULLY.");
         } else {
-            test.fail(`   [CRITICAL FAILURE] Verification failed. Expected 42, got ${flatResultData ? flatResultData[0] : 'undefined'}`);
+            test.fail(`   [CRITICAL FAILURE] Verification failed. Expected 42, got ${results_array ? results_array[0].results[0] : 'undefined'}`);
         }
     }
 } catch (e) {

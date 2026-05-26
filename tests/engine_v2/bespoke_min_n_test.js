@@ -48,8 +48,8 @@ try {
     var root_mwn: MWN;
     var target_mwn: MWN;
     for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-        root_mwn.limbs[i] = ${resource_map.get('root')}[i];
-        target_mwn.limbs[i] = ${resource_map.get('target_val')}[i];
+        root_mwn.limbs[i] = HEAP[${resource_map.get('root')} + i];
+        target_mwn.limbs[i] = HEAP[${resource_map.get('target_val')} + i];
     }
 
     // --- Core Calculation ---
@@ -68,9 +68,8 @@ try {
     let final_result = mwn_subtract(target_mwn, product);
 
     // Write the 8 limbs of the resulting MWN to the output buffer.
-    let output_offset = job_id * LIMB_COUNT;
     for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-        ${resource_map.get('results')}[output_offset + i] = final_result.limbs[i];
+        HEAP[${resource_map.get('results')} + i] = final_result.limbs[i];
     }
 `;
             }
@@ -102,11 +101,11 @@ try {
             engine.on(jobId, (err, results) => {
                 if (err) return reject(new Error(`Engine execution failed: ${err.message}`));
                 // The result is a flat array of u32s. We need to parse it.
-                resolve(results[0].results);
+                resolve(results);
             });
         });
 
-        const flatResultData = await testPromise;
+        const results_array = await testPromise;
         test.pass('Graph execution complete.');
 
         test.log('4. Finding minimum result on CPU...');
@@ -114,8 +113,7 @@ try {
         let bestN = -1;
 
         for (let n = 0; n < BATCH_SIZE; n++) {
-            const offset = n * 8;
-            const resultLimbs = flatResultData.slice(offset, offset + 8);
+            const resultLimbs = results_array[n].results;
             const resultMwn = MWN_CPU.fromLimbs(resultLimbs);
 
             // For this problem, we assume the "minimum" is the smallest positive result.

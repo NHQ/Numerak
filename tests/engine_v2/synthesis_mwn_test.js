@@ -81,19 +81,17 @@ try {
                 return `
     var a_mwn: MWN;
     var b_mwn: MWN;
-    let input_offset = job_id * LIMB_COUNT;
     for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-        a_mwn.limbs[i] = ${resource_map.get('a_val')}[input_offset + i];
-        b_mwn.limbs[i] = ${resource_map.get('b_val')}[input_offset + i];
+        a_mwn.limbs[i] = HEAP[${resource_map.get('a_val')} + i];
+        b_mwn.limbs[i] = HEAP[${resource_map.get('b_val')} + i];
     }
 
     let sum = mwn_add(a_mwn, b_mwn);
     let diff = mwn_subtract(a_mwn, b_mwn);
     let final_result = mwn_multiply(sum, diff);
 
-    let output_offset = job_id * LIMB_COUNT;
     for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-        ${resource_map.get('results')}[output_offset + i] = final_result.limbs[i];
+        HEAP[${resource_map.get('results')} + i] = final_result.limbs[i];
     }
 `;
             }
@@ -118,11 +116,11 @@ try {
             const jobId = engine.exec(graph, execution_inputs, 'synthesis_node', BATCH_SIZE);
             engine.on(jobId, (err, results) => {
                 if (err) return reject(new Error(`Engine execution failed: ${err.message}`));
-                resolve(results[0].results);
+                resolve(results);
             });
         });
 
-        const flatResultData = await testPromise;
+        const results_array = await testPromise;
         test.pass(`   GPU batch computation complete.`);
 
         // --- 4. Validate ---
@@ -149,8 +147,7 @@ try {
             cpu_result.normalize();
             
             // GPU Output
-            const offset = i * LIMB_COUNT;
-            const gpu_result_limbs = flatResultData.slice(offset, offset + LIMB_COUNT);
+            const gpu_result_limbs = results_array[i].results;
             const gpu_mwn = new MultiWordNumber(gpu_result_limbs, LIMB_COUNT);
 
             // Validation

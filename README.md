@@ -57,10 +57,10 @@ cat tests/repl/matmul_test.js | node repl.js
 ```
 
 **Method B: The Base64 Curl Pipeline**
-Alternatively, for CI/CD or lightweight execution, pipe a script into base64 and POST it directly to the socket server's `/run` endpoint (be sure to include quotes around the URI):
+Alternatively, for CI/CD or lightweight execution, pipe a script into base64 and POST it directly to the socket server's `/run` endpoint:
 ```bash
 base64 -i tests/repl/matmul_test.js | curl -d @- -X POST "http://localhost:8080/run"
 ```
 
 ---
-*Numerak: Synthesizing the fabric of irrational constants.*
+*Numerak: Synthesizing the fabric of irrational constants (astrolarge numbers)*
