@@ -1,5 +1,7 @@
 const http = require('http');
 const WebSocket = require('ws');
+const fs = require('fs');
+const path = require('path');
 
 const wss = new WebSocket.Server({ noServer: true });
 
@@ -73,6 +75,48 @@ const server = http.createServer((req, res) => {
             } else {
                 console.log('Web app not connected, waiting for connection.');
                 res.write('Waiting for web app to connect...\n');
+            }
+        });
+    } else if (req.method === 'GET') {
+        const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
+        let filePath = '.' + parsedUrl.pathname;
+        if (filePath === './') {
+            filePath = './automated_shader_test.html';
+        }
+        
+        const extname = String(path.extname(filePath)).toLowerCase();
+        const mimeTypes = {
+            '.html': 'text/html',
+            '.js': 'text/javascript',
+            '.css': 'text/css',
+            '.json': 'application/json',
+            '.png': 'image/png',
+            '.jpg': 'image/jpg',
+            '.wgsl': 'text/plain',
+            '.md': 'text/markdown',
+            '.txt': 'text/plain'
+        };
+        
+        const contentType = mimeTypes[extname] || 'application/octet-stream';
+        
+        fs.readFile(filePath, (error, content) => {
+            if (error) {
+                if(error.code == 'ENOENT') {
+                    res.writeHead(404, { 'Content-Type': 'text/plain' });
+                    res.end('404 Not Found', 'utf-8');
+                } else {
+                    res.writeHead(500);
+                    res.end('Sorry, check with the site admin for error: '+error.code+' ..\n');
+                }
+            } else {
+                res.writeHead(200, { 
+                    'Content-Type': contentType,
+                    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+                    'Pragma': 'no-cache',
+                    'Expires': '0',
+                    'Surrogate-Control': 'no-store'
+                });
+                res.end(content, 'utf-8');
             }
         });
     } else {
