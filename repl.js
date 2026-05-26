@@ -16,17 +16,26 @@ import('./numerak.js').then(({ NumerakGraph }) => {
     // Inject the local builder into the context
     r.context.builder = new NumerakGraph();
     
+    // Inject AFP
+    const AstrolargeFixedPointAdapter = require('./afp.js');
+    r.context.AstrolargeFixedPointAdapter = AstrolargeFixedPointAdapter;
+    r.context.afp = new AstrolargeFixedPointAdapter({ precision: 128 });
+    
     // Inject the RPC compute function
     r.context.compute = async (tensorRef) => {
         return new Promise((resolve, reject) => {
+            // Run Tree-Shaking Optimizer
+            const execGraph = r.context.builder.optimize([tensorRef.id], { treeShake: true });
+            
             // Serialize Graph AST
             const payload = JSON.stringify({
                 isNumerakRpc: true,
                 async: true,
                 runtime: "rpc",
-                nodes: r.context.builder.nodes,
-                constants: r.context.builder.constants,
-                nodeCounter: r.context.builder.nodeCounter,
+                nodes: execGraph.nodes,
+                constants: execGraph.constants,
+                options: execGraph.options,
+                nodeCounter: execGraph.nodeCounter,
                 finalOutputId: tensorRef.id
             }, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
 
@@ -52,14 +61,21 @@ import('./numerak.js').then(({ NumerakGraph }) => {
                         return resolve();
                     }
                     
+                    let parsedResult = undefined;
                     const lines = data.split('\n');
                     for (const line of lines) {
                         if (line.includes('--- Final Report ---')) break;
                         if (line.trim() !== '') {
                             console.log(line);
                         }
+                        if (line.includes('GPU Result:')) {
+                            const match = line.match(/GPU Result:\s*(-?[0-9]+)/);
+                            if (match) {
+                                parsedResult = BigInt(match[1]);
+                            }
+                        }
                     }
-                    resolve();
+                    resolve(parsedResult);
                 });
             });
 

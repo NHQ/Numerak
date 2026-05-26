@@ -11,29 +11,25 @@ export class GraphCompiler {
         };
     }
 
-    compile(graph) {
+    compile(graph, batchSize = 1) {
         const sorted_nodes = this._linearSort(graph);
-        const { bindings, uniforms, workgroup_vars, resource_map, required_libs } = this._allocateResources(sorted_nodes);
-        const wgsl = this._generateWGSL(sorted_nodes, bindings, uniforms, workgroup_vars, resource_map, required_libs);
+        const { heap_map, uniforms, workgroup_vars, resource_map, required_libs } = this._allocateResources(sorted_nodes);
+        const wgsl = this._generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize);
         
         const final_node = sorted_nodes[sorted_nodes.length - 1];
         const final_output_resource = final_node.process.getResources().bindings.find(b => b.role === 'output');
         
-        const internal_name = resource_map.get(`${final_node.id}.${final_output_resource.name}`);
-        let external_id_str = '';
-        for (const [ext_id, b] of bindings.entries()) {
-            if (b.internal_name === internal_name) {
-                external_id_str = ext_id;
+        let final_output_var = null;
+        const final_logical = `${final_node.id}.${final_output_resource.name}`;
+        
+        for (const [ext_id, h] of heap_map.entries()) {
+            if (h.logical_names && h.logical_names.includes(final_logical)) {
+                final_output_var = { external_id: ext_id, heap_index: h.heap_index };
                 break;
             }
         }
 
-        const final_output_var = {
-            name: internal_name,
-            external_id: external_id_str
-        };
-
-        return { wgsl, bindings, uniforms, final_output_var };
+        return { wgsl, heap_map, uniforms, final_output_var };
     }
 
     _linearSort(graph) {
@@ -42,11 +38,11 @@ export class GraphCompiler {
 
     _allocateResources(sorted_nodes) {
         const resource_map = new Map();
-        const bindings = new Map(); // Keyed by external_id
+        const heap_map = new Map(); // Keyed by external_id
         const uniforms = new Map();
         const workgroup_vars = new Map();
         const required_libs = new Set();
-        let binding_gen_id = 0;
+        let heap_gen_id = 0;
 
         for (const node of sorted_nodes) {
             const resources = node.process.getResources();
@@ -60,36 +56,27 @@ export class GraphCompiler {
                 const outputBindings = resources.bindings.filter(b => b.role === 'output');
 
                 const resolveExternalId = (nodeMapping, bindingsList, binding, index) => {
-                    if (!nodeMapping) return `${node.id}_${binding.name}`; // Auto UUID fallback
-                    if (Array.isArray(nodeMapping)) {
-                        return nodeMapping[index] || `${node.id}_${binding.name}`;
-                    }
-                    if (typeof nodeMapping === 'string' && bindingsList.length === 1) {
-                        return nodeMapping;
-                    }
-                    if (typeof nodeMapping === 'object') {
-                        return nodeMapping[binding.name] || `${node.id}_${binding.name}`;
-                    }
+                    if (!nodeMapping) return `${node.id}_${binding.name}`;
+                    if (Array.isArray(nodeMapping)) return nodeMapping[index] || `${node.id}_${binding.name}`;
+                    if (typeof nodeMapping === 'string' && bindingsList.length === 1) return nodeMapping;
+                    if (typeof nodeMapping === 'object') return nodeMapping[binding.name] || `${node.id}_${binding.name}`;
                     return `${node.id}_${binding.name}`;
                 };
 
-                inputBindings.forEach((binding, idx) => {
-                    const ext_id = resolveExternalId(node.inputs, inputBindings, binding, idx);
-                    if (!bindings.has(ext_id)) {
-                        bindings.set(ext_id, { ...binding, external_id: ext_id, internal_name: `var_${binding_gen_id++}` });
+                const processBinding = (binding, idx, nodeMapping, bindingsList) => {
+                    const ext_id = resolveExternalId(nodeMapping, bindingsList, binding, idx);
+                    if (!heap_map.has(ext_id)) {
+                        heap_map.set(ext_id, { ...binding, external_id: ext_id, heap_index: heap_gen_id++, logical_names: [] });
                     }
                     const logical_name = `${node.id}.${binding.name}`;
-                    resource_map.set(logical_name, bindings.get(ext_id).internal_name);
-                });
+                    heap_map.get(ext_id).logical_names.push(logical_name);
+                    const heap_idx = heap_map.get(ext_id).heap_index;
+                    // Return the WGSL offset expression for this variable
+                    resource_map.set(logical_name, `(${heap_idx}u * BATCH_SIZE * LIMB_COUNT + job_id * LIMB_COUNT)`);
+                };
 
-                outputBindings.forEach((binding, idx) => {
-                    const ext_id = resolveExternalId(node.outputs, outputBindings, binding, idx);
-                    if (!bindings.has(ext_id)) {
-                        bindings.set(ext_id, { ...binding, external_id: ext_id, internal_name: `var_${binding_gen_id++}` });
-                    }
-                    const logical_name = `${node.id}.${binding.name}`;
-                    resource_map.set(logical_name, bindings.get(ext_id).internal_name);
-                });
+                inputBindings.forEach((binding, idx) => processBinding(binding, idx, node.inputs, inputBindings));
+                outputBindings.forEach((binding, idx) => processBinding(binding, idx, node.outputs, outputBindings));
             }
             
             if (resources.uniforms) {
@@ -111,10 +98,10 @@ export class GraphCompiler {
                 }
             }
         }
-        return { bindings, uniforms, workgroup_vars, resource_map, required_libs };
+        return { heap_map, uniforms, workgroup_vars, resource_map, required_libs };
     }
 
-    _generateWGSL(sorted_nodes, bindings, uniforms, workgroup_vars, resource_map, required_libs) {
+    _generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize) {
         let main_body = '';
         for (const node of sorted_nodes) {
             const node_resource_map = new Map();
@@ -144,7 +131,6 @@ export class GraphCompiler {
         }
 
         let std_lib_code = '';
-        console.log("--- Compiler: Required Libraries ---", required_libs);
         for (const lib_name of required_libs) {
             if (this.runtime.wgsl_libs[lib_name]) {
                 std_lib_code += this.runtime.wgsl_libs[lib_name] + '\n';
@@ -152,13 +138,13 @@ export class GraphCompiler {
                 throw new Error(`Required WGSL library '${lib_name}' not found in runtime.`);
             }
         }
-        console.log("--- Compiler: Generated std_lib_code ---", std_lib_code);
 
         let binding_declarations = '';
         let binding_counter = 0;
-        for (const [ext_id, binding] of bindings.entries()) {
-            binding_declarations += `@group(0) @binding(${binding_counter++}) var<storage, ${binding.access}> ${binding.internal_name}: ${binding.dataType};\n`;
-        }
+        
+        // Only ONE binding for HEAP
+        binding_declarations += `@group(0) @binding(${binding_counter++}) var<storage, read_write> HEAP: array<u32>;\n`;
+        
         for (const [name, uniform] of uniforms.entries()) {
             binding_declarations += `@group(0) @binding(${binding_counter++}) var<uniform> ${name}: ${uniform.dataType};\n`;
         }
@@ -170,11 +156,8 @@ export class GraphCompiler {
 
         const WORKGROUP_SIZE = 256;
 
-        // Definitive, correct assembly of the final shader string.
-        const final_wgsl = `\n${workgroup_declarations}\n\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n\n    let thread_idx = local_id.x;\n    let job_id = workgroup_id.x;\n\n${main_body}\n}\n`;
-        console.log("--- BEGIN GENERATED WGSL ---");
-        console.log(final_wgsl);
-        console.log("--- END GENERATED WGSL ---");
+        const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n\n    let thread_idx = local_id.x;\n    let job_id = workgroup_id.x;\n\n${main_body}\n}\n`;
+        
         return final_wgsl;
     }
 }

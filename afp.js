@@ -161,3 +161,7 @@ class AstrolargeFixedPointAdapter {
 if (typeof window !== 'undefined') {
     window.AstrolargeFixedPointAdapter = AstrolargeFixedPointAdapter;
 }
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = AstrolargeFixedPointAdapter;
+}

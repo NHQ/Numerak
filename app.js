@@ -1,0 +1,153 @@
+// Numerak/app.js
+
+import { NumerakEngineV2 } from './engine_v2.js';
+import { TestDataGenerator } from './test_data_generator.js';
+import { initWebGPU, runtime } from './runtime_init.js';
+import { processRegistry } from './engine/ProcessRegistry.js';
+import { Process } from './engine/processes/Process.js';
+import { PbaReduceProcess } from './engine/processes/PbaReduceProcess.js';
+import { DebugPassthroughProcess } from './engine/processes/DebugPassthroughProcess.js';
+import { Reporter } from './testing/Reporter.js';
+
+// --- Create a global promise that resolves when the runtime is ready ---
+let resolveRuntimeReady;
+window.runtimeReadyPromise = new Promise(resolve => {
+    resolveRuntimeReady = resolve;
+});
+
+// --- Test Harness Class (The Nexus) ---
+class TestHarness {
+    constructor() {
+        this.socket = null;
+        this.connect();
+    }
+
+    connect() {
+        this.socket = new WebSocket('ws://localhost:8080');
+        this.socket.onopen = () => console.log("WebSocket connection established.");
+        this.socket.onclose = () => {
+            console.log("WebSocket connection closed. Reconnecting in 2 seconds...");
+            setTimeout(() => this.connect(), 2000);
+        };
+        this.socket.onmessage = (event) => this.handleMessage(event);
+        this.socket.onerror = (error) => console.error(`WebSocket Error: ${error.message}`);
+    }
+
+    async handleMessage(event) {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'execute') {
+            this.runTest(msg.payload);
+        }
+    }
+
+    createTestInterface(reporter) {
+        const sendLog = (type, message) => {
+            const timestamp = Math.round(performance.now() - reporter.startTime);
+            if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+                const payload = `[${type.toUpperCase()}] [${timestamp}ms] ${message}`;
+                this.socket.send(JSON.stringify({ type: 'log', payload }));
+            }
+            const consoleMethod = type === 'success' ? 'log' : type;
+            console[consoleMethod] ? console[consoleMethod](message) : console.log(message);
+        };
+
+        return {
+            log: (message) => { reporter.log(message); sendLog('log', message); },
+            pass: (message) => { reporter.pass(message); sendLog('success', message); },
+            fail: (message) => { reporter.fail(message); sendLog('error', message); },
+            warn: (message) => { reporter.warn(message); sendLog('warn', message); },
+            error: (message) => { reporter.error(message); sendLog('error', message); }
+        };
+    }
+
+    async runTest(scriptContent) {
+        const reporter = new Reporter('Dynamic Test');
+        const testInterface = this.createTestInterface(reporter);
+        
+        try {
+            let isRpc = false;
+            let rpcPayload = null;
+            try {
+                if (scriptContent.trim().startsWith('{')) {
+                    rpcPayload = JSON.parse(scriptContent, (k, v) => (typeof v === 'string' && v.endsWith('n') && /^[0-9]+n$/.test(v)) ? BigInt(v.slice(0, -1)) : v);
+                    if (rpcPayload.isNumerakRpc) isRpc = true;
+                }
+            } catch(e) {}
+
+            if (isRpc) {
+                const { NumerakGraph, Numerak } = await import('./numerak.js?t=' + Date.now());
+                const builder = new NumerakGraph(rpcPayload.options);
+                builder.nodes = rpcPayload.nodes;
+                builder.constants = rpcPayload.constants;
+                builder.nodeCounter = rpcPayload.nodeCounter;
+                
+                class MWN_CPU {
+                    constructor(v = 0n) { this.v = BigInt(v); }
+                    toLimbs() {
+                        const l = [];
+                        let temp = this.v;
+                        for (let i = 0; i < 8; i++) {
+                            l.push(Number(temp & 0xFFFFFFFFn));
+                            temp >>= 32n;
+                        }
+                        return l;
+                    }
+                    static fromLimbs(l) { let v = 0n; for (let i = 0; i < l.length; i++) v += BigInt(l[i]) << BigInt(i * 32); return new MWN_CPU(v); }
+                }
+
+                const execution_inputs = {};
+                for (const [key, val] of Object.entries(rpcPayload.constants || {})) {
+                    execution_inputs[key] = new MWN_CPU(val).toLimbs();
+                }
+                
+                const results = await Numerak.compute(runtime, builder, execution_inputs, 1);
+                
+                const gpuResultArray = results[0][rpcPayload.finalOutputId];
+                const gpuValue = MWN_CPU.fromLimbs(gpuResultArray);
+                
+                testInterface.pass("GPU Result: " + gpuValue.v.toString());
+            } else {
+                const testFunction = new Function('runtime', 'test', `return (async (runtime, test) => { ${scriptContent} })(runtime, test);`);
+                await testFunction(runtime, testInterface);
+            }
+        } catch (e) {
+            testInterface.fail(`FATAL HARNESS ERROR: An uncaught exception occurred. ${e.message}\n${e.stack}`);
+        } finally {
+            const finalReport = reporter.digest();
+            const reportJson = JSON.stringify(finalReport, null, 2);
+            
+//            console.log(reportJson);
+            if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+                this.socket.send(JSON.stringify({ type: 'log', payload: `--- Final Report ---\n${reportJson}` }));
+                setTimeout(e => this.socket.send(JSON.stringify({ type: 'eot' })), 50);
+            }
+        }
+    }
+}
+
+// --- Global Scope Setup ---
+async function main() {
+    window.NumerakEngineV2 = NumerakEngineV2;
+    window.TestDataGenerator = TestDataGenerator;
+    window.runtime = runtime;
+    window.processRegistry = processRegistry;
+    window.Process = Process;
+
+    const success = await initWebGPU(runtime);
+    if (!success) {
+        console.error("Fatal: WebGPU Runtime initialization failed.");
+        resolveRuntimeReady(false);
+        return;
+    }
+
+    processRegistry.register('pba_reduce', PbaReduceProcess);
+    processRegistry.register('debug_passthrough', DebugPassthroughProcess);
+    
+    console.log("Numerak App and Engines Loaded. Runtime is initialized.");
+
+    new TestHarness();
+    
+    resolveRuntimeReady(true);
+}
+
+main();

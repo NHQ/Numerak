@@ -36,10 +36,11 @@ export class TensorRef {
 }
 
 export class NumerakGraph {
-    constructor() {
+    constructor(options = { limbCount: 8, fpBits: 128 }) {
         this.nodes = [];
         this.nodeCounter = 0;
         this.constants = {};
+        this.options = options;
     }
 
     _generateNodeId(prefix) {
@@ -58,6 +59,54 @@ export class NumerakGraph {
         }
         
         throw new Error(`Invalid tensor input: ${typeof tensor}. Expected TensorRef, String, Number, or BigInt.`);
+    }
+
+    optimize(targetIds, options = {}) {
+        if (!options.treeShake) return this;
+        
+        const requiredNodeIds = new Set();
+        const requiredConstants = new Set();
+        
+        const getNodeByOutput = (outId) => {
+            return this.nodes.find(n => {
+                if (Array.isArray(n.outputs)) return n.outputs.includes(outId);
+                if (typeof n.outputs === 'string') return n.outputs === outId;
+                if (typeof n.outputs === 'object') return Object.values(n.outputs).includes(outId);
+                return false;
+            });
+        };
+
+        const trace = (targetId) => {
+            if (this.constants[targetId]) {
+                requiredConstants.add(targetId);
+                return;
+            }
+            const node = getNodeByOutput(targetId);
+            if (node) {
+                if (requiredNodeIds.has(node.id)) return;
+                requiredNodeIds.add(node.id);
+                const inputs = Array.isArray(node.inputs) ? node.inputs : Object.values(node.inputs || {});
+                for (const inputId of inputs) {
+                    trace(inputId);
+                }
+            }
+        };
+
+        for (const targetId of targetIds) {
+            trace(targetId);
+        }
+
+        const optimizedGraph = new NumerakGraph(this.options);
+        optimizedGraph.nodes = this.nodes.filter(n => requiredNodeIds.has(n.id));
+        
+        for (const [k, v] of Object.entries(this.constants)) {
+            if (requiredConstants.has(k)) {
+                optimizedGraph.constants[k] = v;
+            }
+        }
+        
+        optimizedGraph.nodeCounter = this.nodeCounter;
+        return optimizedGraph;
     }
 
     add(tensorA, tensorB) {
@@ -158,7 +207,8 @@ export class NumerakGraph {
 
 export class Numerak {
     static async compute(runtime, graph, dataInputs = {}, batchSize = 1) {
-        const engine = new NumerakEngineV2(runtime, { limbCount: 8, fpBits: 128 });
+        const engineOptions = graph.options || { limbCount: 8, fpBits: 128 };
+        const engine = new NumerakEngineV2(runtime, engineOptions);
         
         // --- SYNTACTIC SUGAR FOR CONSTANTS ---
         // Dynamically compile constants into engine-sized Uint32Arrays
