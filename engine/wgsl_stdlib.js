@@ -40,6 +40,7 @@ const libraryFiles = [
     'mwn_msb.wgsl',
     'mwn_multiply_word.wgsl',
     'mwn_multiply.wgsl',
+    'mwn_matMul.wgsl',
     'mwn_nand.wgsl',
     'mwn_nor.wgsl',
     'mwn_normalize.wgsl',

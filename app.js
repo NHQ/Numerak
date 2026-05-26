@@ -86,7 +86,8 @@ class TestHarness {
                     toLimbs() {
                         const l = [];
                         let temp = this.v;
-                        for (let i = 0; i < 8; i++) {
+                        const limbCount = rpcPayload.options.limbCount || 8;
+                        for (let i = 0; i < limbCount; i++) {
                             l.push(Number(temp & 0xFFFFFFFFn));
                             temp >>= 32n;
                         }
@@ -97,15 +98,24 @@ class TestHarness {
 
                 const execution_inputs = {};
                 for (const [key, val] of Object.entries(rpcPayload.constants || {})) {
-                    execution_inputs[key] = new MWN_CPU(val).toLimbs();
+                    if (Array.isArray(val)) {
+                        // Contiguous Tensor Array
+                        let flat_limbs = [];
+                        for (const tensor_val of val) {
+                            flat_limbs.push(...new MWN_CPU(tensor_val).toLimbs());
+                        }
+                        execution_inputs[key] = flat_limbs;
+                    } else {
+                        execution_inputs[key] = new MWN_CPU(val).toLimbs();
+                    }
                 }
                 
                 const results = await Numerak.compute(runtime, builder, execution_inputs, 1);
                 
                 const gpuResultArray = results[0][rpcPayload.finalOutputId];
-                const gpuValue = MWN_CPU.fromLimbs(gpuResultArray);
                 
-                testInterface.pass("GPU Result: " + gpuValue.v.toString());
+                // Return the raw buffer as a JSON string so REPL can parse matrices
+                testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)));
             } else {
                 const testFunction = new Function('runtime', 'test', `return (async (runtime, test) => { ${scriptContent} })(runtime, test);`);
                 await testFunction(runtime, testInterface);

@@ -74,6 +74,21 @@ import('./numerak.js').then(({ NumerakGraph }) => {
                                 parsedResult = BigInt(match[1]);
                             }
                         }
+                        if (line.includes('GPU_RAW_BUFFER:')) {
+                            const match = line.match(/GPU_RAW_BUFFER:(.*)/);
+                            if (match) {
+                                const arr = JSON.parse(match[1]);
+                                const targetLimbCount = execGraph.options.limbCount || 8;
+                                if (arr.length === targetLimbCount) {
+                                    // Backwards compatibility: Single MWN returns as BigInt
+                                    let v = 0n;
+                                    for (let i = 0; i < targetLimbCount; i++) v += BigInt(arr[i]) << BigInt(i * 32);
+                                    parsedResult = v;
+                                } else {
+                                    parsedResult = arr;
+                                }
+                            }
+                        }
                     }
                     resolve(parsedResult);
                 });

@@ -13,23 +13,23 @@ export class GraphCompiler {
 
     compile(graph, batchSize = 1) {
         const sorted_nodes = this._linearSort(graph);
-        const { heap_map, uniforms, workgroup_vars, resource_map, required_libs } = this._allocateResources(sorted_nodes);
+        const { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
         const wgsl = this._generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize);
         
         const final_node = sorted_nodes[sorted_nodes.length - 1];
-        const final_output_resource = final_node.process.getResources().bindings.find(b => b.role === 'output');
+        const final_output_resource = final_node.process.getResources(final_node.params || {}).bindings.find(b => b.role === 'output');
         
         let final_output_var = null;
         const final_logical = `${final_node.id}.${final_output_resource.name}`;
         
         for (const [ext_id, h] of heap_map.entries()) {
             if (h.logical_names && h.logical_names.includes(final_logical)) {
-                final_output_var = { external_id: ext_id, heap_index: h.heap_index };
+                final_output_var = { external_id: ext_id, heap_index: h.heap_index, size: h.size || 1 };
                 break;
             }
         }
 
-        return { wgsl, heap_map, uniforms, final_output_var };
+        return { wgsl, heap_map, uniforms, final_output_var, heap_gen_id };
     }
 
     _linearSort(graph) {
@@ -45,7 +45,7 @@ export class GraphCompiler {
         let heap_gen_id = 0;
 
         for (const node of sorted_nodes) {
-            const resources = node.process.getResources();
+            const resources = node.process.getResources(node.params || {});
             
             if (resources.libs) {
                 resources.libs.forEach(lib => required_libs.add(lib));
@@ -66,7 +66,9 @@ export class GraphCompiler {
                 const processBinding = (binding, idx, nodeMapping, bindingsList) => {
                     const ext_id = resolveExternalId(nodeMapping, bindingsList, binding, idx);
                     if (!heap_map.has(ext_id)) {
-                        heap_map.set(ext_id, { ...binding, external_id: ext_id, heap_index: heap_gen_id++, logical_names: [] });
+                        const size = binding.size || 1;
+                        heap_map.set(ext_id, { ...binding, external_id: ext_id, heap_index: heap_gen_id, logical_names: [] });
+                        heap_gen_id += size;
                     }
                     const logical_name = `${node.id}.${binding.name}`;
                     heap_map.get(ext_id).logical_names.push(logical_name);
@@ -98,14 +100,14 @@ export class GraphCompiler {
                 }
             }
         }
-        return { heap_map, uniforms, workgroup_vars, resource_map, required_libs };
+        return { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id };
     }
 
     _generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize) {
         let main_body = '';
         for (const node of sorted_nodes) {
             const node_resource_map = new Map();
-            const resources = node.process.getResources();
+            const resources = node.process.getResources(node.params || {});
             
             if (resources.bindings) {
                 resources.bindings.forEach(b => {

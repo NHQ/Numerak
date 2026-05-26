@@ -15,6 +15,7 @@ import { MWNFPExp2Process } from './engine/processes/MWNFPExp2Process.js';
 import { MWNModMultiplyProcess } from './engine/processes/MWNModMultiplyProcess.js';
 import { MWNModExpProcess } from './engine/processes/MWNModExpProcess.js';
 import { MWNFPDynamicExpScaleProcess } from './engine/processes/MWNFPDynamicExpScaleProcess.js';
+import { MWNMatMulProcess } from './engine/processes/MWNMatMulProcess.js';
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -28,6 +29,7 @@ processRegistry.register('MWNFPExp2Process', MWNFPExp2Process);
 processRegistry.register('MWNModMultiplyProcess', MWNModMultiplyProcess);
 processRegistry.register('MWNModExpProcess', MWNModExpProcess);
 processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
+processRegistry.register('MWNMatMulProcess', MWNMatMulProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -58,6 +60,12 @@ export class NumerakGraph {
             return id;
         }
         
+        // Handle contiguous arrays of BigInts as a single constant tensor
+        if (Array.isArray(tensor)) {
+            const id = `const_tensor_${this.nodeCounter++}`;
+            this.constants[id] = tensor.map(t => BigInt(t));
+            return id;
+        }
         throw new Error(`Invalid tensor input: ${typeof tensor}. Expected TensorRef, String, Number, or BigInt.`);
     }
 
@@ -147,6 +155,20 @@ export class NumerakGraph {
         return new TensorRef(`${nodeId}_out`);
     }
 
+    matMul(tensorA, tensorB, rowsA, colsA_rowsB, colsB) {
+        const nodeId = this._generateNodeId('matMul');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ 
+            id: nodeId, 
+            process: 'MWNMatMulProcess', 
+            inputs: [idA, idB], 
+            outputs: `${nodeId}_out`,
+            params: { rowsA, colsA_rowsB, colsB }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
     fpMultiply(tensorA, tensorB) {
         const nodeId = this._generateNodeId('fpMultiply');
         const idA = this._resolveId(tensorA);
@@ -225,6 +247,11 @@ export class NumerakGraph {
         return this.fpTaylorExp(x_ln2, terms);
     }
     
+    // Explicit macro to inject contiguous data structures
+    tensor(array_of_bigints) {
+        return new TensorRef(this._resolveId(array_of_bigints));
+    }
+    
     // Allows users to inject external data pointers (e.g. 'fuzz_a')
     input(external_id) {
         return new TensorRef(external_id);
@@ -243,11 +270,22 @@ export class Numerak {
             for (const [id, value] of Object.entries(graph.constants)) {
                 if (!finalInputs[id]) {
                     const limbCount = engine.compiler.options.limbCount;
-                    const buffer = new Uint32Array(limbCount);
-                    for (let i = 0; i < limbCount; i++) {
-                        buffer[i] = Number((value >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                    if (Array.isArray(value)) {
+                        const buffer = new Uint32Array(limbCount * value.length);
+                        for (let t = 0; t < value.length; t++) {
+                            const val = value[t];
+                            for (let i = 0; i < limbCount; i++) {
+                                buffer[t * limbCount + i] = Number((val >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                            }
+                        }
+                        finalInputs[id] = buffer;
+                    } else {
+                        const buffer = new Uint32Array(limbCount);
+                        for (let i = 0; i < limbCount; i++) {
+                            buffer[i] = Number((value >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                        }
+                        finalInputs[id] = buffer;
                     }
-                    finalInputs[id] = buffer;
                 }
             }
         }
