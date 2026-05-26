@@ -1,0 +1,9 @@
+{
+  "name": "numerak-remote-execution",
+  "version": "1.0.0",
+  "description": "WebSocket server for remote execution in the Numerak WebGPU environment.",
+  "main": "socket_server.js",
+  "dependencies": {
+    "ws": "^8.17.1"
+  }
+}
