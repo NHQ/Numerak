@@ -32,7 +32,7 @@ The engine is actively evolving towards a complete, persistent-memory Virtual Ma
 Numerak requires a browser environment to interface with the WebGPU API, alongside a Node.js process to build the AST graphs and execute test harnesses.
 
 ### 1. Start the Unified RPC Server
-The provided `socket_server.js` hosts both the static web frontend (which accesses the GPU) and a WebSocket bridge (which receives AST execution commands from Node.js scripts).
+The provided `socket_server.js` hosts both the static web frontend (which accesses the GPU) and a WebSocket bridge (which receives AST execution commands from Node.js scripts).  Clone the repo and ```npm install``` (there is only one dependency, the 'ws' module).
 
 ```bash
 node socket_server.js
