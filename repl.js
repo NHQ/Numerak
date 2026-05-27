@@ -22,7 +22,7 @@ import('./numerak.js').then(({ NumerakGraph }) => {
     r.context.afp = new AstrolargeFixedPointAdapter({ precision: 128 });
     
     // Inject the RPC compute function
-    r.context.compute = async (tensorRef) => {
+    r.context.compute = async (tensorRef, dataInputs = {}, batchSize = 1) => {
         return new Promise((resolve, reject) => {
             // Run Tree-Shaking Optimizer
             const execGraph = r.context.builder.optimize([tensorRef.id], { treeShake: true });
@@ -36,8 +36,16 @@ import('./numerak.js').then(({ NumerakGraph }) => {
                 constants: execGraph.constants,
                 options: execGraph.options,
                 nodeCounter: execGraph.nodeCounter,
-                finalOutputId: tensorRef.id
-            }, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v);
+                finalOutputId: tensorRef.id,
+                dataInputs: dataInputs,
+                batchSize: batchSize
+            }, (k, v) => {
+                if (typeof v === 'bigint') return v.toString() + 'n';
+                if (v instanceof Float64Array || v instanceof Float32Array || v instanceof Uint32Array) {
+                    return Array.from(v); // Convert typed arrays to regular arrays for JSON serialization
+                }
+                return v;
+            });
 
             const base64Payload = Buffer.from(payload).toString('base64');
 
@@ -79,7 +87,10 @@ import('./numerak.js').then(({ NumerakGraph }) => {
                             if (match) {
                                 const arr = JSON.parse(match[1]);
                                 const targetLimbCount = execGraph.options.limbCount || 8;
-                                if (arr.length === targetLimbCount) {
+                                // If batch size is larger than 1 or returned data is an object array, return as is
+                                if (batchSize > 1 || (arr.length > 0 && typeof arr[0] === 'object')) {
+                                    parsedResult = arr;
+                                } else if (arr.length === targetLimbCount) {
                                     // Backwards compatibility: Single MWN returns as BigInt
                                     let v = 0n;
                                     for (let i = 0; i < targetLimbCount; i++) v += BigInt(arr[i]) << BigInt(i * 32);

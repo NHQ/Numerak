@@ -16,6 +16,7 @@ import { MWNModMultiplyProcess } from './engine/processes/MWNModMultiplyProcess.
 import { MWNModExpProcess } from './engine/processes/MWNModExpProcess.js';
 import { MWNFPDynamicExpScaleProcess } from './engine/processes/MWNFPDynamicExpScaleProcess.js';
 import { MWNMatMulProcess } from './engine/processes/MWNMatMulProcess.js';
+import { MWNMatrixAddScalarProcess } from './engine/processes/MWNMatrixAddScalarProcess.js';
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -30,6 +31,7 @@ processRegistry.register('MWNModMultiplyProcess', MWNModMultiplyProcess);
 processRegistry.register('MWNModExpProcess', MWNModExpProcess);
 processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
 processRegistry.register('MWNMatMulProcess', MWNMatMulProcess);
+processRegistry.register('MWNMatrixAddScalarProcess', MWNMatrixAddScalarProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -169,6 +171,20 @@ export class NumerakGraph {
         return new TensorRef(`${nodeId}_out`);
     }
 
+    matrixAddScalar(tensorMatrix, tensorScalar, size) {
+        const nodeId = this._generateNodeId('matrixAddScalar');
+        const idA = this._resolveId(tensorMatrix);
+        const idB = this._resolveId(tensorScalar);
+        this.nodes.push({ 
+            id: nodeId, 
+            process: 'MWNMatrixAddScalarProcess', 
+            inputs: [idA, idB], 
+            outputs: `${nodeId}_out`,
+            params: { matrix_size: size, size: size } // Pass size for GraphCompiler and matrix_size for WGSL
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
     fpMultiply(tensorA, tensorB) {
         const nodeId = this._generateNodeId('fpMultiply');
         const idA = this._resolveId(tensorA);
@@ -271,18 +287,22 @@ export class Numerak {
                 if (!finalInputs[id]) {
                     const limbCount = engine.compiler.options.limbCount;
                     if (Array.isArray(value)) {
-                        const buffer = new Uint32Array(limbCount * value.length);
-                        for (let t = 0; t < value.length; t++) {
-                            const val = value[t];
-                            for (let i = 0; i < limbCount; i++) {
-                                buffer[t * limbCount + i] = Number((val >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                        const buffer = new Uint32Array(limbCount * value.length * batchSize);
+                        for (let b = 0; b < batchSize; b++) {
+                            for (let t = 0; t < value.length; t++) {
+                                const val = value[t];
+                                for (let i = 0; i < limbCount; i++) {
+                                    buffer[(b * value.length * limbCount) + (t * limbCount) + i] = Number((val >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                                }
                             }
                         }
                         finalInputs[id] = buffer;
                     } else {
-                        const buffer = new Uint32Array(limbCount);
-                        for (let i = 0; i < limbCount; i++) {
-                            buffer[i] = Number((value >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                        const buffer = new Uint32Array(limbCount * batchSize);
+                        for (let b = 0; b < batchSize; b++) {
+                            for (let i = 0; i < limbCount; i++) {
+                                buffer[(b * limbCount) + i] = Number((value >> BigInt(i * 32)) & 0xFFFFFFFFn);
+                            }
                         }
                         finalInputs[id] = buffer;
                     }

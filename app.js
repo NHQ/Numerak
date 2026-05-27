@@ -81,41 +81,25 @@ class TestHarness {
                 builder.constants = rpcPayload.constants;
                 builder.nodeCounter = rpcPayload.nodeCounter;
                 
-                class MWN_CPU {
-                    constructor(v = 0n) { this.v = BigInt(v); }
-                    toLimbs() {
-                        const l = [];
-                        let temp = this.v;
-                        const limbCount = rpcPayload.options.limbCount || 8;
-                        for (let i = 0; i < limbCount; i++) {
-                            l.push(Number(temp & 0xFFFFFFFFn));
-                            temp >>= 32n;
+                const execution_inputs = rpcPayload.dataInputs || {};
+                
+                const batchSize = rpcPayload.batchSize || 1;
+                const results = await Numerak.compute(runtime, builder, execution_inputs, batchSize);
+                
+                if (batchSize === 1) {
+                    const gpuResultArray = results[0][rpcPayload.finalOutputId];
+                    // Return the raw buffer as a JSON string so REPL can parse matrices
+                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)));
+                } else {
+                    let serializableResults = results.map(r => {
+                        let obj = { job_id: r.job_id };
+                        for (const key of Object.keys(r)) {
+                            if (key !== 'job_id') obj[key] = Array.from(r[key]);
                         }
-                        return l;
-                    }
-                    static fromLimbs(l) { let v = 0n; for (let i = 0; i < l.length; i++) v += BigInt(l[i]) << BigInt(i * 32); return new MWN_CPU(v); }
+                        return obj;
+                    });
+                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(serializableResults));
                 }
-
-                const execution_inputs = {};
-                for (const [key, val] of Object.entries(rpcPayload.constants || {})) {
-                    if (Array.isArray(val)) {
-                        // Contiguous Tensor Array
-                        let flat_limbs = [];
-                        for (const tensor_val of val) {
-                            flat_limbs.push(...new MWN_CPU(tensor_val).toLimbs());
-                        }
-                        execution_inputs[key] = flat_limbs;
-                    } else {
-                        execution_inputs[key] = new MWN_CPU(val).toLimbs();
-                    }
-                }
-                
-                const results = await Numerak.compute(runtime, builder, execution_inputs, 1);
-                
-                const gpuResultArray = results[0][rpcPayload.finalOutputId];
-                
-                // Return the raw buffer as a JSON string so REPL can parse matrices
-                testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)));
             } else {
                 const testFunction = new Function('runtime', 'test', `return (async (runtime, test) => { ${scriptContent} })(runtime, test);`);
                 await testFunction(runtime, testInterface);

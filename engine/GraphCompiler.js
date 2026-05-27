@@ -134,8 +134,9 @@ export class GraphCompiler {
                 });
             }
 
-            main_body += `\n// --- Process: ${node.process.name} ---\n`;
+            main_body += `\n// --- Process: ${node.process.name} ---\n{\n`;
             main_body += node.process.getExecutionWGSL(node_resource_map);
+            main_body += `\n}`;
             if (uses_intra_op) {
                 main_body += `\nworkgroupBarrier();\n`;
             }
