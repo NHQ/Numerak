@@ -4,6 +4,7 @@
  */
 import { NumerakEngineV2 } from './engine_v2.js';
 import { processRegistry } from './engine/ProcessRegistry.js';
+export { NumerakMathAPI } from './math_api.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';

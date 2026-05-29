@@ -9,7 +9,7 @@ console.log("          await compute(builder.add(123n, 456n))");
 console.log("==================================================\n");
 
 // Dynamically import numerak.js into the Node environment
-import('./numerak.js').then(({ NumerakGraph }) => {
+import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
     
     const r = repl.start({ prompt: 'numerak> ' });
     
