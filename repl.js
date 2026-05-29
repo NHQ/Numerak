@@ -114,6 +114,12 @@ import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
             req.end();
         });
     };
+
+    // Inject the high-level Math API with an RPC compute override
+    r.context.N = new NumerakMathAPI(null, { limbCount: 8, fpBits: 128 }, r.context.compute);
+    // Bind N's builder to the REPL's builder so they share AST nodes
+    r.context.N.builder = r.context.builder;
+
 }).catch(e => {
     console.error("Failed to start REPL. Could not load numerak.js locally:", e.message);
 });
