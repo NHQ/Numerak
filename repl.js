@@ -9,7 +9,7 @@ console.log("          await compute(builder.add(123n, 456n))");
 console.log("==================================================\n");
 
 // Dynamically import numerak.js into the Node environment
-import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
+import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
     
     const r = repl.start({ prompt: 'numerak> ' });
     
@@ -17,7 +17,8 @@ import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
     r.context.builder = new NumerakGraph();
     
     // Inject AFP
-    const AstrolargeFixedPointAdapter = require('./afp.js');
+    const afpModule = await import('./afp.js');
+    const AstrolargeFixedPointAdapter = afpModule.default || afpModule.AstrolargeFixedPointAdapter;
     r.context.AstrolargeFixedPointAdapter = AstrolargeFixedPointAdapter;
     r.context.afp = new AstrolargeFixedPointAdapter({ precision: 128 });
     
@@ -27,7 +28,6 @@ import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
             // Run Tree-Shaking Optimizer
             const execGraph = r.context.builder.optimize([tensorRef.id], { treeShake: true });
             
-            // Serialize Graph AST
             const payload = JSON.stringify({
                 isNumerakRpc: true,
                 async: true,
@@ -46,7 +46,7 @@ import('./numerak.js').then(({ NumerakGraph, NumerakMathAPI }) => {
                 }
                 return v;
             });
-
+            require('fs').writeFileSync('debug_rpc_payload.json', payload);
             const base64Payload = Buffer.from(payload).toString('base64');
 
             const options = {

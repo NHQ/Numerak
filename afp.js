@@ -1,4 +1,4 @@
-// afp.js - Astrolarge Fixed-Point Backend for PowerBinArray
+// afp.js - AstrolargeFixedPointAdapter Backend for PowerBinArray
 
 class AstrolargeFixedPointAdapter {
     constructor(options = {}) {
@@ -165,3 +165,5 @@ if (typeof window !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = AstrolargeFixedPointAdapter;
 }
+
+export default AstrolargeFixedPointAdapter;

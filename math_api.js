@@ -1,5 +1,5 @@
-// Numerak/math_api.js
 import { NumerakGraph, Numerak, TensorRef } from './numerak.js';
+import AstrolargeFixedPointAdapter from './afp.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -29,6 +29,43 @@ export class NumerakMathAPI {
         this.runtime = runtime;
         this.builder = new NumerakGraph(options);
         this.computeOverride = computeOverride;
+        this.goldenLog2Phi = null;
+        this.goldenC = null;
+    }
+
+    setConstants(precisionOrLog2Phi, cFp = null) {
+        if (typeof precisionOrLog2Phi === 'number') {
+            this._deriveGoldenConstants(precisionOrLog2Phi);
+        } else if (precisionOrLog2Phi && cFp) {
+            this.goldenLog2Phi = precisionOrLog2Phi instanceof BaseTensor ? precisionOrLog2Phi : this.fp(precisionOrLog2Phi);
+            this.goldenC = cFp instanceof BaseTensor ? cFp : this.fp(cFp);
+        }
+    }
+
+    _deriveGoldenConstants(fpBits) {
+        const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
+        
+        // phi = (1 + sqrt(5)) / 2
+        const sqrt5 = adapter.sqrt(adapter.fromInt(5n));
+        const phi = (adapter.fromInt(1n) + sqrt5) >> 1n;
+        const log2Phi = adapter.log2(phi);
+        
+        const log2_sqrt5 = adapter.log2(sqrt5);
+        // C = 2 - log2(sqrt(5)) / log2(phi)
+        // Wait, C_ultra_bigint = logPhi_G_res & FP_MASK in golden ladder
+        const logPhi_sqrt5 = adapter.div(log2_sqrt5, log2Phi);
+        const c_val = adapter.fromInt(2n) - logPhi_sqrt5;
+        // Keep fractional part only
+        const C_frac = c_val & ((1n << BigInt(fpBits)) - 1n);
+
+        this.goldenLog2Phi = this.fp(log2Phi);
+        this.goldenC = this.fp(C_frac);
+    }
+
+    _ensureGoldenConstants() {
+        if (!this.goldenLog2Phi || !this.goldenC) {
+            this._deriveGoldenConstants(this.builder.options.fpBits);
+        }
     }
 
     fp(data, options = {}) {
@@ -84,13 +121,27 @@ export class IntTensor extends BaseTensor {
             return new IntTensor(this.api, this.api.builder.matrixAddScalar(this.ref, otherTensor.ref, this.size), this.shape);
         }
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in IntTensor add");
-        return new IntTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref), this.shape);
+        return new IntTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+
+    sub(other) {
+        let otherTensor = other instanceof BaseTensor ? other : this.api.int(other);
+        if (this.size !== otherTensor.size) throw new Error("Shape mismatch in IntTensor sub");
+        return new IntTensor(this.api, this.api.builder.subtract(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
     mul(other) {
         let otherTensor = other instanceof BaseTensor ? other : this.api.int(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in IntTensor mul");
-        return new IntTensor(this.api, this.api.builder.mul(this.ref, otherTensor.ref), this.shape);
+        return new IntTensor(this.api, this.api.builder.mul(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+
+    square() {
+        return new IntTensor(this.api, this.api.builder.square(this.ref, this.size), this.shape);
+    }
+
+    pow(exponent) {
+        return new IntTensor(this.api, this.api.builder.pow(this.ref, exponent), this.shape);
     }
 
     modExp(exponent, modulus) {
@@ -98,12 +149,19 @@ export class IntTensor extends BaseTensor {
         let modT = modulus instanceof BaseTensor ? modulus : this.api.int(modulus);
         return new IntTensor(this.api, this.api.builder.modExp(this.ref, expT.ref, modT.ref), this.shape);
     }
+
+    T() {
+        if (this.shape.length !== 2) throw new Error("Transpose requires a 2D tensor");
+        const ref = this.api.builder.transpose(this.ref, this.shape[0], this.shape[1]);
+        return new IntTensor(this.api, ref, [this.shape[1], this.shape[0]]);
+    }
 }
 
 export class FPTensor extends BaseTensor {
-    constructor(api, ref, shape) {
+    constructor(api, ref, shape, fractionalBits = 64) {
         super(api, ref, shape);
         this.type = 'FP';
+        this.fractionalBits = fractionalBits;
     }
 
     add(other) {
@@ -112,13 +170,25 @@ export class FPTensor extends BaseTensor {
             return new FPTensor(this.api, this.api.builder.matrixAddScalar(this.ref, otherTensor.ref, this.size), this.shape);
         }
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor add");
-        return new FPTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref), this.shape);
+        return new FPTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+
+    sub(other) {
+        let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
+        if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor sub");
+        return new FPTensor(this.api, this.api.builder.subtract(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
     mul(other) {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor mul");
-        return new FPTensor(this.api, this.api.builder.fpMultiply(this.ref, otherTensor.ref), this.shape);
+        const ref = this.api.builder.fpMultiply(this.ref, otherTensor.ref, this.size);
+        return new FPTensor(this.api, ref, this.shape, this.fractionalBits);
+    }
+    
+    square() {
+        const ref = this.api.builder.fpSquare(this.ref, this.size);
+        return new FPTensor(this.api, ref, this.shape, this.fractionalBits);
     }
     
     div(other) {
@@ -139,6 +209,12 @@ export class FPTensor extends BaseTensor {
         const ref = this.api.builder.matMul(this.ref, other.ref, rowsA, colsA_rowsB, colsB);
         return new FPTensor(this.api, ref, [rowsA, colsB]);
     }
+
+    T() {
+        if (this.shape.length !== 2) throw new Error("Transpose requires a 2D tensor");
+        const ref = this.api.builder.transpose(this.ref, this.shape[0], this.shape[1]);
+        return new FPTensor(this.api, ref, [this.shape[1], this.shape[0]]);
+    }
     
     exp(exponent) {
         let otherTensor = exponent instanceof BaseTensor ? exponent : this.api.fp(exponent);
@@ -148,5 +224,27 @@ export class FPTensor extends BaseTensor {
     exp2(ln2Fp) {
         let otherTensor = ln2Fp instanceof BaseTensor ? ln2Fp : this.api.fp(ln2Fp);
         return new FPTensor(this.api, this.api.builder.fpExp2(this.ref, otherTensor.ref), this.shape);
+    }
+
+    log2(invLn2Fp) {
+        let otherTensor = invLn2Fp instanceof BaseTensor ? invLn2Fp : this.api.fp(invLn2Fp);
+        return new FPTensor(this.api, this.api.builder.fpLog2(this.ref, otherTensor.ref), this.shape);
+    }
+
+    gLog() {
+        this.api._ensureGoldenConstants();
+        // Since gExp(N) = phi^(N + C)
+        // gLog(V) = log_phi(V) - C = log2(V) / log2_phi - C
+        // Wait, gLog is currently: this.log2(invLn2Fp).div(r).sub(c)
+        // Actually, log2(V) / log2(phi) - C
+        const log2_V = this.log2(this.api.fp(0n)); // ln2 is ignored now!
+        const logPhi_V = log2_V.div(this.api.goldenLog2Phi);
+        return logPhi_V.sub(this.api.goldenC);
+    }
+
+    gExp() {
+        this.api._ensureGoldenConstants();
+        let exponent = this.add(this.api.goldenC).mul(this.api.goldenLog2Phi);
+        return exponent.exp2(this.api.fp(0n)); // pass dummy 0 for ln2 since exp2 ignores it
     }
 }

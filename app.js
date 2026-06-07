@@ -88,17 +88,25 @@ class TestHarness {
                 
                 if (batchSize === 1) {
                     const gpuResultArray = results[0][rpcPayload.finalOutputId];
+                    if (true) {
+                        try {
+                            const { GraphCompiler } = await import('./engine/GraphCompiler.js?t=' + Date.now());
+                            const compiler = new GraphCompiler(runtime, builder.options);
+                            // (Verbose megakernel printing removed)
+                        } catch(e) {
+                            console.error("WGSL DUMP ERROR:", e);
+                        }
+                    }
                     // Return the raw buffer as a JSON string so REPL can parse matrices
                     testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)));
                 } else {
-                    let serializableResults = results.map(r => {
-                        let obj = { job_id: r.job_id };
-                        for (const key of Object.keys(r)) {
-                            if (key !== 'job_id') obj[key] = Array.from(r[key]);
-                        }
-                        return obj;
-                    });
-                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(serializableResults));
+                    // Only serialize the first result to avoid massive WebSocket payloads
+                    let firstResult = results[0];
+                    let obj = { job_id: firstResult.job_id };
+                    for (const key of Object.keys(firstResult)) {
+                        if (key !== 'job_id') obj[key] = Array.from(firstResult[key]);
+                    }
+                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify([obj]));
                 }
             } else {
                 const testFunction = new Function('runtime', 'test', `return (async (runtime, test) => { ${scriptContent} })(runtime, test);`);
@@ -134,8 +142,9 @@ async function main() {
         return;
     }
 
-    processRegistry.register('pba_reduce', PbaReduceProcess);
-    processRegistry.register('debug_passthrough', DebugPassthroughProcess);
+    // Level 1 legacy processes removed for Megakernel:
+    // processRegistry.register('pba_reduce', PbaReduceProcess);
+    // processRegistry.register('debug_passthrough', DebugPassthroughProcess);
     
     console.log("Numerak App and Engines Loaded. Runtime is initialized.");
 

@@ -21,8 +21,13 @@ export class DebugPassthroughProcess extends Process {
         const output_var = resource_map.get('pba_out');
         // A simple copy based on the invocation ID, correctly looping through the entire buffer.
         return `
-    for (var i = thread_idx; i < arrayLength(&${input_var}); i = i + 256u) {
-        ${output_var}[i] = ${input_var}[i];
+    let input_offset = ${input_var};
+    let output_offset = ${output_var};
+    // In Megakernel, we assume a size based on instruction args if available,
+    // or just LIMB_COUNT. For passthrough, we'll assume it's just a generic batched array,
+    // but we can't use arrayLength. Let's assume LIMB_COUNT for now.
+    for (var i = thread_idx; i < LIMB_COUNT; i = i + 256u) {
+        HEAP[output_offset + i] = HEAP[input_offset + i];
     }
 `;
     }

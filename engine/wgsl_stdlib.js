@@ -22,6 +22,7 @@ const libraryFiles = [
     'mwn_fp_divide.wgsl',
     'mwn_fp_dynamic_exp_scale.wgsl',
     'mwn_fp_exp2.wgsl',
+    'mwn_fp_log2.wgsl',
     'mwn_fp_floor.wgsl',
     'mwn_fp_fract.wgsl',
     'mwn_fp_multiply.wgsl',

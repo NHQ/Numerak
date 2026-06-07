@@ -12,7 +12,7 @@ export class MWNFPExp2Process extends Process {
                 { name: 'input_1', role: 'input', access: 'read', dataType: 'array<u32>', is_batched: true }, // ln2_fp
                 { name: 'output_0', role: 'output', access: 'read_write', dataType: 'array<u32>', is_batched: true } 
             ],
-            libs: ['mwn_fp_exp2.wgsl']
+            libs: ['mwn_fp_exp2.wgsl', 'mwn_fp_multiply.wgsl', 'mwn_divide.wgsl']
         };
     }
 

@@ -11,17 +11,101 @@ export class GraphCompiler {
         };
     }
 
+    _generateExp2LUT(fpBits, limbCount) {
+        const ONE = 1n << BigInt(fpBits);
+        function bigIntSqrtFixed(n_fp) {
+            const S = n_fp << BigInt(fpBits);
+            let x0 = S >> 1n;
+            if (x0 === 0n) return S;
+            let x1 = (x0 + S / x0) >> 1n;
+            while (x1 < x0) {
+                x0 = x1;
+                x1 = (x0 + S / x0) >> 1n;
+            }
+            return x0;
+        }
+
+        let R = 2n << BigInt(fpBits);
+        let roots = [];
+        for (let i = 1; i <= fpBits; i++) {
+            R = bigIntSqrtFixed(R);
+            roots.push(R);
+        }
+
+        let output = `const EXP2_LUT: array<MWN, ${fpBits}> = array<MWN, ${fpBits}>(\n`;
+        for (let i = 0; i < fpBits; i++) {
+            let r = roots[i];
+            let limbs = [];
+            for (let j = 0; j < limbCount; j++) {
+                limbs.push((r & 0xFFFFFFFFn).toString() + "u");
+                r >>= 32n;
+            }
+            output += `    MWN(array<u32, LIMB_COUNT>(${limbs.join(", ")})),\n`;
+        }
+        output += `);\n`;
+        return output;
+    }
+
     compile(graph, batchSize = 1) {
         const sorted_nodes = this._linearSort(graph);
-        const { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
-        const { final_wgsl, uses_intra_op } = this._generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize);
+        const { heap_map, uniforms, workgroup_vars, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
+        
+        // Ensure opcode map is built
+        if (!this.opcodeMap) {
+            this.generateMegakernel(); // Initialize opcode map if not done
+        }
+        
+        const INSTRUCTION_STRIDE = 8;
+        const instructions = new Uint32Array(sorted_nodes.length * INSTRUCTION_STRIDE);
+        
+        for (let i = 0; i < sorted_nodes.length; i++) {
+            const node = sorted_nodes[i];
+            const opcode = this.opcodeMap.get(node.process.name);
+            if (!opcode) throw new Error(`Opcode not found for process: ${node.process.name}`);
+            
+            const op_ptr = i * INSTRUCTION_STRIDE;
+            instructions[op_ptr + 0] = opcode;
+            
+            let argCounter = 2; // 0 is opcode, 1 is out0
+            const resources = node.process.getResources(node.params || {});
+            
+            const resolveExternalId = (nodeMapping, bindingsList, binding, index) => {
+                if (!nodeMapping) return `${node.id}_${binding.name}`;
+                if (Array.isArray(nodeMapping)) return nodeMapping[index] || `${node.id}_${binding.name}`;
+                if (typeof nodeMapping === 'string' && bindingsList.length === 1) return nodeMapping;
+                if (typeof nodeMapping === 'object') return nodeMapping[binding.name] || `${node.id}_${binding.name}`;
+                return `${node.id}_${binding.name}`;
+            };
+            
+            if (resources.bindings) {
+                const inputBindings = resources.bindings.filter(b => b.role === 'input');
+                const outputBindings = resources.bindings.filter(b => b.role === 'output');
+                
+                outputBindings.forEach((binding, idx) => {
+                    const ext_id = resolveExternalId(node.outputs, outputBindings, binding, idx);
+                    instructions[op_ptr + 1] = heap_map.get(ext_id).heap_index;
+                });
+                
+                inputBindings.forEach((binding, idx) => {
+                    const ext_id = resolveExternalId(node.inputs, inputBindings, binding, idx);
+                    instructions[op_ptr + argCounter] = heap_map.get(ext_id).heap_index;
+                    argCounter++;
+                });
+            }
+            
+            if (resources.uniforms) {
+                resources.uniforms.forEach(u => {
+                    instructions[op_ptr + argCounter] = node.params[u.name];
+                    argCounter++;
+                });
+            }
+        }
         
         const final_node = sorted_nodes[sorted_nodes.length - 1];
         const final_output_resource = final_node.process.getResources(final_node.params || {}).bindings.find(b => b.role === 'output');
-        
-        let final_output_var = null;
         const final_logical = `${final_node.id}.${final_output_resource.name}`;
         
+        let final_output_var = null;
         for (const [ext_id, h] of heap_map.entries()) {
             if (h.logical_names && h.logical_names.includes(final_logical)) {
                 final_output_var = { external_id: ext_id, heap_index: h.heap_index, size: h.size || 1 };
@@ -29,11 +113,29 @@ export class GraphCompiler {
             }
         }
 
-        return { final_wgsl, heap_map, uniforms, final_output_var, heap_gen_id, uses_intra_op };
+        return { instructions, heap_map, uniforms, final_output_var, heap_gen_id, instruction_count: sorted_nodes.length };
     }
 
     _linearSort(graph) {
         return graph.map(node => ({ ...node, process: new (processRegistry.get(node.process))() }));
+        const visited = new Set();
+        const sorted_nodes = [];
+
+        const visit = (node) => {
+            if (visited.has(node.id)) return;
+            if (node.inputs) {
+                const inputs = Array.isArray(node.inputs) ? node.inputs : Object.values(node.inputs);
+                for (const inputId of inputs) {
+                    const inputNode = graph.find(n => n.outputs && (Object.values(n.outputs).includes(inputId) || n.outputs === inputId));
+                    if (inputNode) visit(inputNode);
+                }
+            }
+            visited.add(node.id);
+            sorted_nodes.push({ ...node, process: new (processRegistry.get(node.process))() });
+        };
+
+        graph.forEach(node => visit(node));
+        return sorted_nodes;
     }
 
     _allocateResources(sorted_nodes) {
@@ -105,6 +207,130 @@ export class GraphCompiler {
         return { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id };
     }
 
+    generateMegakernel() {
+        const processClasses = Array.from(processRegistry.registry.values());
+        let required_libs = new Set();
+        let main_body = `
+    let thread_idx = local_id.x;
+    let global_job_id = workgroup_id.x * 256u + local_id.x; // Optional for fallback
+    let job_id = workgroup_id.x;
+    if (job_id >= BATCH_SIZE) { return; }
+    
+    for (var inst_idx = 0u; inst_idx < instruction_count; inst_idx = inst_idx + 1u) {
+        let op_ptr = inst_idx * 8u;
+        let opcode = INSTRUCTIONS[op_ptr];
+        
+        switch (opcode) {
+`;
+        
+        let opcodeCounter = 1;
+        this.opcodeMap = new Map();
+        
+        for (const ProcessClass of processClasses) {
+            const process = new ProcessClass();
+            this.opcodeMap.set(process.name, opcodeCounter);
+            
+            const resources = process.getResources({});
+            if (resources.libs) resources.libs.forEach(lib => required_libs.add(lib));
+            
+            const node_resource_map = new Map();
+            let argCounter = 2;
+            if (resources.bindings) {
+                resources.bindings.forEach(b => {
+                    if (b.role === 'output') {
+                        node_resource_map.set(b.name, `(job_id * TOTAL_HEAP_PER_JOB + INSTRUCTIONS[op_ptr + 1u] * LIMB_COUNT)`);
+                    } else if (b.role === 'input') {
+                        node_resource_map.set(b.name, `(job_id * TOTAL_HEAP_PER_JOB + INSTRUCTIONS[op_ptr + ${argCounter}u] * LIMB_COUNT)`);
+                        argCounter++;
+                    }
+                });
+            }
+            if (resources.uniforms) {
+                resources.uniforms.forEach(u => {
+                    node_resource_map.set(u.name, `INSTRUCTIONS[op_ptr + ${argCounter}u]`);
+                    argCounter++;
+                });
+            }
+            
+            // Map workgroup vars to themselves (they are declared globally)
+            if (resources.workgroup_vars) {
+                resources.workgroup_vars.forEach(v => {
+                    node_resource_map.set(v.name, v.name);
+                });
+            }
+            
+            main_body += `            case ${opcodeCounter}u: {\n`;
+            main_body += `// --- Process: ${process.name} ---\n`;
+            
+            // For processes that don't use intra-op parallelism, we force thread_idx to 0
+            if (!process.is_intra_op_parallel) {
+                main_body += `                if (thread_idx == 0u) {\n`;
+                main_body += process.getExecutionWGSL(node_resource_map);
+                main_body += `                }\n`;
+            } else {
+                main_body += process.getExecutionWGSL(node_resource_map);
+            }
+            
+            main_body += `            }\n`;
+            opcodeCounter++;
+        }
+        
+        main_body += `            default: { break; }\n        }\n        workgroupBarrier();\n    }\n`;
+
+        let std_lib_code = '';
+        for (const lib_name of required_libs) {
+            if (this.runtime.wgsl_libs[lib_name]) {
+                let code = this.runtime.wgsl_libs[lib_name];
+                if (lib_name === 'mwn_fp_exp2.wgsl') {
+                    code = this._generateExp2LUT(this.options.fpBits, this.options.limbCount) + '\n' + code;
+                }
+                std_lib_code += code + '\n';
+            } else {
+                console.warn(`Warning: Required WGSL library '${lib_name}' not found in runtime.`);
+            }
+        }
+        
+        // Collect all possible workgroup vars from all processes
+        let workgroup_declarations = '';
+        let declared_wg_vars = new Set();
+        for (const ProcessClass of processClasses) {
+            const process = new ProcessClass();
+            const resources = process.getResources({});
+            if (resources.workgroup_vars) {
+                for (const wg_var of resources.workgroup_vars) {
+                    if (!declared_wg_vars.has(wg_var.name)) {
+                        workgroup_declarations += `var<workgroup> ${wg_var.name}: ${wg_var.type};\n`;
+                        declared_wg_vars.add(wg_var.name);
+                    }
+                }
+            }
+        }
+        
+        const final_wgsl = `
+${workgroup_declarations}
+
+const LIMB_COUNT: u32 = ${this.options.limbCount}u;
+const FP_BITS: u32 = ${this.options.fpBits}u;
+struct MWN { limbs: array<u32, LIMB_COUNT> };
+const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
+struct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };
+
+${std_lib_code}
+
+@group(0) @binding(0) var<storage, read_write> HEAP: array<u32>;
+@group(0) @binding(1) var<storage, read> INSTRUCTIONS: array<u32>;
+@group(0) @binding(2) var<uniform> instruction_count: u32;
+@group(0) @binding(3) var<uniform> TOTAL_HEAP_PER_JOB: u32;
+@group(0) @binding(4) var<uniform> BATCH_SIZE: u32;
+
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) local_id : vec3<u32>, @builtin(workgroup_id) workgroup_id : vec3<u32>) {
+${main_body}
+}
+`;
+        return final_wgsl;
+    }
+
     _generateWGSL(sorted_nodes, uniforms, workgroup_vars, resource_map, required_libs, batchSize) {
         let uses_intra_op = false;
         for (const node of sorted_nodes) {
@@ -145,7 +371,11 @@ export class GraphCompiler {
         let std_lib_code = '';
         for (const lib_name of required_libs) {
             if (this.runtime.wgsl_libs[lib_name]) {
-                std_lib_code += this.runtime.wgsl_libs[lib_name] + '\n';
+                let code = this.runtime.wgsl_libs[lib_name];
+                if (lib_name === 'mwn_fp_exp2.wgsl') {
+                    code = this._generateExp2LUT(this.options.fpBits, this.options.limbCount) + '\n' + code;
+                }
+                std_lib_code += code + '\n';
             } else {
                 throw new Error(`Required WGSL library '${lib_name}' not found in runtime.`);
             }

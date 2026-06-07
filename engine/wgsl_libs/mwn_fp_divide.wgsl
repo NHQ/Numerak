@@ -41,36 +41,40 @@ fn mwn_fp_divide(a: MWN, b: MWN) -> MWN {
 
     let total_bits = DOUBLE_LIMB_COUNT * 32u;
     for (var i: u32 = 0u; i < total_bits; i = i + 1u) {
-        // Shift remainder left by 1
-        var rem_carry: u32 = 0u;
-        for (var j: u32 = 0u; j < LIMB_COUNT; j=j+1u) {
+        // Extract the MSB of num
+        let bit_in_word = (num[DOUBLE_LIMB_COUNT - 1u] >> 31u) & 1u;
+        
+        // Shift `num` left by 1
+        for (var j: u32 = DOUBLE_LIMB_COUNT - 1u; j > 0u; j = j - 1u) {
+            num[j] = (num[j] << 1u) | ((num[j - 1u] >> 31u) & 1u);
+        }
+        num[0] = num[0] << 1u;
+
+        // Shift remainder left by 1, and insert `bit_in_word` at LSB
+        var rem_carry: u32 = bit_in_word;
+        for (var j: u32 = 0u; j < LIMB_COUNT; j = j + 1u) {
             let next_c = (remainder.limbs[j] >> 31u) & 1u;
             remainder.limbs[j] = (remainder.limbs[j] << 1u) | rem_carry;
             rem_carry = next_c;
         }
 
-        // Shift in next bit from the double-width numerator
-        let bit_idx = total_bits - 1u - i;
-        let word_idx = bit_idx / 32u;
-        let bit_in_word = (num[word_idx] >> (bit_idx % 32u)) & 1u;
-        remainder.limbs[0] = remainder.limbs[0] | bit_in_word;
-
         // Compare remainder and denominator
         var rem_ge_den = true;
         if (rem_carry == 1u) {
-            // If the shifted remainder overflowed 256 bits, it is definitely >= b
             rem_ge_den = true;
         } else {
-            for (var j: i32 = i32(LIMB_COUNT) - 1; j >= 0; j=j-1) {
-                if (remainder.limbs[j] < b.limbs[j]) { rem_ge_den = false; break; }
-                if (remainder.limbs[j] > b.limbs[j]) { break; }
+            for (var j: i32 = i32(LIMB_COUNT) - 1; j >= 0; j = j - 1) {
+                let j_u32 = u32(j);
+                if (remainder.limbs[j_u32] < b.limbs[j_u32]) { rem_ge_den = false; break; }
+                if (remainder.limbs[j_u32] > b.limbs[j_u32]) { break; }
             }
         }
 
+        var q_bit = 0u;
         if (rem_ge_den) {
             // Subtract denominator from remainder
             var borrow: u32 = 0u;
-            for (var j: u32 = 0u; j < LIMB_COUNT; j=j+1u) {
+            for (var j: u32 = 0u; j < LIMB_COUNT; j = j + 1u) {
                 let r_val = remainder.limbs[j];
                 let b_val = b.limbs[j];
                 let diff1 = r_val - b_val;
@@ -80,12 +84,18 @@ fn mwn_fp_divide(a: MWN, b: MWN) -> MWN {
                 remainder.limbs[j] = diff2;
                 borrow = b1 + b2;
             }
-            // Set quotient bit
-            quotient[word_idx] = quotient[word_idx] | (1u << (bit_idx % 32u));
+            q_bit = 1u;
         }
+        
+        // Shift quotient left by 1, and insert `q_bit` at LSB
+        for (var j: u32 = DOUBLE_LIMB_COUNT - 1u; j > 0u; j = j - 1u) {
+            quotient[j] = (quotient[j] << 1u) | ((quotient[j - 1u] >> 31u) & 1u);
+        }
+        quotient[0] = (quotient[0] << 1u) | q_bit;
     }
-
-    // The result is the lower LIMB_COUNT of the double-width quotient
+    
+    // The division num / b produced a 512-bit quotient. 
+    // The lower 256-bits of this quotient represent the correct fixed-point result.
     var final_quotient: MWN;
     for (var i: u32 = 0u; i < LIMB_COUNT; i=i+1u) {
         final_quotient.limbs[i] = quotient[i];
