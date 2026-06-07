@@ -57,7 +57,7 @@ const fs = require('fs');
     // Test 3: Fixed Point (PI^2)
     // Mock 256-bit FP representation of PI for benchmarking purposes
     const piFPArray = [314159n, 0n, 0n, 0n, 3n, 0n, 0n, 0n];
-    const piFP = N.fp(piFPArray);
+    const piFP = N.fp(piFPArray, {raw: true});
 //    await runBenchmark('Fixed Point (PI^2)', piFP, 50000);
 
     console.log('\n======================================================');

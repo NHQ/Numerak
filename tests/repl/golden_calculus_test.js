@@ -28,12 +28,12 @@ function floatToAfpBigInt(f) {
 }
 
 // We define our constants as FP tensors using BigInt conversion
-const ln2_fp = N.fp(floatToAfpBigInt(ln2));
-const inv_ln2_fp = N.fp(floatToAfpBigInt(inv_ln2));
-const log2_phi_fp = N.fp(floatToAfpBigInt(log2_phi));
-const c_fp = N.fp(floatToAfpBigInt(C));
+const ln2_fp = N.fp(floatToAfpBigInt(ln2), {raw: true});
+const inv_ln2_fp = N.fp(floatToAfpBigInt(inv_ln2), {raw: true});
+const log2_phi_fp = N.fp(floatToAfpBigInt(log2_phi), {raw: true});
+const c_fp = N.fp(floatToAfpBigInt(C), {raw: true});
 
-const n_fp = N.fp(afp.fromInt(BigInt(target_n)));
+const n_fp = N.fp(afp.fromInt(BigInt(target_n)), {raw: true});
 
 console.log(`=== Numerak Level 4: Golden Calculus Scaling Benchmark ===`);
 console.log(`Calculating gExp(${target_n}) ...`);

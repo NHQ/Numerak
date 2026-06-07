@@ -25,8 +25,8 @@ async function runBenchmark() {
         ];
         
         // Define AST
-        const A = N.fp(matrixA);
-        const B = N.fp(dynamicB);
+        const A = N.fp(matrixA, {raw: true});
+        const B = N.fp(dynamicB, {raw: true});
         const C = A.matMul(B).add(5n << 128n);
         
         const start = Date.now();

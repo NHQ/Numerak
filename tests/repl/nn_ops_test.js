@@ -11,7 +11,7 @@ const matrixA = [
     [30n << shift, 40n << shift]
 ];
 
-const A = N.fp(matrixA);
+const A = N.fp(matrixA, {raw: true});
 
 console.log(`Tensor A shape: [${A.shape}]`);
 
@@ -29,7 +29,7 @@ const matrixB = [
     [5n << shift, 10n << shift],
     [10n << shift, 15n << shift]
 ];
-const B = N.fp(matrixB);
+const B = N.fp(matrixB, {raw: true});
 
 console.log("Subtracting B from A_T...");
 const C = A_T.sub(B);

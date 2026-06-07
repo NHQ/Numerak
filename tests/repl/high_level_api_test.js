@@ -28,8 +28,8 @@ const matrixB = [
 //         [20, 29]
 
 console.log("Defining Math API Tensors...");
-const A = N.fp(matrixA);
-const B = N.fp(matrixB);
+const A = N.fp(matrixA, {raw: true});
+const B = N.fp(matrixB, {raw: true});
 
 console.log(`Tensor A shape: [${A.shape}]`);
 console.log(`Tensor B shape: [${B.shape}]`);

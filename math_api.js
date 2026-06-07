@@ -58,8 +58,8 @@ export class NumerakMathAPI {
         // Keep fractional part only
         const C_frac = c_val & ((1n << BigInt(fpBits)) - 1n);
 
-        this.goldenLog2Phi = this.fp(log2Phi);
-        this.goldenC = this.fp(C_frac);
+        this.goldenLog2Phi = this.fp(log2Phi, {raw: true});
+        this.goldenC = this.fp(C_frac, {raw: true});
     }
 
     _ensureGoldenConstants() {
@@ -70,11 +70,33 @@ export class NumerakMathAPI {
 
     fp(data, options = {}) {
         const shape = options.shape || null;
+        const isRaw = options.raw === true;
+        const fpBits = this.builder.options.fpBits;
+
         if (data instanceof TensorRef) return new FPTensor(this, data, shape || [1]);
         if (typeof data === 'string') return new FPTensor(this, this.builder.input(data), shape || [1]);
         
+        const convertVal = (val) => {
+            if (isRaw) return val;
+            if (typeof val === 'bigint') return val << BigInt(fpBits);
+            if (typeof val === 'number') {
+                const intPart = BigInt(Math.floor(val));
+                let fracPart = val - Math.floor(val);
+                let fracBin = "";
+                for(let i=0; i<fpBits; i++) {
+                    fracPart *= 2;
+                    if(fracPart >= 1) { fracBin += "1"; fracPart -= 1; }
+                    else { fracBin += "0"; }
+                }
+                return (intPart << BigInt(fpBits)) | (fracBin ? BigInt('0b' + fracBin) : 0n);
+            }
+            return val;
+        };
+
         const extracted = getShapeAndFlatten(data);
-        const ref = this.builder.tensor(extracted.flatData);
+        const processedData = extracted.flatData.map(convertVal);
+        
+        const ref = this.builder.tensor(processedData);
         return new FPTensor(this, ref, shape || extracted.shape);
     }
     

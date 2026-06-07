@@ -86,8 +86,8 @@
     }
 
     // Common Constants
-    const ln2_fp = N.fp(floatToAfpBigInt(Math.LN2));
-    const inv_ln2_fp = N.fp(floatToAfpBigInt(Math.LOG2E));
+    const ln2_fp = N.fp(floatToAfpBigInt(Math.LN2), {raw: true});
+    const inv_ln2_fp = N.fp(floatToAfpBigInt(Math.LOG2E), {raw: true});
 
 
     // ====================================================================
@@ -99,12 +99,12 @@
     const log2_phi_base = Math.log2(phi_base);
     const C_base = (Math.log2(G_base) / log2_phi_base) % 1;
 
-    const log2_phi_base_fp = N.fp(floatToAfpBigInt(log2_phi_base));
-    const C_base_fp = N.fp(floatToAfpBigInt(C_base));
+    const log2_phi_base_fp = N.fp(floatToAfpBigInt(log2_phi_base), {raw: true});
+    const C_base_fp = N.fp(floatToAfpBigInt(C_base), {raw: true});
 
     const small_n = 16;
     console.log(`Testing gExp(${small_n}) ...`);
-    const small_n_fp = N.fp(afp.fromInt(BigInt(small_n)));
+    const small_n_fp = N.fp(afp.fromInt(BigInt(small_n)), {raw: true});
     
     // N=16 -> ordinal targets F_18 (2584)
     const expected_small = afp.fromInt(2584n);
@@ -166,10 +166,10 @@
 
     const C_ultra_bigint = logPhi_G_res & FP_MASK; // Fractional part extraction
 
-    const C_ultra_fp = N.fp(C_ultra_bigint);
+    const C_ultra_fp = N.fp(C_ultra_bigint, {raw: true});
 
     const log2_phi_ultra_res = extractBigInt(await globalComputeWithRetry(log2_phi_ultra_ast));
-    const log2_phi_ultra_fp = N.fp(log2_phi_ultra_res);
+    const log2_phi_ultra_fp = N.fp(log2_phi_ultra_res, {raw: true});
 
     console.log(`GPU log2_Phi_128 = ${afp.toString(log2_phi_ultra_res)}`);
     console.log(`GPU C_128        = ${afp.toString(C_ultra_bigint)}`);
@@ -180,7 +180,7 @@
     // ====================================================================
     const massive_n = 130;
     console.log(`\n[ Rung 3: Testing Astrolarge Scale at N=${massive_n} ]`);
-    const massive_n_fp = N.fp(afp.fromInt(BigInt(massive_n)));
+    const massive_n_fp = N.fp(afp.fromInt(BigInt(massive_n)), {raw: true});
 
     // Using ultra constants to compute gExp(130)
     const gexp_ultra_ast = massive_n_fp.gExp(log2_phi_ultra_fp, C_ultra_fp, ln2_fp);

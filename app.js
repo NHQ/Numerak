@@ -75,7 +75,7 @@ class TestHarness {
             } catch(e) {}
 
             if (isRpc) {
-                const { NumerakGraph, Numerak } = await import('./numerak.js?t=' + Date.now());
+                const { NumerakGraph, Numerak } = await import('./numerak.js');
                 const builder = new NumerakGraph(rpcPayload.options);
                 builder.nodes = rpcPayload.nodes;
                 builder.constants = rpcPayload.constants;

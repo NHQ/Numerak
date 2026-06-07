@@ -9,8 +9,8 @@
     const ordinal = 130;
     console.log(`\nBuilding graph for gExp(${ordinal})...`);
     
-    // Create an input tensor for N=130
-    const N_tensor = N.fp(BigInt(ordinal) << 128n); 
+    // Create an input tensor for N=130 natively!
+    const N_tensor = N.fp(ordinal);
     
     // Call the high-level gExp method
     const F_N = N_tensor.gExp();

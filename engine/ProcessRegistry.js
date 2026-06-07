@@ -8,6 +8,7 @@ class ProcessRegistry {
 
     register(name, processClass) {
         if (this.registry.has(name)) {
+            if (this.registry.get(name) === processClass) return; // Silent bypass if already registered
             console.warn(`ProcessRegistry: Overwriting process '${name}'.`);
         }
         this.registry.set(name, processClass);
