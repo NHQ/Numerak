@@ -22,20 +22,11 @@ export class MWNAddProcess extends Process {
     getExecutionWGSL(resource_map) {
         return `
     if (thread_idx < ${resource_map.get('size')}) {
-        var a_mwn: MWN;
-        var b_mwn: MWN;
         let baseA = ${resource_map.get('input_0')} + thread_idx * LIMB_COUNT;
         let baseB = ${resource_map.get('input_1')} + thread_idx * LIMB_COUNT;
         let baseOut = ${resource_map.get('output_0')} + thread_idx * LIMB_COUNT;
         
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            a_mwn.limbs[i] = HEAP[baseA + i];
-            b_mwn.limbs[i] = HEAP[baseB + i];
-        }
-        let sum = mwn_add(a_mwn, b_mwn);
-        for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-            HEAP[baseOut + i] = sum.limbs[i];
-        }
+        mwn_add(baseA, baseB, baseOut);
     }
 `;
     }

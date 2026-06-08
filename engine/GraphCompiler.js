@@ -15,8 +15,10 @@ export class GraphCompiler {
         const ONE = 1n << BigInt(fpBits);
         function bigIntSqrtFixed(n_fp) {
             const S = n_fp << BigInt(fpBits);
-            let x0 = S >> 1n;
-            if (x0 === 0n) return S;
+            // n_fp is exactly the square of the root we are looking for.
+            // Since n_fp > 1 (it's fixed-point), it is strictly greater than its square root.
+            // This is the tightest possible upper bound and guarantees monotonic convergence!
+            let x0 = n_fp;
             let x1 = (x0 + S / x0) >> 1n;
             while (x1 < x0) {
                 x0 = x1;
@@ -26,24 +28,16 @@ export class GraphCompiler {
         }
 
         let R = 2n << BigInt(fpBits);
-        let roots = [];
-        for (let i = 1; i <= fpBits; i++) {
-            R = bigIntSqrtFixed(R);
-            roots.push(R);
-        }
-
-        let output = `const EXP2_LUT: array<MWN, ${fpBits}> = array<MWN, ${fpBits}>(\n`;
+        const lutArray = new Uint32Array(fpBits * limbCount);
         for (let i = 0; i < fpBits; i++) {
-            let r = roots[i];
-            let limbs = [];
+            R = bigIntSqrtFixed(R);
+            let r = R;
             for (let j = 0; j < limbCount; j++) {
-                limbs.push((r & 0xFFFFFFFFn).toString() + "u");
+                lutArray[(i * limbCount) + j] = Number(r & 0xFFFFFFFFn);
                 r >>= 32n;
             }
-            output += `    MWN(array<u32, LIMB_COUNT>(${limbs.join(", ")})),\n`;
         }
-        output += `);\n`;
-        return output;
+        return lutArray;
     }
 
     compile(graph, batchSize = 1) {
@@ -113,7 +107,7 @@ export class GraphCompiler {
             }
         }
 
-        return { instructions, heap_map, uniforms, final_output_var, heap_gen_id, instruction_count: sorted_nodes.length };
+        return { instructions, heap_map, uniforms, final_output_var, heap_gen_id, instruction_count: sorted_nodes.length, exp2_lut_buffer: this._generateExp2LUT(this.options.fpBits, this.options.limbCount) };
     }
 
     _linearSort(graph) {
@@ -252,6 +246,10 @@ export class GraphCompiler {
                 });
             }
             
+            // Allocate a dedicated scratch pointer for temporary arrays (e.g. DOUBLE_LIMB_COUNT)
+            // 16 MWN limbs of scratch space is allocated at the end of each job's heap
+            node_resource_map.set('scratch_ptr', `(job_id * TOTAL_HEAP_PER_JOB + TOTAL_HEAP_PER_JOB - (LIMB_COUNT * 16u))`);
+            
             // Map workgroup vars to themselves (they are declared globally)
             if (resources.workgroup_vars) {
                 resources.workgroup_vars.forEach(v => {
@@ -282,7 +280,10 @@ export class GraphCompiler {
             if (this.runtime.wgsl_libs[lib_name]) {
                 let code = this.runtime.wgsl_libs[lib_name];
                 if (lib_name === 'mwn_fp_exp2.wgsl') {
-                    code = this._generateExp2LUT(this.options.fpBits, this.options.limbCount) + '\n' + code;
+                    const lut_decl = `
+@group(0) @binding(5) var<storage, read> EXP2_LUT: array<array<u32, LIMB_COUNT>>;
+`;
+                    code = lut_decl + '\n' + code;
                 }
                 std_lib_code += code + '\n';
             } else {
@@ -373,7 +374,10 @@ ${main_body}
             if (this.runtime.wgsl_libs[lib_name]) {
                 let code = this.runtime.wgsl_libs[lib_name];
                 if (lib_name === 'mwn_fp_exp2.wgsl') {
-                    code = this._generateExp2LUT(this.options.fpBits, this.options.limbCount) + '\n' + code;
+                    const lut_decl = `
+@group(0) @binding(5) var<storage, read> EXP2_LUT: array<array<u32, LIMB_COUNT>>;
+`;
+                    code = lut_decl + '\n' + code;
                 }
                 std_lib_code += code + '\n';
             } else {
@@ -415,9 +419,9 @@ ${main_body}
 
         const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n${thread_mapping}\n${main_body}\n}\n`;
         
-        console.log("=== DEBUG WGSL ===");
-        console.log(final_wgsl);
-        console.log("==================");
+//        console.log("=== DEBUG WGSL ===");
+//        console.log(final_wgsl);
+//        console.log("==================");
 
         return { final_wgsl, uses_intra_op };
     }

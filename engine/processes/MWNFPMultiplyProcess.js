@@ -3,6 +3,7 @@ import { Process } from './Process.js';
 export class MWNFPMultiplyProcess extends Process {
     constructor() {
         super('MWNFPMultiplyProcess');
+        this.is_intra_op_parallel = true;
     }
 
     getResources(params) {
@@ -19,37 +20,25 @@ export class MWNFPMultiplyProcess extends Process {
 
     getExecutionWGSL(resource_map) {
         const innerCode = (offset_A, offset_B, offset_Out) => `
-            var a_mwn: MWN;
-            var b_mwn: MWN;
-            for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-                a_mwn.limbs[i] = HEAP[${offset_A} + i];
-                b_mwn.limbs[i] = HEAP[${offset_B} + i];
-            }
-            let result = mwn_fp_multiply(a_mwn, b_mwn);
-            for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-                HEAP[${offset_Out} + i] = result.limbs[i];
-            }
-        `;
+    let scratch_ptr = ${resource_map.get('scratch_ptr')};
+    mwn_fp_multiply(${offset_A}, ${offset_B}, ${offset_Out}, scratch_ptr, thread_idx);
+`;
 
         if (this.size > 1) {
             return `
-    if (thread_idx == 0u) {
-        for (var elem_idx = 0u; elem_idx < ${this.size}u; elem_idx = elem_idx + 1u) {
-            let offset_A = ${resource_map.get('input_0')} + elem_idx * LIMB_COUNT;
-            let offset_B = ${resource_map.get('input_1')} + elem_idx * LIMB_COUNT;
-            let offset_Out = ${resource_map.get('output_0')} + elem_idx * LIMB_COUNT;
-            ${innerCode('offset_A', 'offset_B', 'offset_Out')}
-        }
+    for (var elem_idx = 0u; elem_idx < ${this.size}u; elem_idx = elem_idx + 1u) {
+        let offset_A = ${resource_map.get('input_0')} + elem_idx * LIMB_COUNT;
+        let offset_B = ${resource_map.get('input_1')} + elem_idx * LIMB_COUNT;
+        let offset_Out = ${resource_map.get('output_0')} + elem_idx * LIMB_COUNT;
+        ${innerCode('offset_A', 'offset_B', 'offset_Out')}
     }
 `;
         } else {
             return `
-    if (thread_idx == 0u) {
-        let offset_A = ${resource_map.get('input_0')};
-        let offset_B = ${resource_map.get('input_1')};
-        let offset_Out = ${resource_map.get('output_0')};
-        ${innerCode('offset_A', 'offset_B', 'offset_Out')}
-    }
+    let offset_A = ${resource_map.get('input_0')};
+    let offset_B = ${resource_map.get('input_1')};
+    let offset_Out = ${resource_map.get('output_0')};
+    ${innerCode('offset_A', 'offset_B', 'offset_Out')}
 `;
         }
     }

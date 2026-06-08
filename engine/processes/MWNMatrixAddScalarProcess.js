@@ -29,25 +29,13 @@ export class MWNMatrixAddScalarProcess extends Process {
             let baseOut = ${resource_map.get('output_matrix')};
             let size = ${resource_map.get('matrix_size')};
 
-            // Read the scalar (only 1 per batch item)
-            var scalar_mwn: MWN;
-            for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-                scalar_mwn.limbs[i] = HEAP[baseScalar + i];
-            }
-
             // Each thread in the workgroup handles a subset of the matrix elements
             var idx = thread_idx;
             while (idx < size) {
-                var matrix_mwn: MWN;
-                for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-                    matrix_mwn.limbs[i] = HEAP[baseMatrix + (idx * LIMB_COUNT) + i];
-                }
+                let offset_Matrix = baseMatrix + (idx * LIMB_COUNT);
+                let offset_Out = baseOut + (idx * LIMB_COUNT);
 
-                let sum = mwn_add(matrix_mwn, scalar_mwn);
-
-                for (var i = 0u; i < LIMB_COUNT; i = i + 1u) {
-                    HEAP[baseOut + (idx * LIMB_COUNT) + i] = sum.limbs[i];
-                }
+                mwn_add(offset_Matrix, baseScalar, offset_Out);
 
                 idx = idx + 256u; // WORKGROUP_SIZE stride
             }

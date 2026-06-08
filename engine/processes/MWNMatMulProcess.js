@@ -28,12 +28,12 @@ export class MWNMatMulProcess extends Process {
     getExecutionWGSL(resource_map) {
         return `
         {
-            // Base pointers for the matrices in the HEAP
             let baseA = ${resource_map.get('input_0')};
             let baseB = ${resource_map.get('input_1')};
             let baseOut = ${resource_map.get('output_0')};
+            let scratch_ptr = ${resource_map.get('scratch_ptr')};
             
-            mwn_matMul(baseA, baseB, baseOut, ${resource_map.get('rowsA')}, ${resource_map.get('colsA_rowsB')}, ${resource_map.get('colsB')}, thread_idx);
+            mwn_matMul(baseA, baseB, baseOut, ${resource_map.get('rowsA')}, ${resource_map.get('colsA_rowsB')}, ${resource_map.get('colsB')}, thread_idx, scratch_ptr);
         }
 `;
     }

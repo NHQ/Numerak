@@ -15,10 +15,9 @@ export class NumerakEngineV2 {
 
     _hashGraph(graph, batch_size) {
         let str = `BATCH:${batch_size}|`;
-        if (graph.nodes) {
-            for (const node of graph.nodes) {
-                str += `${node.id}:${node.process}:${JSON.stringify(node.inputs)}:${JSON.stringify(node.params)}|`;
-            }
+        const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);
+        for (const node of nodes) {
+            str += `${node.id}:${node.process}:${JSON.stringify(node.inputs)}:${JSON.stringify(node.params)}|`;
         }
         return str;
     }
@@ -67,21 +66,28 @@ export class NumerakEngineV2 {
             const cacheKey = this._hashGraph(graph, batch_size);
             
             if (!this.megakernelPipeline) {
+                const mk_start = performance.now();
                 const megakernel_wgsl = this.compiler.generateMegakernel();
+                const mk_end = performance.now();
                 try { require('fs').writeFileSync('megakernel_dump.txt', megakernel_wgsl); } catch(e) {}
-                this.runtime.log("Final Megakernel WGSL:\n" + megakernel_wgsl);
+                
+                const pl_start = performance.now();
                 const shaderModule = device.createShaderModule({ code: megakernel_wgsl });
                 this.megakernelPipeline = await device.createComputePipelineAsync({
                     layout: 'auto',
                     compute: { module: shaderModule, entryPoint: 'main' },
                 });
+                const pl_end = performance.now();
+                console.log(`[Timer] generateMegakernel (JS string): ${(mk_end - mk_start).toFixed(2)} ms`);
+                console.log(`[Timer] WebGPU createComputePipelineAsync: ${(pl_end - pl_start).toFixed(2)} ms`);
             }
             
             let cached = this.graphCache.get(cacheKey);
             if (!cached) {
                 const compiled = this.compiler.compile(graph, batch_size);
                 
-                const HEAP_SIZE = compiled.heap_gen_id * batch_size * this.compiler.options.limbCount * 4;
+                const SCRATCH_VAR_COUNT = 48;
+                const HEAP_SIZE = (compiled.heap_gen_id + SCRATCH_VAR_COUNT) * batch_size * this.compiler.options.limbCount * 4;
                 const heapBuffer = device.createBuffer({
                     size: HEAP_SIZE,
                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
@@ -106,8 +112,8 @@ export class NumerakEngineV2 {
                 device.queue.writeBuffer(countBuffer, 0, countArray);
                 bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: countBuffer } });
                 
-                // TOTAL_HEAP_PER_JOB = heap_gen_id * LIMB_COUNT
-                const totalHeapPerJobArray = new Uint32Array([compiled.heap_gen_id * this.compiler.options.limbCount]);
+                // TOTAL_HEAP_PER_JOB = (heap_gen_id + SCRATCH_VAR_COUNT) * LIMB_COUNT
+                const totalHeapPerJobArray = new Uint32Array([(compiled.heap_gen_id + SCRATCH_VAR_COUNT) * this.compiler.options.limbCount]);
                 const totalHeapPerJobBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
                 device.queue.writeBuffer(totalHeapPerJobBuffer, 0, totalHeapPerJobArray);
                 bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: totalHeapPerJobBuffer } });
@@ -117,6 +123,15 @@ export class NumerakEngineV2 {
                 const batchSizeBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
                 device.queue.writeBuffer(batchSizeBuffer, 0, batchSizeArray);
                 bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: batchSizeBuffer } });
+                
+                // EXP2_LUT Buffer
+                const exp2LutArray = compiled.exp2_lut_buffer;
+                const exp2LutBuffer = device.createBuffer({
+                    size: exp2LutArray.byteLength,
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                });
+                device.queue.writeBuffer(exp2LutBuffer, 0, exp2LutArray);
+                bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: exp2LutBuffer } });
                 
                 const bindGroup = device.createBindGroup({
                     layout: this.megakernelPipeline.getBindGroupLayout(0),

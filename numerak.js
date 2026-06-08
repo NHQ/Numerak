@@ -25,29 +25,29 @@ import { MWNTransposeProcess } from './engine/processes/MWNTransposeProcess.js';
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
-processRegistry.register('MWNMultiplyProcess', MWNMultiplyProcess);
-processRegistry.register('MWNFPRoundProcess', MWNFPRoundProcess);
-processRegistry.register('MWNFPCeilProcess', MWNFPCeilProcess);
-processRegistry.register('MWNExpProcess', MWNExpProcess);
+// processRegistry.register('MWNMultiplyProcess', MWNMultiplyProcess);
+// processRegistry.register('MWNFPRoundProcess', MWNFPRoundProcess);
+// processRegistry.register('MWNFPCeilProcess', MWNFPCeilProcess);
+// processRegistry.register('MWNExpProcess', MWNExpProcess);
 processRegistry.register('MWNFPMultiplyProcess', MWNFPMultiplyProcess);
 processRegistry.register('MWNFPDivideProcess', MWNFPDivideProcess);
 processRegistry.register('MWNFPExp2Process', MWNFPExp2Process);
 processRegistry.register('MWNFPLog2Process', MWNFPLog2Process);
-processRegistry.register('MWNModMultiplyProcess', MWNModMultiplyProcess);
-processRegistry.register('MWNModExpProcess', MWNModExpProcess);
-processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
+// processRegistry.register('MWNModMultiplyProcess', MWNModMultiplyProcess);
+// processRegistry.register('MWNModExpProcess', MWNModExpProcess);
+// processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
 processRegistry.register('MWNMatMulProcess', MWNMatMulProcess);
-processRegistry.register('MWNSquareIdentitySProcess', MWNSquareIdentitySProcess);
+// processRegistry.register('MWNSquareIdentitySProcess', MWNSquareIdentitySProcess);
 
 class MWNFPSquareIdentitySProcess extends MWNSquareIdentitySProcess {
     constructor() {
         super({ isFP: true });
     }
 }
-processRegistry.register('MWNFPSquareIdentitySProcess', MWNFPSquareIdentitySProcess);
+// processRegistry.register('MWNFPSquareIdentitySProcess', MWNFPSquareIdentitySProcess);
 processRegistry.register('MWNMatrixAddScalarProcess', MWNMatrixAddScalarProcess);
 processRegistry.register('MWNSubtractProcess', MWNSubtractProcess);
-processRegistry.register('MWNTransposeProcess', MWNTransposeProcess);
+// processRegistry.register('MWNTransposeProcess', MWNTransposeProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -343,9 +343,21 @@ export class NumerakGraph {
 
 export class Numerak {
     static async compute(runtime, graph, dataInputs = {}, batchSize = 1) {
+        const p1 = performance.now();
         const engineOptions = graph.options || { limbCount: 8, fpBits: 128 };
-        const engine = new NumerakEngineV2(runtime, engineOptions);
+        const cacheKey = `engine_${engineOptions.fpBits}_${engineOptions.limbCount}`;
         
+        if (!runtime.engineCache) {
+            runtime.engineCache = {};
+        }
+        
+        let engine = runtime.engineCache[cacheKey];
+        if (!engine) {
+            engine = new NumerakEngineV2(runtime, engineOptions);
+            runtime.engineCache[cacheKey] = engine;
+        }
+        const p2 = performance.now();
+        if (!runtime.has_logged_p2) { console.log(`[Timer] Engine Init: ${(p2 - p1).toFixed(2)} ms`); runtime.has_logged_p2 = true; }
         // --- SYNTACTIC SUGAR FOR CONSTANTS ---
         // Dynamically compile constants into engine-sized Uint32Arrays
         const finalInputs = { ...dataInputs };
