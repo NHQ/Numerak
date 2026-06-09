@@ -8,6 +8,7 @@ export { NumerakMathAPI } from './math_api.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
+import { MWNFPFloorProcess } from './engine/processes/MWNFPFloorProcess.js';
 import { MWNFPCeilProcess } from './engine/processes/MWNFPCeilProcess.js';
 import { MWNExpProcess } from './engine/processes/MWNExpProcess.js';
 import { MWNFPMultiplyProcess } from './engine/processes/MWNFPMultiplyProcess.js';
@@ -25,9 +26,10 @@ import { MWNTransposeProcess } from './engine/processes/MWNTransposeProcess.js';
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
-// processRegistry.register('MWNMultiplyProcess', MWNMultiplyProcess);
-// processRegistry.register('MWNFPRoundProcess', MWNFPRoundProcess);
-// processRegistry.register('MWNFPCeilProcess', MWNFPCeilProcess);
+processRegistry.register('MWNMultiplyProcess', MWNMultiplyProcess);
+processRegistry.register('MWNFPRoundProcess', MWNFPRoundProcess);
+processRegistry.register('MWNFPFloorProcess', MWNFPFloorProcess);
+processRegistry.register('MWNFPCeilProcess', MWNFPCeilProcess);
 // processRegistry.register('MWNExpProcess', MWNExpProcess);
 processRegistry.register('MWNFPMultiplyProcess', MWNFPMultiplyProcess);
 processRegistry.register('MWNFPDivideProcess', MWNFPDivideProcess);
@@ -171,6 +173,13 @@ export class NumerakGraph {
         const nodeId = this._generateNodeId('fpRound');
         const idA = this._resolveId(tensorA);
         this.nodes.push({ id: nodeId, process: 'MWNFPRoundProcess', inputs: [idA], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    fpFloor(tensorA) {
+        const nodeId = this._generateNodeId('fpFloor');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'MWNFPFloorProcess', inputs: [idA], outputs: `${nodeId}_out` });
         return new TensorRef(`${nodeId}_out`);
     }
 
@@ -342,7 +351,7 @@ export class NumerakGraph {
 }
 
 export class Numerak {
-    static async compute(runtime, graph, dataInputs = {}, batchSize = 1) {
+    static async compute(runtime, graph, dataInputs = {}, batchSize = 1, targetRef = null) {
         const p1 = performance.now();
         const engineOptions = graph.options || { limbCount: 8, fpBits: 128 };
         const cacheKey = `engine_${engineOptions.fpBits}_${engineOptions.limbCount}`;
@@ -389,9 +398,32 @@ export class Numerak {
             }
         }
 
-        // Find the final output tensor ID (assuming it's the last node's output)
-        const finalNode = graph.nodes[graph.nodes.length - 1];
-        const finalOutputId = finalNode.outputs;
+        if (graph.nodes.length === 0) {
+            let buffer;
+            if (targetRef && finalInputs[targetRef]) {
+                buffer = finalInputs[targetRef];
+            } else {
+                let firstInput = Object.values(finalInputs)[0];
+                buffer = firstInput || new Uint32Array(engineOptions.limbCount * batchSize);
+            }
+            let out = [];
+            let outRef = targetRef || 'results';
+            for (let i = 0; i < batchSize; i++) {
+                let single_result = buffer.slice(i * engineOptions.limbCount, (i + 1) * engineOptions.limbCount);
+                out.push({
+                    [outRef]: single_result,
+                    results: single_result
+                });
+            }
+            return Promise.resolve(out);
+        }
+
+        // Find the final output tensor ID (assuming it's the last node's output if not provided)
+        let finalOutputId = targetRef;
+        if (!finalOutputId) {
+            const finalNode = graph.nodes[graph.nodes.length - 1];
+            finalOutputId = finalNode.outputs;
+        }
         
         return new Promise((resolve, reject) => {
             const jobId = engine.exec(graph.nodes, finalInputs, finalOutputId, batchSize);

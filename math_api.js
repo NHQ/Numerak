@@ -114,7 +114,217 @@ export class NumerakMathAPI {
         if (this.computeOverride) {
             return await this.computeOverride(tensorRef, dataInputs, batchSize);
         }
-        return await Numerak.compute(this.runtime, this.builder, dataInputs, batchSize);
+        return await Numerak.compute(this.runtime, this.builder, dataInputs, batchSize, tensorRef);
+    }
+
+    _extractBigInt(buffer, isFP) {
+        let val = 0n;
+        let totalBits;
+        
+        if (typeof buffer === 'bigint') {
+            val = buffer;
+            totalBits = BigInt(this.builder.options.limbCount * 32);
+        } else {
+            for (let i = 0; i < buffer.length; i++) {
+                val |= BigInt(buffer[i]) << BigInt(i * 32);
+            }
+            totalBits = BigInt(buffer.length * 32);
+        }
+        
+        let isNegative = (val & (1n << (totalBits - 1n))) !== 0n;
+        if (isNegative) {
+            val = val - (1n << totalBits);
+        }
+        
+        if (isFP) {
+            val >>= BigInt(this.builder.options.fpBits);
+        }
+        return val;
+    }
+
+    toString(bufferOrTensor, base = 10, precisionBits = 0) {
+        let buffer = bufferOrTensor;
+        if (bufferOrTensor instanceof BaseTensor) {
+            throw new Error("toString requires raw buffer from compute(), not a Tensor. Call compute() first.");
+        }
+        let val = this._extractBigInt(buffer, false);
+        
+        let isNegative = val < 0n;
+        if (isNegative) val = -val;
+
+        if (precisionBits === 0) return (isNegative ? "-" : "") + val.toString(base);
+        
+        let shift = 1n << BigInt(precisionBits);
+        let intPart = val / shift;
+        let fracPart = val % shift;
+        
+        if (fracPart === 0n) return (isNegative ? "-" : "") + intPart.toString(base);
+        
+        let fracStr = "";
+        let baseBig = BigInt(base);
+        let maxFracDigits = 20; // limit fractional digits
+        
+        for (let i = 0; i < maxFracDigits; i++) {
+            fracPart *= baseBig;
+            let digit = fracPart / shift;
+            fracStr += digit.toString(base);
+            fracPart %= shift;
+            if (fracPart === 0n) break;
+        }
+        
+        return `${isNegative ? "-" : ""}${intPart.toString(base)}.${fracStr}`;
+    }
+
+    _cpuFib(n) {
+        let nBig = typeof n === 'bigint' ? n : BigInt(n);
+        if (nBig <= 0n) return 0n;
+        if (nBig === 1n || nBig === 2n) return 1n;
+        let p1 = 1n, p2 = 1n, g = 1n;
+        for (let a = 3n; a <= nBig; a++) {
+            g = p1 + p2;
+            p2 = p1;
+            p1 = g;
+        }
+        return g;
+    }
+
+    // --- High-Level Golden Calculus Methods ---
+    
+    // Evaluates Fibonacci(n) on the GPU using gExp
+    // fib(n) = gExp(n - 2) because gExp(N) computes round(phi^(N+2) / sqrt(5))
+    fib(nTensor) {
+        let n = nTensor instanceof BaseTensor ? nTensor : this.int(nTensor);
+        // Note: gExp takes FP tensor, so we cast to FP, subtract 2, and gExp it
+        return n.fp().sub(this.fp(2n)).gExp();
+    }
+
+    async dorf(n, base = 'phi') {
+        let sum = typeof n === 'bigint' || typeof n === 'number' ? BigInt(n) : await (n instanceof BaseTensor ? n : this.int(n)).compute().then(r => this._extractBigInt(r, n.type === 'FP'));
+        let res = [];
+        
+        if (base === 'phi') {
+            while (sum > 0n) {
+                // g = floor(lg(sum)) + 2
+                // fib(g) = gExp(g - 2) = gExp(floor(lg(sum)))
+                let sumTensor = this.fp(sum);
+                let gLogVal = sumTensor.gLog(); // This is floor(lg(sum))
+                
+                let gLogNum = await gLogVal.compute().then(r => this._extractBigInt(r, true)); // gLog now returns FPTensor
+                let g = gLogNum + 2n;
+                res.push(g);
+                
+                let fibGNum;
+                if (g <= 1n) {
+                    fibGNum = 1n;
+                } else {
+                    let fibG = sumTensor.gLog().gExp(); // gExp(floor(lg(sum)))
+                    fibGNum = await fibG.compute().then(r => this._extractBigInt(r, true)); // gExp now returns FPTensor
+                }
+                
+                if (fibGNum === 0n) {
+                    // Prevent infinite loops if GPU evaluates to 0
+                    fibGNum = sum;
+                }
+                sum -= fibGNum;
+            }
+        } else if (base === 2n || base === 2) {
+            while (sum > 0n) {
+                let sumTensor = this.fp(sum);
+                // g = floor(log2(sum))
+                let gLogVal = sumTensor.log2(this.fp(0n)).floor(); 
+                let g = await gLogVal.compute().then(r => this._extractBigInt(r, true));
+                res.push(g);
+                
+                let pow2G = gLogVal.exp2(this.fp(0n)).round();
+                let pow2GNum = await pow2G.compute().then(r => this._extractBigInt(r, true));
+                sum -= pow2GNum;
+            }
+        } else {
+            throw new Error("dorf: arbitrary basis not yet fully implemented, use 'phi' or 2.");
+        }
+        return res.map(v => v.toString());
+    }
+
+    factor(n, a = 1n) {
+        let nBig = BigInt(n);
+        let aBig = BigInt(a);
+        
+        let factors = [
+            this._cpuFib(aBig),
+            this._cpuFib(aBig + 1n)
+        ];
+        
+        let terms = [
+            this._cpuFib(nBig - aBig - 1n),
+            this._cpuFib(nBig - aBig)
+        ];
+        
+        let summerands = [
+            terms[0] * factors[0],
+            terms[1] * factors[1]
+        ];
+        
+        let fb = this._cpuFib(nBig);
+        
+        return { 
+            factors: factors.map(x => this.int(x)), 
+            terms: terms.map(x => this.int(x)), 
+            summerands: summerands.map(x => this.int(x)), 
+            fb: this.int(fb) 
+        };
+    }
+
+    async gmod(n_index, m_base_index) {
+        // High level logic translated from goldenLogic.js
+        let n = typeof n_index === 'bigint' ? n_index : BigInt(n_index);
+        let m = typeof m_base_index === 'bigint' ? m_base_index : BigInt(m_base_index);
+        
+        if (m <= 2n) {
+            let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true)); // fib() returns FPTensor
+            if (fibM === 1n) return 0n;
+            throw new Error("Base index for gmod must be >= 3");
+        }
+        
+        if (n < 0n) {
+            let absN = -n;
+            let modulus = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
+            if (modulus === 1n) return "0";
+            
+            let fAbsNModFmStr = await this.gmod(absN, m);
+            let fAbsNModFm = BigInt(fAbsNModFmStr);
+            return ((absN % 2n === 1n) ? fAbsNModFm : (modulus - fAbsNModFm + modulus) % modulus).toString();
+        }
+        
+        let is_m_odd = m % 2n === 1n;
+        let c = is_m_odd ? 4n : 2n;
+        let p = m * c;
+        
+        let effective_n = n % p;
+        let rank = effective_n / m;
+        let i = effective_n % m;
+        
+        if (i === 0n) return "0";
+        
+        let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
+        let fibI = await this.fib(this.int(i)).compute().then(r => this._extractBigInt(r, true));
+        
+        if (is_m_odd) {
+            let fibM1 = await this.fib(this.int(m + 1n)).compute().then(r => this._extractBigInt(r, true));
+            let F_m_plus_1_mod_F_m = fibM1 % fibM;
+            
+            let multiplier = 1n;
+            if (rank === 1n) multiplier = F_m_plus_1_mod_F_m;
+            else if (rank === 2n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
+            else if (rank === 3n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
+            
+            return ((multiplier * fibI) % fibM).toString();
+        } else {
+            if (rank === 0n) return fibI.toString();
+            else {
+                let fibM_minus_1 = await this.fib(this.int(m - 1n)).compute().then(r => this._extractBigInt(r, true));
+                return ((fibM_minus_1 * fibI) % fibM).toString();
+            }
+        }
     }
 }
 
@@ -135,6 +345,13 @@ export class IntTensor extends BaseTensor {
     constructor(api, ref, shape) {
         super(api, ref, shape);
         this.type = 'INT';
+    }
+
+    fp() {
+        let shiftVal = 1n << BigInt(this.api.builder.options.fpBits);
+        let shiftTensor = this.api.int(shiftVal);
+        let shiftedRef = this.api.builder.mul(this.ref, shiftTensor.ref, this.size);
+        return new FPTensor(this.api, shiftedRef, this.shape, this.api.builder.options.fpBits);
     }
 
     add(other) {
@@ -177,6 +394,22 @@ export class IntTensor extends BaseTensor {
         const ref = this.api.builder.transpose(this.ref, this.shape[0], this.shape[1]);
         return new IntTensor(this.api, ref, [this.shape[1], this.shape[0]]);
     }
+
+    lg() {
+        return this.fp().lg();
+    }
+
+    gxp() {
+        return this.fp().gxp();
+    }
+
+    gLog() {
+        return this.fp().gLog();
+    }
+
+    gExp() {
+        return this.fp().gExp();
+    }
 }
 
 export class FPTensor extends BaseTensor {
@@ -199,6 +432,10 @@ export class FPTensor extends BaseTensor {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor sub");
         return new FPTensor(this.api, this.api.builder.subtract(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+    
+    fp() {
+        return this;
     }
 
     mul(other) {
@@ -238,6 +475,18 @@ export class FPTensor extends BaseTensor {
         return new FPTensor(this.api, ref, [this.shape[1], this.shape[0]]);
     }
     
+    round() {
+        return new FPTensor(this.api, this.api.builder.fpRound(this.ref), this.shape, this.api.builder.options.fpBits);
+    }
+    
+    floor() {
+        return new FPTensor(this.api, this.api.builder.fpFloor(this.ref), this.shape, this.api.builder.options.fpBits);
+    }
+    
+    ceil() {
+        return new FPTensor(this.api, this.api.builder.fpCeil(this.ref), this.shape, this.api.builder.options.fpBits);
+    }
+    
     exp(exponent) {
         let otherTensor = exponent instanceof BaseTensor ? exponent : this.api.fp(exponent);
         return new FPTensor(this.api, this.api.builder.exp(this.ref, otherTensor.ref), this.shape);
@@ -253,20 +502,24 @@ export class FPTensor extends BaseTensor {
         return new FPTensor(this.api, this.api.builder.fpLog2(this.ref, otherTensor.ref), this.shape);
     }
 
-    gLog() {
+    lg() {
         this.api._ensureGoldenConstants();
-        // Since gExp(N) = phi^(N + C)
-        // gLog(V) = log_phi(V) - C = log2(V) / log2_phi - C
-        // Wait, gLog is currently: this.log2(invLn2Fp).div(r).sub(c)
-        // Actually, log2(V) / log2(phi) - C
         const log2_V = this.log2(this.api.fp(0n)); // ln2 is ignored now!
         const logPhi_V = log2_V.div(this.api.goldenLog2Phi);
         return logPhi_V.sub(this.api.goldenC);
     }
 
-    gExp() {
+    gxp() {
         this.api._ensureGoldenConstants();
         let exponent = this.add(this.api.goldenC).mul(this.api.goldenLog2Phi);
         return exponent.exp2(this.api.fp(0n)); // pass dummy 0 for ln2 since exp2 ignores it
+    }
+
+    gLog() {
+        return this.lg().floor();
+    }
+
+    gExp() {
+        return this.gxp().round();
     }
 }

@@ -175,7 +175,7 @@ export class NumerakEngineV2 {
                     
                     if (batch_size === 1) {
                         const byteOffset = heap_info.heap_index * limbCount * 4;
-                        this.runtime.log(`[DEBUG] writeBuffer: ext_id=${ext_id}, byteOffset=${byteOffset}, byteLength=${dataBuffer.byteLength}`);
+                        // this.runtime.log(`[DEBUG] writeBuffer: ext_id=${ext_id}, byteOffset=${byteOffset}, byteLength=${dataBuffer.byteLength}`);
                         device.queue.writeBuffer(heapBuffer, byteOffset, dataBuffer);
                     } else {
                         // For batch sizes > 1, scatter the input values into their respective job partitions

@@ -3,7 +3,7 @@
     console.log("  Numerak: Golden Scaling & Precision Analysis        ");
     console.log("======================================================\n");
 
-    const precision = 1024*8 ; // User can change this freely!
+    const precision = 1024 ; // User can change this freely!
     // Dynamically size limbCount to ensure we have enough space for the fractional bits AND the integer bits!
     // We add 256 bits of padding for the integer part to grow as we climb the ladder.
     const requiredLimbs = Math.max(8, Math.ceil((precision + precision) / 32));

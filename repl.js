@@ -73,7 +73,7 @@ import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
                     const lines = data.split('\n');
                     for (const line of lines) {
                         if (line.includes('--- Final Report ---')) break;
-                        if (line.trim() !== '') {
+                        if (line.trim() !== '' && !line.includes('GPU_RAW_BUFFER:')) {
                             console.log(line);
                         }
                         if (line.includes('GPU Result:')) {

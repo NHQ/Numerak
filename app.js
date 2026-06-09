@@ -84,7 +84,7 @@ class TestHarness {
                 const execution_inputs = rpcPayload.dataInputs || {};
                 
                 const batchSize = rpcPayload.batchSize || 1;
-                const results = await Numerak.compute(runtime, builder, execution_inputs, batchSize);
+                const results = await Numerak.compute(runtime, builder, execution_inputs, batchSize, rpcPayload.finalOutputId);
                 
                 if (batchSize === 1) {
                     const gpuResultArray = results[0][rpcPayload.finalOutputId];
@@ -97,8 +97,10 @@ class TestHarness {
                             console.error("WGSL DUMP ERROR:", e);
                         }
                     }
-                    // Return the raw buffer as a JSON string so REPL can parse matrices
-                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)));
+                    // Return the raw buffer directly via socket so it does not spam the VM console
+                    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+                        this.socket.send(JSON.stringify({ type: 'log', payload: "GPU_RAW_BUFFER:" + JSON.stringify(Array.from(gpuResultArray)) }));
+                    }
                 } else {
                     // Only serialize the first result to avoid massive WebSocket payloads
                     let firstResult = results[0];
@@ -106,7 +108,9 @@ class TestHarness {
                     for (const key of Object.keys(firstResult)) {
                         if (key !== 'job_id') obj[key] = Array.from(firstResult[key]);
                     }
-                    testInterface.pass("GPU_RAW_BUFFER:" + JSON.stringify([obj]));
+                    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+                        this.socket.send(JSON.stringify({ type: 'log', payload: "GPU_RAW_BUFFER:" + JSON.stringify([obj]) }));
+                    }
                 }
             } else {
                 const testFunction = new Function('runtime', 'test', `return (async (runtime, test) => { ${scriptContent} })(runtime, test);`);
