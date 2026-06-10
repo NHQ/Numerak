@@ -60,6 +60,21 @@ export class NumerakMathAPI {
 
         this.goldenLog2Phi = this.fp(log2Phi, {raw: true});
         this.goldenC = this.fp(C_frac, {raw: true});
+        this.goldenPhi = this.fp(phi, {raw: true});
+    }
+
+    get phi() {
+        this._ensureGoldenConstants();
+        return this.goldenPhi;
+    }
+
+    get C() {
+        this._ensureGoldenConstants();
+        return this.goldenC;
+    }
+
+    get zero() {
+        return this.int(0n);
     }
 
     _ensureGoldenConstants() {
@@ -77,37 +92,116 @@ export class NumerakMathAPI {
         if (typeof data === 'string') return new FPTensor(this, this.builder.input(data), shape || [1]);
         
         const convertVal = (val) => {
-            if (isRaw) return val;
-            if (typeof val === 'bigint') return val << BigInt(fpBits);
-            if (typeof val === 'number') {
-                const intPart = BigInt(Math.floor(val));
-                let fracPart = val - Math.floor(val);
+            let valObj = val;
+            if (isRaw) return valObj;
+            if (typeof valObj === 'bigint') valObj = valObj << BigInt(fpBits);
+            else if (typeof valObj === 'number') {
+                const intPart = BigInt(Math.floor(valObj));
+                let fracPart = valObj - Math.floor(valObj);
                 let fracBin = "";
                 for(let i=0; i<fpBits; i++) {
                     fracPart *= 2;
                     if(fracPart >= 1) { fracBin += "1"; fracPart -= 1; }
                     else { fracBin += "0"; }
                 }
-                return (intPart << BigInt(fpBits)) | (fracBin ? BigInt('0b' + fracBin) : 0n);
+                valObj = (intPart << BigInt(fpBits)) | (fracBin ? BigInt('0b' + fracBin) : 0n);
             }
-            return val;
+            
+            if (options.intBits !== undefined && options.fracBits !== undefined) {
+                let maskBits = BigInt(options.intBits + options.fracBits);
+                let mask = (1n << maskBits) - 1n;
+                let pad = BigInt(fpBits - options.fracBits);
+                valObj = ((valObj >> pad) & mask) << pad;
+            }
+            return valObj;
         };
 
         const extracted = getShapeAndFlatten(data);
         const processedData = extracted.flatData.map(convertVal);
         
-        const ref = this.builder.tensor(processedData);
+        let ref;
+        if (data instanceof TensorRef) {
+            // Apply bounds via ast operations if requested, but not bit masking yet on GPU
+            ref = data;
+        } else {
+            ref = this.builder.tensor(processedData);
+        }
         return new FPTensor(this, ref, shape || extracted.shape);
     }
     
     int(data, options = {}) {
         const shape = options.shape || null;
+        let bits = options.bits || null;
+        let pad = options.pad || 0;
+
         if (data instanceof TensorRef) return new IntTensor(this, data, shape || [1]);
         if (typeof data === 'string') return new IntTensor(this, this.builder.input(data), shape || [1]);
         
         const extracted = getShapeAndFlatten(data);
-        const ref = this.builder.tensor(extracted.flatData);
+        let processedData = extracted.flatData.map(val => {
+            let v = typeof val === 'bigint' ? val : BigInt(val);
+            if (bits !== null) {
+                let mask = (1n << BigInt(bits)) - 1n;
+                v &= mask;
+            }
+            if (pad > 0) {
+                v <<= BigInt(pad);
+            }
+            return v;
+        });
+
+        const ref = this.builder.tensor(processedData);
         return new IntTensor(this, ref, shape || extracted.shape);
+    }
+
+    intRandom(options = {}) {
+        let bits, pad = 0, minNode = null, maxNode = null;
+        if (typeof options === 'number') {
+            bits = options;
+        } else {
+            bits = options.bits || this.builder.options.limbCount * 32;
+            pad = options.pad || 0;
+            minNode = options.min;
+            maxNode = options.max;
+        }
+
+        let randomBigInt = 0n;
+        for (let i = 0n; i < BigInt(bits); i++) {
+            let flip1, flip2;
+            do {
+                flip1 = Math.random() >= 0.5 ? 1n : 0n;
+                flip2 = Math.random() >= 0.5 ? 1n : 0n;
+            } while (flip1 === flip2);
+            if (flip1 === 1n) randomBigInt |= (1n << i);
+        }
+        
+        randomBigInt <<= BigInt(pad);
+        let tensor = this.int(randomBigInt);
+        if (minNode) tensor = tensor.max(minNode);
+        if (maxNode) tensor = tensor.min(maxNode);
+        return tensor;
+    }
+
+    fpRandom(intBits = 1, fracBits = null, minNode = null, maxNode = null) {
+        if (fracBits === null) fracBits = this.builder.options.fpBits - intBits;
+        let pad = this.builder.options.fpBits - fracBits;
+        let bits = intBits + fracBits;
+        
+        let randomBigInt = 0n;
+        for (let i = 0n; i < BigInt(bits); i++) {
+            let flip1, flip2;
+            do {
+                flip1 = Math.random() >= 0.5 ? 1n : 0n;
+                flip2 = Math.random() >= 0.5 ? 1n : 0n;
+            } while (flip1 === flip2);
+            if (flip1 === 1n) randomBigInt |= (1n << i);
+        }
+        
+        randomBigInt <<= BigInt(pad);
+        let tensor = this.fp(randomBigInt, {raw: true});
+        if (minNode) tensor = tensor.max(minNode);
+        if (maxNode) tensor = tensor.min(maxNode);
+        return tensor;
     }
 
     async compute(tensorRef, dataInputs = {}, batchSize = 1) {
@@ -339,6 +433,31 @@ export class BaseTensor {
     async compute(inputs = {}, batchSize = 1) {
         return this.api.compute(this.ref, inputs, batchSize);
     }
+
+    min(other) {
+        let otherTensor = other instanceof BaseTensor ? other : (this.type === 'FP' ? this.api.fp(other) : this.api.int(other));
+        const res = this.api.builder.min(this.ref, otherTensor.ref, this.size);
+        return new this.constructor(this.api, res, this.shape);
+    }
+
+    max(other) {
+        let otherTensor = other instanceof BaseTensor ? other : (this.type === 'FP' ? this.api.fp(other) : this.api.int(other));
+        const res = this.api.builder.max(this.ref, otherTensor.ref, this.size);
+        return new this.constructor(this.api, res, this.shape);
+    }
+
+    msb() {
+        const res = this.api.builder.msb(this.ref, this.size);
+        // Uses the JS prototype to lazily construct IntTensor without forward referencing
+        const IntTensorClass = this.api.int(0n).constructor;
+        return new IntTensorClass(this.api, res, this.shape);
+    }
+
+    lsb() {
+        const res = this.api.builder.lsb(this.ref, this.size);
+        const IntTensorClass = this.api.int(0n).constructor;
+        return new IntTensorClass(this.api, res, this.shape);
+    }
 }
 
 export class IntTensor extends BaseTensor {
@@ -522,4 +641,8 @@ export class FPTensor extends BaseTensor {
     gExp() {
         return this.gxp().round();
     }
+}
+
+if (typeof window !== 'undefined') {
+    window.NumerakMathAPI = NumerakMathAPI;
 }

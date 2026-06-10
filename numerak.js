@@ -15,6 +15,10 @@ import { MWNFPMultiplyProcess } from './engine/processes/MWNFPMultiplyProcess.js
 import { MWNFPDivideProcess } from './engine/processes/MWNFPDivideProcess.js';
 import { MWNFPExp2Process } from './engine/processes/MWNFPExp2Process.js';
 import { MWNFPLog2Process } from './engine/processes/MWNFPLog2Process.js';
+import { MWNMinProcess } from './engine/processes/MWNMinProcess.js';
+import { MWNMaxProcess } from './engine/processes/MWNMaxProcess.js';
+import { MWNMsbProcess } from './engine/processes/MWNMsbProcess.js';
+import { MWNLsbProcess } from './engine/processes/MWNLsbProcess.js';
 import { MWNModMultiplyProcess } from './engine/processes/MWNModMultiplyProcess.js';
 import { MWNModExpProcess } from './engine/processes/MWNModExpProcess.js';
 import { MWNFPDynamicExpScaleProcess } from './engine/processes/MWNFPDynamicExpScaleProcess.js';
@@ -50,6 +54,10 @@ class MWNFPSquareIdentitySProcess extends MWNSquareIdentitySProcess {
 processRegistry.register('MWNMatrixAddScalarProcess', MWNMatrixAddScalarProcess);
 processRegistry.register('MWNSubtractProcess', MWNSubtractProcess);
 // processRegistry.register('MWNTransposeProcess', MWNTransposeProcess);
+processRegistry.register('MWNMinProcess', MWNMinProcess);
+processRegistry.register('MWNMaxProcess', MWNMaxProcess);
+processRegistry.register('MWNMsbProcess', MWNMsbProcess);
+processRegistry.register('MWNLsbProcess', MWNLsbProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -282,6 +290,49 @@ export class NumerakGraph {
         const idA = this._resolveId(tensorA);
         const idB = this._resolveId(ln2Fp);
         this.nodes.push({ id: nodeId, process: 'MWNFPExp2Process', inputs: [idA, idB], outputs: `${nodeId}_out` });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    sub(tensorA, tensorB, size = 1) {
+        return this.subtract(tensorA, tensorB, size);
+    }
+
+    min(tensorA, tensorB, size = 1) {
+        const nodeId = this._generateNodeId('min');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNMinProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    max(tensorA, tensorB, size = 1) {
+        const nodeId = this._generateNodeId('max');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNMaxProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    msb(tensorA, size = 1) {
+        const nodeId = this._generateNodeId('msb');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'MWNMsbProcess', inputs: [idA], outputs: `${nodeId}_out`, params: { size } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    lsb(tensorA, size = 1) {
+        const nodeId = this._generateNodeId('lsb');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'MWNLsbProcess', inputs: [idA], outputs: `${nodeId}_out`, params: { size } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    gModMultiply(tensorA, tensorB, tensorMod) {
+        const nodeId = this._generateNodeId('modMultiply');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        const idC = this._resolveId(tensorMod);
+        this.nodes.push({ id: nodeId, process: 'MWNModMultiplyProcess', inputs: [idA, idB, idC], outputs: `${nodeId}_out` });
         return new TensorRef(`${nodeId}_out`);
     }
 

@@ -8,6 +8,7 @@ import { Process } from './engine/processes/Process.js';
 import { PbaReduceProcess } from './engine/processes/PbaReduceProcess.js';
 import { DebugPassthroughProcess } from './engine/processes/DebugPassthroughProcess.js';
 import { Reporter } from './testing/Reporter.js';
+import { NumerakMathAPI } from './math_api.js';
 
 // --- Create a global promise that resolves when the runtime is ready ---
 let resolveRuntimeReady;

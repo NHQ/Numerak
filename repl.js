@@ -13,8 +13,11 @@ import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
     
     const r = repl.start({ prompt: 'numerak> ' });
     
-    // Inject the local builder into the context
-    r.context.builder = new NumerakGraph();
+    // Inject the math API first, which creates its own builder
+    r.context.math = new NumerakMathAPI(null, { limbCount: 8, fpBits: 128 });
+    
+    // Alias the builder so direct builder access works
+    r.context.builder = r.context.math.builder;
     
     // Inject AFP
     const afpModule = await import('./afp.js');
@@ -23,10 +26,11 @@ import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
     r.context.afp = new AstrolargeFixedPointAdapter({ precision: 128 });
     
     // Inject the RPC compute function
+    r.context.math.computeOverride = async (tensorRef, dataInputs = {}, batchSize = 1) => r.context.compute(tensorRef, dataInputs, batchSize);
     r.context.compute = async (tensorRef, dataInputs = {}, batchSize = 1) => {
         return new Promise((resolve, reject) => {
             // Run Tree-Shaking Optimizer
-            const execGraph = r.context.builder.optimize([tensorRef.id], { treeShake: true });
+            const execGraph = r.context.math.builder.optimize([tensorRef.id], { treeShake: true });
             
             const payload = JSON.stringify({
                 isNumerakRpc: true,
@@ -105,9 +109,8 @@ import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
                 });
             });
 
-            req.on('error', e => {
-                console.error("Failed to connect to browser. Is the socket server running?");
-                resolve();
+            req.on('error', (e) => {
+                reject(e);
             });
 
             req.write(base64Payload);
@@ -119,6 +122,7 @@ import('./numerak.js').then(async ({ NumerakGraph, NumerakMathAPI }) => {
     r.context.N = new NumerakMathAPI(null, { limbCount: 8, fpBits: 128 }, r.context.compute);
     // Bind N's builder to the REPL's builder so they share AST nodes
     r.context.N.builder = r.context.builder;
+    r.context.math.computeOverride = r.context.compute;
 
 }).catch(e => {
     console.error("Failed to start REPL. Could not load numerak.js locally:", e.message);
