@@ -134,6 +134,63 @@ class GoldenDorf {
     }
 
     /**
+     * Algebraic Symbolic Zeckendorf Division
+     * Returns an object { quotient: GoldenDorf, remainder: GoldenDorf }
+     */
+    div(otherDorf) {
+        if (otherDorf.getRoots().length === 0) throw new Error("Division by zero");
+        if (this.sign < 0 || otherDorf.sign < 0) throw new Error("Signed division not yet supported");
+
+        let remainder = new GoldenDorf(this.nomials, this.sign);
+        let quotientRoots = [];
+        
+        let xRoots = otherDorf.getRoots();
+        let xMax = Math.max(...xRoots);
+        let effXMax = xMax <= 2 ? 1 : xMax;
+        
+        while (remainder.getRoots().length > 0) {
+            let yRoots = remainder.getRoots();
+            let yMax = Math.max(...yRoots);
+            let effYMax = yMax <= 2 ? 1 : yMax;
+            
+            if (effYMax < effXMax) break;
+            
+            let wEst = effXMax === 1 ? effYMax : effYMax - effXMax + 2;
+            if (wEst < 1) wEst = 1;
+            
+            let success = false;
+            while (wEst >= 1) {
+                let ast = new GoldenAST();
+                ast.set(1, wEst);
+                let wPart = new GoldenDorf([ast]);
+                
+                let product = wPart.mul(otherDorf);
+                let nextRem = remainder.sub(product);
+                
+                if (nextRem.sign > 0 || nextRem.getRoots().length === 0) {
+                    quotientRoots.push(wEst);
+                    remainder = nextRem;
+                    success = true;
+                    break;
+                } else {
+                    wEst--;
+                }
+            }
+            if (!success) break;
+        }
+        
+        quotientRoots = GoldenDorf.reduceZeckendorf(quotientRoots);
+        let quotientNomials = quotientRoots.map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        });
+        
+        let quotient = new GoldenDorf(quotientNomials);
+        return { quotient, remainder };
+    }
+
+    /**
      * Algebraically adds this Dorf to another Dorf, yielding a new perfectly factored Dorf.
      */
     add(otherDorf) {

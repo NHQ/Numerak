@@ -53,6 +53,24 @@ class GoldenPerceptron {
             newBiasSign: this.bias.sign
         };
     }
+
+    /**
+     * Exact Algebraic Weight & Bias Training
+     * Mathematically computes the exact W and B to hit the target.
+     * W_new = target / X (Quotient)
+     * B_new = target % X (Remainder)
+     */
+    train_weight(inputX, targetY) {
+        let divResult = targetY.div(inputX);
+        
+        this.weights = divResult.quotient;
+        this.bias = divResult.remainder;
+        
+        return {
+            newWeightRoots: this.weights.getRoots(),
+            newBiasRoots: this.bias.getRoots()
+        };
+    }
 }
 
 module.exports = { GoldenPerceptron };
