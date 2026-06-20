@@ -1,0 +1,275 @@
+const { GoldenAST } = require('./CalculusParser.js');
+
+class GoldenDorf {
+    constructor(nomials = [], sign = 1) {
+        this.nomials = nomials; // Array of GoldenAST objects
+        this.sign = sign; // 1 or -1
+    }
+
+    /**
+     * Extracts all root N values from the contained ASTs.
+     * Roots are the implicit N value at index 1 of the AST.
+     */
+    getRoots() {
+        return this.nomials.map(ast => ast.getImplicitN(1)).filter(x => x !== null);
+    }
+
+    static subZeckendorf(rootsA, rootsB) {
+        let a = [...rootsA].sort((x,y) => y - x);
+        let b = [...rootsB].sort((x,y) => y - x);
+        
+        let changed = true;
+        while(changed) {
+            changed = false;
+            for (let i = 0; i < a.length; i++) {
+                let idxB = b.indexOf(a[i]);
+                if (idxB !== -1) {
+                    a.splice(i, 1);
+                    b.splice(idxB, 1);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        
+        while (b.length > 0) {
+            b.sort((x,y) => y - x);
+            a.sort((x,y) => x - y); // Sort A ascending so we borrow from the tightest fit
+            
+            let targetB = b[0];
+            let foundBorrow = false;
+            
+            for (let i = 0; i < a.length; i++) {
+                if (a[i] > targetB) {
+                    let n = a[i];
+                    a.splice(i, 1);
+                    a.push(n - 1);
+                    if (n - 2 > 0) a.push(n - 2);
+                    foundBorrow = true;
+                    break;
+                }
+            }
+            
+            if (!foundBorrow) {
+                return { sign: -1, roots: GoldenDorf.subZeckendorf(b, a).roots };
+            }
+            
+            a.sort((x,y) => y - x);
+            for (let i = 0; i < a.length; i++) {
+                let idxB = b.indexOf(a[i]);
+                if (idxB !== -1) {
+                    a.splice(i, 1);
+                    b.splice(idxB, 1);
+                    break;
+                }
+            }
+        }
+        
+        return { sign: 1, roots: GoldenDorf.reduceZeckendorf(a) };
+    }
+
+    /**
+     * Algebraically subtracts another Dorf from this one, returning a new Dorf (potentially negative).
+     */
+    sub(otherDorf) {
+        // If signs are different, it's an addition
+        if (this.sign !== otherDorf.sign) {
+            let res = this.add(new GoldenDorf(otherDorf.nomials, this.sign));
+            res.sign = this.sign;
+            return res;
+        }
+
+        let myRoots = this.getRoots();
+        let otherRoots = otherDorf.getRoots();
+        
+        let subRes = GoldenDorf.subZeckendorf(myRoots, otherRoots);
+        
+        let newNomials = subRes.roots.map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        });
+        
+        return new GoldenDorf(newNomials, this.sign * subRes.sign);
+    }
+
+    /**
+     * Performs an exact algebraic Zeckendorf reduction on an array of Fibonacci indices.
+     * Merges adjacent terms (F_n + F_{n+1} = F_{n+2})
+     * Expands duplicates (F_n + F_n = F_{n+1} + F_{n-2})
+     */
+    static reduceZeckendorf(indices) {
+        let arr = [...indices].sort((a, b) => b - a);
+        let changed = true;
+        
+        while (changed) {
+            changed = false;
+            arr.sort((a, b) => b - a);
+            
+            for (let i = 0; i < arr.length; i++) {
+                // Rule 1: Duplicate Expansion: F_n + F_n = F_{n+1} + F_{n-2}
+                if (i < arr.length - 1 && arr[i] === arr[i+1]) {
+                    let n = arr[i];
+                    arr.splice(i, 2); // Remove both duplicates
+                    arr.push(n + 1);
+                    if (n - 2 > 0) arr.push(n - 2);
+                    else if (n - 2 === 0) arr.push(1); // F_0 is 0, F_1 is 1. Wait, F_2 is 1. If n=2, 2-2=0. F_0 is 0. So ignore if <= 0.
+                    changed = true;
+                    break;
+                }
+                
+                // Rule 2: Adjacent Collapse: F_n + F_{n-1} = F_{n+1}
+                if (i < arr.length - 1 && arr[i] === arr[i+1] + 1) {
+                    let n = arr[i];
+                    arr.splice(i, 2); // Remove both
+                    arr.push(n + 1);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        
+        // Final cleanup sort
+        return arr.sort((a, b) => b - a);
+    }
+
+    /**
+     * Algebraically adds this Dorf to another Dorf, yielding a new perfectly factored Dorf.
+     */
+    add(otherDorf) {
+        if (this.sign !== otherDorf.sign) {
+            let res = this.sub(new GoldenDorf(otherDorf.nomials, this.sign));
+            res.sign *= this.sign;
+            return res;
+        }
+
+        let myRoots = this.getRoots();
+        let otherRoots = otherDorf.getRoots();
+        
+        let combined = [...myRoots, ...otherRoots];
+        let reduced = GoldenDorf.reduceZeckendorf(combined);
+        
+        let newNomials = reduced.map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        });
+        
+        return new GoldenDorf(newNomials, this.sign);
+    }
+
+    /**
+     * Shifts a Fibonacci index a by offset b recursively until base cases.
+     * This simulates F_a * F_b symbolically.
+     */
+    static mulIndices(a, b, memo = {}) {
+        let key = `${a},${b}`;
+        if (memo[key]) return memo[key];
+        
+        // Base cases
+        if (b <= 0) return [];
+        if (b === 1 || b === 2) return [a];
+        
+        // F_a * F_b = F_a * (F_{b-1} + F_{b-2})
+        // So we just recursively shift!
+        let shifts = [
+            ...GoldenDorf.mulIndices(a, b - 1, memo),
+            ...GoldenDorf.mulIndices(a, b - 2, memo)
+        ];
+        
+        memo[key] = GoldenDorf.reduceZeckendorf(shifts);
+        return memo[key];
+    }
+
+    /**
+     * Algebraically multiplies this Dorf by another Dorf using Lucas/Shift convolutions.
+     * Yields a new perfectly factored Dorf.
+     */
+    mul(otherDorf) {
+        let myRoots = this.getRoots();
+        let otherRoots = otherDorf.getRoots();
+        
+        let products = [];
+        
+        // Distribute multiplication across all polynomials
+        for (let a of myRoots) {
+            for (let b of otherRoots) {
+                // Ensure a >= b for efficiency
+                let max = Math.max(a, b);
+                let min = Math.min(a, b);
+                let terms = GoldenDorf.mulIndices(max, min);
+                products.push(...terms);
+            }
+        }
+        
+        let reduced = GoldenDorf.reduceZeckendorf(products);
+        
+        let newNomials = reduced.map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        });
+        
+        return new GoldenDorf(newNomials, this.sign * otherDorf.sign);
+    }
+
+    static mergeSteps(stepsA, stepsB) {
+        let result = [];
+        let i = 0, j = 0;
+        
+        let a = stepsA.map(s => ({...s}));
+        let b = stepsB.map(s => ({...s}));
+        
+        while(i < a.length || j < b.length) {
+            let valA = i < a.length ? a[i].value : 0;
+            let valB = j < b.length ? b[j].value : 0;
+            
+            let repA = i < a.length ? a[i].repeats : 0n;
+            let repB = j < b.length ? b[j].repeats : 0n;
+            
+            if (repA === 0n && i < a.length) { i++; continue; }
+            if (repB === 0n && j < b.length) { j++; continue; }
+            
+            if (i >= a.length) {
+                result.push({ value: valB, repeats: repB });
+                j++;
+            } else if (j >= b.length) {
+                result.push({ value: valA, repeats: repA });
+                i++;
+            } else {
+                let minRep = repA < repB ? repA : repB;
+                result.push({ value: valA + valB, repeats: minRep });
+                a[i].repeats -= minRep;
+                b[j].repeats -= minRep;
+            }
+        }
+        
+        let clean = [];
+        for (let step of result) {
+            if (clean.length > 0 && clean[clean.length-1].value === step.value) {
+                clean[clean.length-1].repeats += step.repeats;
+            } else {
+                clean.push(step);
+            }
+        }
+        return clean;
+    }
+
+    toSteps() {
+        if (this.nomials.length === 0) return [];
+        let merged = this.nomials[0].toSteps();
+        for (let i = 1; i < this.nomials.length; i++) {
+            merged = GoldenDorf.mergeSteps(merged, this.nomials[i].toSteps());
+        }
+        return merged;
+    }
+
+    /**
+     * Formats the Dorf back into Matrix grammar strings.
+     */
+    toMatrixStrings() {
+        return this.nomials.map(ast => ast.toMatrixString());
+    }
+}
+
+module.exports = { GoldenDorf };

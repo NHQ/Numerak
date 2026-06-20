@@ -1,5 +1,7 @@
 import { NumerakGraph, Numerak, TensorRef } from './numerak.js';
 import AstrolargeFixedPointAdapter from './afp.js';
+import { CalculusParser } from './engine/CalculusParser.js';
+import { GoldenDorf } from './engine/GoldenDorf.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -75,6 +77,10 @@ export class NumerakMathAPI {
 
     get zero() {
         return this.int(0n);
+    }
+
+    parseCalculus(matrixString) {
+        return CalculusParser.parseMatrix(matrixString);
     }
 
     _ensureGoldenConstants() {
