@@ -1,4 +1,4 @@
-const { GoldenAST } = require('./CalculusParser.js');
+import { GoldenAST } from './CalculusParser.js';
 
 class GoldenDorf {
     constructor(nomials = [], sign = 1) {
@@ -191,6 +191,14 @@ class GoldenDorf {
     }
 
     /**
+     * Algebraic Zeckendorf Modulo (zmod)
+     * Returns the exact Zeckendorf remainder of division (Symbolic CPU).
+     */
+    zmod(otherDorf) {
+        return this.div(otherDorf).remainder;
+    }
+
+    /**
      * Algebraically adds this Dorf to another Dorf, yielding a new perfectly factored Dorf.
      */
     add(otherDorf) {
@@ -329,4 +337,4 @@ class GoldenDorf {
     }
 }
 
-module.exports = { GoldenDorf };
+export { GoldenDorf };

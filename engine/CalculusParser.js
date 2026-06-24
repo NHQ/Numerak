@@ -70,6 +70,62 @@ class GoldenAST {
         return Math.floor(Math.log2(maxIndex));
     }
 
+    resolvePath(path) {
+        if (!path) return 1;
+        let idx = 1;
+        for (let char of path.toUpperCase()) {
+            if (char === 'L') idx = idx * 2;
+            else if (char === 'R') idx = idx * 2 + 1;
+            else throw new Error(`Invalid path character: ${char}`);
+        }
+        return idx;
+    }
+
+    getNode(path) {
+        return this.getImplicitN(this.resolvePath(path));
+    }
+
+    subduct(path) {
+        let idx = this.resolvePath(path);
+        let n = this.getImplicitN(idx);
+        if (n === null) return false;
+        
+        let leftIdx = idx * 2;
+        let rightIdx = idx * 2 + 1;
+        
+        if (this.getImplicitN(leftIdx) !== null || this.getImplicitN(rightIdx) !== null) {
+            throw new Error(`Cannot subduct node at path '${path}' because it already has branches.`);
+        }
+        
+        if (n <= 2) return false;
+        
+        this.set(leftIdx, n - 2);
+        this.set(rightIdx, n - 1);
+        return true;
+    }
+
+    superduct(path) {
+        let idx = this.resolvePath(path);
+        let leftIdx = idx * 2;
+        let rightIdx = idx * 2 + 1;
+        
+        if (this.getImplicitN(leftIdx) === null && this.getImplicitN(rightIdx) === null) {
+            return false;
+        }
+        
+        const deleteSubtree = (currIdx) => {
+            this.set(currIdx, null);
+            let l = currIdx * 2;
+            let r = currIdx * 2 + 1;
+            if (this.getImplicitN(l) !== null) deleteSubtree(l);
+            if (this.getImplicitN(r) !== null) deleteSubtree(r);
+        };
+        
+        deleteSubtree(leftIdx);
+        deleteSubtree(rightIdx);
+        return true;
+    }
+
     toMatrixString(explicit = false) {
         if (explicit) {
             let parts = [];
@@ -200,4 +256,4 @@ class CalculusParser {
     }
 }
 
-module.exports = { GoldenAST, CalculusParser };
+export { GoldenAST, CalculusParser };
