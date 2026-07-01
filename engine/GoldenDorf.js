@@ -278,6 +278,36 @@ class GoldenDorf {
         return new GoldenDorf(newNomials, this.sign * otherDorf.sign);
     }
 
+    /**
+     * Algebraically multiplies this Dorf by another Dorf, but preserves the 
+     * unreduced sequence of leaves (Chained Factorials) for geometric evaluation.
+     */
+    mulUnreduced(otherDorf) {
+        let myLeaves = this.toSequentialSteps();
+        let otherLeaves = otherDorf.toSequentialSteps();
+        
+        let productLeaves = [];
+        
+        // Distribute multiplication sequentially to preserve order
+        for (let a of myLeaves) {
+            for (let b of otherLeaves) {
+                let max = Math.max(a, b);
+                let min = Math.min(a, b);
+                let terms = GoldenDorf.mulIndices(max, min);
+                productLeaves.push(...terms);
+            }
+        }
+        
+        // DO NOT REDUCE! Preserve the Chained Factorial geometry.
+        let newNomials = productLeaves.map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        });
+        
+        return new GoldenDorf(newNomials, this.sign * otherDorf.sign);
+    }
+
     static mergeSteps(stepsA, stepsB) {
         let result = [];
         let i = 0, j = 0;
@@ -327,6 +357,25 @@ class GoldenDorf {
             merged = GoldenDorf.mergeSteps(merged, this.nomials[i].toSteps());
         }
         return merged;
+    }
+
+    /**
+     * Extracts the AST leaves sequentially without parallel merging,
+     * maintaining the true geometric sequence (Chained Factorials).
+     */
+    toSequentialSteps() {
+        if (this.nomials.length === 0) return [];
+        let steps = [];
+        for (let i = 0; i < this.nomials.length; i++) {
+            let astSteps = this.nomials[i].toSteps();
+            for (let step of astSteps) {
+                // Unroll repeats into discrete steps
+                for (let r = 0n; r < step.repeats; r++) {
+                    steps.push(step.value);
+                }
+            }
+        }
+        return steps;
     }
 
     /**
