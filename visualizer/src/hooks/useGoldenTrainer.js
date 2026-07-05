@@ -2,6 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { GoldenDorf } from '../../../engine/GoldenDorf.js';
 import { CalculusParser, GoldenAST } from '../../../engine/CalculusParser.js';
 import { MixedDomainAnalyzer } from '../../../deep_learning/MixedDomainAnalyzer.js';
+import { GoldenLinear } from '../../../deep_learning/GoldenLinear.js';
 
 export function useGoldenTrainer() {
     const [isTraining, setIsTraining] = useState(false);
@@ -24,8 +25,7 @@ export function useGoldenTrainer() {
     const [uiDelay, setUiDelay] = useState(250);
 
     // Refs for the training loop state
-    const phiRef = useRef(null);
-    const xRef = useRef(null);
+    const modelRef = useRef(null);
     const lrRef = useRef(null);
     const targetRef = useRef(null);
     const timerRef = useRef(null);
@@ -35,10 +35,15 @@ export function useGoldenTrainer() {
         let targetTanhGlog;
         
         if (targetType === 'tanh') {
-            targetTanhGlog = MixedDomainAnalyzer.generateGeometricTanhGlog(numSteps, 1, amplitude);
+            let rawCurve = MixedDomainAnalyzer.generateGeometricTanhGlog(numSteps, 1, amplitude);
             let randomBias = Math.random() * (amplitude * 0.2); // Random offset
-            targetTanhGlog = targetTanhGlog.map(y => y + randomBias);
-            tSegments = MixedDomainAnalyzer.generateTargetSegmentsFromGlog(targetTanhGlog);
+            rawCurve = rawCurve.map(y => y + randomBias);
+            tSegments = MixedDomainAnalyzer.generateTargetSegmentsFromGlog(rawCurve);
+            targetTanhGlog = MixedDomainAnalyzer.evaluateSegmentsToGlogCurve(tSegments);
+        } else if (targetType === 'sine') {
+            let rawCurve = MixedDomainAnalyzer.generateSineWaveGlog(numSteps, 1, amplitude);
+            tSegments = MixedDomainAnalyzer.generateTargetSegmentsFromGlog(rawCurve);
+            targetTanhGlog = MixedDomainAnalyzer.evaluateSegmentsToGlogCurve(tSegments);
         } else {
             tSegments = MixedDomainAnalyzer.generateRandomPolynomialSegments(numSteps);
             targetTanhGlog = MixedDomainAnalyzer.evaluateSegmentsToGlogCurve(tSegments);
@@ -57,24 +62,22 @@ export function useGoldenTrainer() {
             ast.set(1, n);
             return ast;
         });
-        xRef.current = new GoldenDorf(asts);
         
-        // Initialize an Array of Phis (one for each segment!)
-        let phis = [];
-        for (let i = 0; i < tSegments.length; i++) {
-            phis.push(new GoldenDorf([CalculusParser.parseMatrix(phiStartVal.toString())]));
-        }
-        phiRef.current = phis;
+        // Instantiate the OOP Layer Framework
+        modelRef.current = new GoldenLinear(tSegments.length, phiStartVal, true);
+        modelRef.current.forward(new GoldenDorf(asts)); // Cache the input
         
         lrRef.current = new GoldenDorf([CalculusParser.parseMatrix(lrVal.toString())]);
         
         setEpoch(0);
         setLossHistory([]);
-        setCurrentPhiStr(`F_${phis[Math.floor(phis.length / 2)].getRoots().join('+F_')}`);
         
-        let initialOutputs = phis.map(phi => xRef.current.mulUnreduced(phi));
-        updateChartData(targetRef.current.curve, initialOutputs, xRef.current);
-    }, [inputVal, phiStartVal, lrVal, numSteps, amplitude]);
+        let initialOutputs = modelRef.current.lastOutputs;
+        let midPhi = modelRef.current.weights[Math.floor(modelRef.current.weights.length / 2)];
+        setCurrentPhiStr(`F_${midPhi.getRoots().join('+F_')}`);
+        
+        updateChartData(targetRef.current.curve, initialOutputs, modelRef.current.lastInput);
+    }, [inputVal, phiStartVal, lrVal, numSteps, amplitude, targetType]);
 
     const updateChartData = (targetCurveGlog, outputSegments, inputDorf) => {
         const outCurveGlog = MixedDomainAnalyzer.evaluateSegmentsToGlogCurve(outputSegments);
@@ -97,85 +100,22 @@ export function useGoldenTrainer() {
     };
 
     const runEpoch = useCallback(() => {
-        if (!phiRef.current || !targetRef.current) return false;
+        if (!modelRef.current || !targetRef.current) return false;
         
         let tSegments = targetRef.current.segments;
-        let phis = phiRef.current;
-        let X = xRef.current;
+        let model = modelRef.current;
+        let X = model.lastInput;
         
-        let outputSegments = [];
-        let totalLoss = 0;
-        let anyChanges = false;
-        let newPhis = [];
+        // Forward Pass
+        let outputSegments = model.forward(X);
         
-        for (let i = 0; i < tSegments.length; i++) {
-            let Phi_i = phis[i];
-            let T_i = tSegments[i];
-            
-            // Forward Pass: Y_i = X * Phi_i
-            let Y_i = X.mulUnreduced(Phi_i);
-            outputSegments.push(Y_i);
-            
-            let Y_alg = new GoldenDorf([]).add(Y_i);
-            
-            // Algebraic Loss: L_i = T_i - Y_alg
-            let L_i = T_i.sub(Y_alg);
-            
-            let numLossRoots = L_i.getRoots().length;
-            totalLoss += numLossRoots;
-            
-            if (numLossRoots === 0) {
-                newPhis.push(Phi_i); // Perfect match for this segment
-                continue;
-            }
-            
-            anyChanges = true;
-            let lossSign = L_i.sign;
-            L_i.sign = 1;
-            
-            // Gradient: dPhi = L_i / X
-            let gradient = L_i.div(X).quotient;
-            
-            let correction;
-            if (lrRef.current.getRoots().length > 0 && Math.max(...lrRef.current.getRoots()) > 2) {
-                correction = gradient.div(lrRef.current).quotient;
-            } else {
-                correction = gradient;
-            }
-            
-            // Apply Update
-            let newPhi;
-            if (lossSign === 1) {
-                newPhi = Phi_i.add(correction);
-            } else {
-                newPhi = Phi_i.sub(correction);
-            }
-            
-            // Prevent structural collapse
-            if (newPhi.sign === -1 || newPhi.getRoots().length === 0) {
-                let fallbackAst = new GoldenAST();
-                fallbackAst.set(1, 2);
-                newPhi = new GoldenDorf([fallbackAst]);
-            } else {
-                // Reduce Zeckendorf mathematically to keep AST clean
-                let rawRoots = newPhi.getRoots();
-                let reducedRoots = GoldenDorf.reduceZeckendorf(rawRoots);
-                let asts = reducedRoots.map(r => {
-                    let a = new GoldenAST();
-                    a.set(1, r);
-                    return a;
-                });
-                newPhi = new GoldenDorf(asts);
-            }
-            
-            newPhis.push(newPhi);
-        }
+        // Backward Pass
+        let { anyChanges, totalLossRoots } = model.backward(tSegments);
         
-        phiRef.current = newPhis;
-        setLossHistory(prev => [...prev, { epoch: prev.length + 1, loss: totalLoss }]);
+        setLossHistory(prev => [...prev, { epoch: prev.length + 1, loss: totalLossRoots }]);
         
-        if (newPhis.length > 0) {
-            let midPhi = newPhis[Math.floor(newPhis.length / 2)];
+        let midPhi = model.weights[Math.floor(model.weights.length / 2)];
+        if (midPhi.getRoots().length > 0) {
             setCurrentPhiStr(`F_${midPhi.getRoots().join('+F_')}`);
         }
         

@@ -191,6 +191,55 @@ class GoldenDorf {
     }
 
     /**
+     * Converts a standard BigInt or Number into a sparse array of Zeckendorf indices.
+     */
+    static factorIntegerToZeckendorf(num) {
+        let n = typeof num === 'bigint' ? num : BigInt(Math.floor(num));
+        if (n <= 0n) return [];
+        
+        let fibs = [0n, 1n, 1n]; // F_0, F_1, F_2
+        while (fibs[fibs.length - 1] <= n) {
+            fibs.push(fibs[fibs.length - 1] + fibs[fibs.length - 2]);
+        }
+        
+        let roots = [];
+        while (n > 0n) {
+            let idx = -1;
+            for (let i = fibs.length - 1; i >= 2; i--) {
+                if (fibs[i] <= n) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx === -1) break;
+            roots.push(idx);
+            n -= fibs[idx];
+        }
+        return roots;
+    }
+
+    /**
+     * Returns the exact BigInt integer value of this Zeckendorf representation.
+     */
+    getBigIntValue() {
+        let roots = this.getRoots();
+        if (roots.length === 0) return 0n;
+        
+        let maxRoot = Math.max(...roots);
+        let fibs = [0n, 1n, 1n];
+        while (fibs.length <= maxRoot) {
+            fibs.push(fibs[fibs.length - 1] + fibs[fibs.length - 2]);
+        }
+        
+        let sum = 0n;
+        for (let r of roots) {
+            sum += fibs[r];
+        }
+        
+        return this.sign === 1 ? sum : -sum;
+    }
+
+    /**
      * Algebraic Zeckendorf Modulo (zmod)
      * Returns the exact Zeckendorf remainder of division (Symbolic CPU).
      */
@@ -203,9 +252,8 @@ class GoldenDorf {
      */
     add(otherDorf) {
         if (this.sign !== otherDorf.sign) {
-            let res = this.sub(new GoldenDorf(otherDorf.nomials, this.sign));
-            res.sign *= this.sign;
-            return res;
+            // A + B is mathematically equivalent to A - (-B)
+            return this.sub(new GoldenDorf(otherDorf.nomials, this.sign));
         }
 
         let myRoots = this.getRoots();

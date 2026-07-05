@@ -27,6 +27,24 @@ export class MixedDomainAnalyzer {
     }
 
     /**
+     * Generates a Sine Wave Target curve entirely in Glog space.
+     * Evaluates Math.sin from 0 to pi, normalized to [0, 1].
+     * @param {number} ordinalAmplitude - The G-Ordinal Basis.
+     */
+    static generateSineWaveGlog(numSteps, frequency, ordinalAmplitude) {
+        let curveGlog = [];
+        
+        for (let i = 0; i < numSteps; i++) {
+            let x = (i / (numSteps - 1)) * Math.PI * frequency;
+            let shape = Math.sin(x);
+            
+            let glogY = shape * ordinalAmplitude;
+            curveGlog.push(glogY);
+        }
+        return curveGlog;
+    }
+
+    /**
      * Generates a random polynomial sequence of segments (ascending and descending).
      */
     static generateRandomPolynomialSegments(numSteps) {
@@ -51,34 +69,40 @@ export class MixedDomainAnalyzer {
     static generateTargetSegmentsFromGlog(curveGlog) {
         let segments = [];
         const PHI = 1.61803398875;
-        const LOG_PHI = Math.log(PHI);
-        const LOG_PHI_SQRT5 = Math.log(Math.sqrt(5)) / LOG_PHI;
         
         let fullCurve = [0, ...curveGlog];
         
+        // Target Curve natively exists as a monotonically generated smooth integer sequence
+        let prevLinear = 1n; // Glog 0 is linear 1
+        
         for (let i = 1; i < fullCurve.length; i++) {
-            let yA = fullCurve[i-1];
-            let yB = fullCurve[i];
+            let targetY = fullCurve[i];
             
-            let diffY = yB - yA;
-            if (diffY <= 0) {
+            // To prevent large amplitudes from exceeding standard precision, we use BigInt
+            // Note: max targetY is usually ~50. Phi^50 is well within standard limits.
+            let linearFloat = targetY === -Infinity ? 0 : Math.pow(PHI, targetY);
+            let currLinear = BigInt(Math.round(linearFloat));
+            
+            let diff = currLinear - prevLinear;
+            
+            if (diff === 0n) {
                 segments.push(new GoldenDorf([]));
-                continue; 
+            } else {
+                let sign = diff < 0n ? -1 : 1;
+                let absDiff = diff < 0n ? -diff : diff;
+                
+                let roots = GoldenDorf.factorIntegerToZeckendorf(absDiff);
+                let asts = roots.map(r => {
+                    let ast = new GoldenAST();
+                    ast.set(1, r);
+                    return ast;
+                });
+                
+                let dorf = new GoldenDorf(asts, sign);
+                segments.push(dorf);
             }
             
-            let term = Math.pow(PHI, diffY) - 1;
-            if (term <= 0) {
-                segments.push(new GoldenDorf([]));
-                continue;
-            }
-            
-            let n_float = yA + (Math.log(term) / LOG_PHI) + LOG_PHI_SQRT5;
-            let n = Math.round(n_float);
-            if (n < 2) n = 2; // Zeckendorf minimum
-            
-            let ast = new GoldenAST();
-            ast.set(1, n);
-            segments.push(new GoldenDorf([ast]));
+            prevLinear = currLinear;
         }
         
         return segments;
@@ -86,45 +110,33 @@ export class MixedDomainAnalyzer {
     
     /**
      * Evaluates an array of output segment Dorfs into a cumulative Glog curve.
-     * Operates purely in log space to prevent Astrolarge overflow!
+     * Operates using exact BigInt math to prevent limit cycles and floating-point drift!
      */
     static evaluateSegmentsToGlogCurve(segments) {
         let curve = [];
-        let currentGlog = -Infinity; // log_phi(0) = -Infinity
+        let currentLinear = 1n; // Starts at 1 linearly (Glog 0)
         
         const PHI = 1.61803398875;
         const LOG_PHI = Math.log(PHI);
-        const LOG_PHI_SQRT5 = Math.log(Math.sqrt(5)) / LOG_PHI;
         
         for (let i = 0; i < segments.length; i++) {
             let segmentDorf = segments[i];
-            let roots = segmentDorf.getRoots();
             
-            if (roots.length === 0) {
-                curve.push(currentGlog === -Infinity ? 0 : currentGlog);
-                continue;
-            }
+            // Extract the exact BigInt integer value of this discrete segment Dorf
+            let segVal = segmentDorf.getBigIntValue();
             
-            // Extract the Glog magnitude of this discrete segment Dorf
-            let maxRoot = Math.max(...roots);
-            let rawSumScaled = 0;
-            for (let r of roots) {
-                rawSumScaled += Math.pow(PHI, r - maxRoot);
-            }
+            currentLinear += segVal;
             
-            let vGlog = maxRoot + (Math.log(rawSumScaled) / LOG_PHI) - LOG_PHI_SQRT5;
-            
-            // Add segment to running total using log-space addition:
-            // log(A + B) = max(logA, logB) + log(1 + phi^-|logA - logB|)
-            if (currentGlog === -Infinity) {
-                currentGlog = vGlog;
+            if (currentLinear <= 0n) {
+                curve.push(0); // Clamps mathematically true negative values
             } else {
-                let maxG = Math.max(currentGlog, vGlog);
-                let diff = -Math.abs(currentGlog - vGlog);
-                currentGlog = maxG + (Math.log(1 + Math.pow(PHI, diff)) / LOG_PHI);
+                // Convert BigInt to Glog: log_phi(currentLinear)
+                // Javascript Number() effortlessly handles converting BigInts up to 10^308
+                // into IEEE floats, preserving the magnitude flawlessly for the Math.log!
+                let linearFloat = Number(currentLinear);
+                let glog = Math.log(linearFloat) / LOG_PHI;
+                curve.push(glog < 0 ? 0 : glog);
             }
-            
-            curve.push(currentGlog < 0 ? 0 : currentGlog);
         }
         
         return curve;

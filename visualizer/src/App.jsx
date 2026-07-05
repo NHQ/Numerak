@@ -43,6 +43,7 @@ function App() {
             style={{ width: '100%', padding: '4px', background: 'var(--bg-dark)', color: 'white', border: '1px solid var(--border-color)', borderRadius: '4px' }}
           >
             <option value="tanh">Tanh S-Curve</option>
+            <option value="sine">Sine Wave</option>
             <option value="random">Random Polynomial</option>
           </select>
         </div>
