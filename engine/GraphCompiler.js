@@ -7,6 +7,8 @@ export class GraphCompiler {
         this.options = {
             limbCount: 8,
             fpBits: 128,
+            pbaType: 'ORDINAL_BASE2', // Default PBA Type
+            formulaOpcode: 0,
             ...options
         };
     }
@@ -40,7 +42,7 @@ export class GraphCompiler {
         return lutArray;
     }
 
-    compile(graph, batchSize = 1) {
+    compile(graph, batchSize = 1, target_id = null) {
         const sorted_nodes = this._linearSort(graph);
         const { heap_map, uniforms, workgroup_vars, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
         
@@ -54,8 +56,9 @@ export class GraphCompiler {
         
         for (let i = 0; i < sorted_nodes.length; i++) {
             const node = sorted_nodes[i];
-            const opcode = this.opcodeMap.get(node.process.name);
-            if (!opcode) throw new Error(`Opcode not found for process: ${node.process.name}`);
+            const processClassName = typeof node.process === 'string' ? node.process : node.process.constructor.name;
+            const opcode = this.opcodeMap.get(processClassName);
+            if (!opcode) throw new Error(`Opcode not found for process: ${processClassName}`);
             
             const op_ptr = i * INSTRUCTION_STRIDE;
             instructions[op_ptr + 0] = opcode;
@@ -86,6 +89,10 @@ export class GraphCompiler {
                     argCounter++;
                 });
             }
+            if (node.id.includes('matMul_0')) {
+                console.log(`[DEBUG] matMul_0 op_ptr=${op_ptr}`);
+                console.log(`[DEBUG] INSTRUCTIONS: opcode=${instructions[op_ptr]}, out0=${instructions[op_ptr+1]}, in0=${instructions[op_ptr+2]}, in1=${instructions[op_ptr+3]}, arg4=${instructions[op_ptr+4]}, arg5=${instructions[op_ptr+5]}, arg6=${instructions[op_ptr+6]}`);
+            }
             
             if (resources.uniforms) {
                 resources.uniforms.forEach(u => {
@@ -95,7 +102,12 @@ export class GraphCompiler {
             }
         }
         
-        const final_node = sorted_nodes[sorted_nodes.length - 1];
+        let final_node = sorted_nodes[sorted_nodes.length - 1];
+        if (target_id) {
+            const target_node = sorted_nodes.find(n => n.id === target_id || n.outputs === target_id || (Array.isArray(n.outputs) && n.outputs.includes(target_id)));
+            if (target_node) final_node = target_node;
+        }
+        
         const final_output_resource = final_node.process.getResources(final_node.params || {}).bindings.find(b => b.role === 'output');
         const final_logical = `${final_node.id}.${final_output_resource.name}`;
         
@@ -106,8 +118,15 @@ export class GraphCompiler {
                 break;
             }
         }
+        
+        if (target_id) {
+            console.log(`[DEBUG COMPILER] Compiling target_id = ${target_id}`);
+            for (const [ext_id, h] of heap_map.entries()) {
+                console.log(`[DEBUG COMPILER]   ${ext_id} -> heap_index: ${h.heap_index}, size: ${h.size}`);
+            }
+        }
 
-        return { instructions, heap_map, uniforms, final_output_var, heap_gen_id, instruction_count: sorted_nodes.length, exp2_lut_buffer: this._generateExp2LUT(this.options.fpBits, this.options.limbCount) };
+        return { instructions, heap_map, uniforms, final_output_var, heap_gen_id, instruction_count: sorted_nodes.length, exp2_lut_buffer: this._generateExp2LUT(this.options.fpBits, this.options.limbCount), required_libs };
     }
 
     _linearSort(graph) {
@@ -201,9 +220,21 @@ export class GraphCompiler {
         return { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id };
     }
 
-    generateMegakernel() {
-        const processClasses = Array.from(processRegistry.registry.values());
+    generateMegakernel(graph = null) {
+        let processClasses = Array.from(processRegistry.registry.values());
+        if (graph) {
+            const usedProcesses = new Set();
+            const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);
+            for (const node of nodes) {
+                usedProcesses.add(typeof node.process === 'string' ? node.process : node.process.constructor.name);
+            }
+            processClasses = processClasses.filter(ProcessClass => {
+                return usedProcesses.has(ProcessClass.name);
+            });
+        }
+        
         let required_libs = new Set();
+        let opcode_functions = '';
         let main_body = `
     let thread_idx = local_id.x;
     let global_job_id = workgroup_id.x * 256u + local_id.x; // Optional for fallback
@@ -222,9 +253,10 @@ export class GraphCompiler {
         
         for (const ProcessClass of processClasses) {
             const process = new ProcessClass();
-            this.opcodeMap.set(process.name, opcodeCounter);
+            this.opcodeMap.set(ProcessClass.name, opcodeCounter);
+            console.log("GraphCompiler registered opcode:", opcodeCounter, ProcessClass.name);
             
-            const resources = process.getResources({});
+            const resources = process.getResources(this.options);
             if (resources.libs) resources.libs.forEach(lib => required_libs.add(lib));
             
             const node_resource_map = new Map();
@@ -257,19 +289,18 @@ export class GraphCompiler {
                 });
             }
             
-            main_body += `            case ${opcodeCounter}u: {\n`;
-            main_body += `// --- Process: ${process.name} ---\n`;
-            
-            // For processes that don't use intra-op parallelism, we force thread_idx to 0
+            let func_body = `fn exec_opcode_${opcodeCounter}(job_id: u32, thread_idx: u32, op_ptr: u32, workgroup_id: vec3<u32>, local_id: vec3<u32>, global_job_id: u32) {\n`;
             if (!process.is_intra_op_parallel) {
-                main_body += `                if (thread_idx == 0u) {\n`;
-                main_body += process.getExecutionWGSL(node_resource_map);
-                main_body += `                }\n`;
+                func_body += `    if (thread_idx == 0u) {\n`;
+                func_body += process.getExecutionWGSL(node_resource_map);
+                func_body += `    }\n`;
             } else {
-                main_body += process.getExecutionWGSL(node_resource_map);
+                func_body += process.getExecutionWGSL(node_resource_map);
             }
+            func_body += `}\n\n`;
+            opcode_functions += func_body;
             
-            main_body += `            }\n`;
+            main_body += `            case ${opcodeCounter}u: { exec_opcode_${opcodeCounter}(job_id, thread_idx, op_ptr, workgroup_id, local_id, global_job_id); break; }\n`;
             opcodeCounter++;
         }
         
@@ -279,12 +310,6 @@ export class GraphCompiler {
         for (const lib_name of required_libs) {
             if (this.runtime.wgsl_libs[lib_name]) {
                 let code = this.runtime.wgsl_libs[lib_name];
-                if (lib_name === 'mwn_fp_exp2.wgsl') {
-                    const lut_decl = `
-@group(0) @binding(5) var<storage, read> EXP2_LUT: array<array<u32, LIMB_COUNT>>;
-`;
-                    code = lut_decl + '\n' + code;
-                }
                 std_lib_code += code + '\n';
             } else {
                 console.warn(`Warning: Required WGSL library '${lib_name}' not found in runtime.`);
@@ -316,6 +341,11 @@ struct MWN { limbs: array<u32, LIMB_COUNT> };
 const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;
 struct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };
 
+// --- Universal PBA Type Injection ---
+// 0=BASE2, 1=BASE_PHI, 2=CUSTOM, 3=FORMULA
+const PBA_TYPE: u32 = ${this.options.pbaType === 'ORDINAL_BASE2' ? 0 : this.options.pbaType === 'ORDINAL_BASE_PHI' ? 1 : this.options.pbaType === 'CUSTOM_TOPOLOGY' ? 2 : 3}u;
+const FORMULA_OPCODE: u32 = ${this.options.formulaOpcode}u;
+
 ${std_lib_code}
 
 @group(0) @binding(0) var<storage, read_write> HEAP: array<u32>;
@@ -323,6 +353,9 @@ ${std_lib_code}
 @group(0) @binding(2) var<uniform> instruction_count: u32;
 @group(0) @binding(3) var<uniform> TOTAL_HEAP_PER_JOB: u32;
 @group(0) @binding(4) var<uniform> BATCH_SIZE: u32;
+@group(0) @binding(5) var<storage, read> EXP2_LUT: array<array<u32, LIMB_COUNT>>;
+
+${opcode_functions}
 
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_id) local_id : vec3<u32>, @builtin(workgroup_id) workgroup_id : vec3<u32>) {
@@ -423,6 +456,6 @@ ${main_body}
 //        console.log(final_wgsl);
 //        console.log("==================");
 
-        return { final_wgsl, uses_intra_op };
+        return { final_wgsl, uses_intra_op, heap_gen_id: this.heap_gen_id };
     }
 }

@@ -169,7 +169,7 @@ function App() {
           
           <div className="metric-box" style={{ flex: 2 }}>
             <h4 style={{ color: 'var(--text-secondary)' }}>Edge Grammar (Φ)</h4>
-            <div className="metric-value" style={{ fontSize: '1.5rem', color: 'var(--accent-blue)' }}>
+            <div className="metric-value" style={{ fontSize: '1.5rem', color: 'var(--accent-blue)', wordBreak: 'break-all', whiteSpace: 'normal', maxHeight: '100px', overflowY: 'auto' }}>
               {trainer.currentPhiStr}
             </div>
           </div>

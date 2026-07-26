@@ -18,19 +18,17 @@ fn mwn_fp_multiply(a_ptr: u32, b_ptr: u32, out_ptr: u32, scratch_ptr: u32, threa
     let col_mid_ptr = scratch_ptr + DOUBLE_LIMB_COUNT * 2u;
     let col_high_ptr = scratch_ptr + DOUBLE_LIMB_COUNT * 3u;
     
-    let k = thread_idx;
-    
-    // Each thread computes the convolution for column k
-    for (var k = thread_idx; k < DOUBLE_LIMB_COUNT; k = k + 256u) {
+    // Each thread computes the convolution for column mwn_k
+    for (var mwn_k = thread_idx; mwn_k < DOUBLE_LIMB_COUNT; mwn_k = mwn_k + 256u) {
         var acc_low: u32 = 0u;
         var acc_mid: u32 = 0u;
         var acc_high: u32 = 0u;
         
-        let start_i = select(0u, k + 1u - LIMB_COUNT, k >= LIMB_COUNT);
-        let end_i = select(k + 1u, LIMB_COUNT, k >= LIMB_COUNT);
+        let start_i = select(0u, mwn_k + 1u - LIMB_COUNT, mwn_k >= LIMB_COUNT);
+        let end_i = select(mwn_k + 1u, LIMB_COUNT, mwn_k >= LIMB_COUNT);
         
         for (var i: u32 = start_i; i < end_i; i = i + 1u) {
-            let j = k - i;
+            let j = mwn_k - i;
             let a_val = HEAP[a_ptr + j];
             let b_val = HEAP[b_ptr + i];
             
@@ -58,9 +56,9 @@ fn mwn_fp_multiply(a_ptr: u32, b_ptr: u32, out_ptr: u32, scratch_ptr: u32, threa
             acc_high = acc_high + c2_a + c2_b;
         }
         
-        HEAP[col_low_ptr + k] = acc_low;
-        HEAP[col_mid_ptr + k] = acc_mid;
-        HEAP[col_high_ptr + k] = acc_high;
+        HEAP[col_low_ptr + mwn_k] = acc_low;
+        HEAP[col_mid_ptr + mwn_k] = acc_mid;
+        HEAP[col_high_ptr + mwn_k] = acc_high;
     }
     
     workgroupBarrier();
@@ -71,10 +69,10 @@ fn mwn_fp_multiply(a_ptr: u32, b_ptr: u32, out_ptr: u32, scratch_ptr: u32, threa
         var carry_high: u32 = 0u;
         var carry_ultra: u32 = 0u; 
         
-        for (var c: u32 = 0u; c < DOUBLE_LIMB_COUNT; c = c + 1u) {
-            let low = HEAP[col_low_ptr + c];
-            let mid = HEAP[col_mid_ptr + c];
-            let high = HEAP[col_high_ptr + c];
+        for (var mul_c: u32 = 0u; mul_c < DOUBLE_LIMB_COUNT; mul_c = mul_c + 1u) {
+            let low = HEAP[col_low_ptr + mul_c];
+            let mid = HEAP[col_mid_ptr + mul_c];
+            let high = HEAP[col_high_ptr + mul_c];
             
             let temp_low = low + carry_mid;
             let c1 = select(0u, 1u, temp_low < low);
@@ -91,7 +89,7 @@ fn mwn_fp_multiply(a_ptr: u32, b_ptr: u32, out_ptr: u32, scratch_ptr: u32, threa
             let c3_b = select(0u, 1u, sum_high < temp_high);
             let c3 = c3_a + c3_b;
             
-            HEAP[scratch_ptr + c] = temp_low; 
+            HEAP[scratch_ptr + mul_c] = temp_low; 
             
             carry_mid = sum_mid;
             carry_high = sum_high;
@@ -105,8 +103,8 @@ fn mwn_fp_multiply(a_ptr: u32, b_ptr: u32, out_ptr: u32, scratch_ptr: u32, threa
     let word_shift = FP_BITS / 32u;
     let bit_shift = FP_BITS % 32u;
 
-    for (var idx = thread_idx; idx < LIMB_COUNT; idx = idx + 256u) {
-        let i = idx;
+    for (var mwn_idx = thread_idx; mwn_idx < LIMB_COUNT; mwn_idx = mwn_idx + 256u) {
+        let i = mwn_idx;
         if (bit_shift == 0u) {
             HEAP[out_ptr + i] = HEAP[scratch_ptr + i + word_shift];
         } else {

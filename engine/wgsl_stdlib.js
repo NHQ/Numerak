@@ -58,7 +58,13 @@ const libraryFiles = [
     'mwn_subtract.wgsl',
     'mwn_test_bit.wgsl',
     'mwn_xnor.wgsl',
-    'mwn_zero.wgsl'
+    'mwn_zero.wgsl',
+    
+    // PBA dependencies
+    'wgsl/pba_orchestrator.wgsl',
+    'wgsl/convolve.wgsl',
+    'wgsl/division.wgsl',
+    'wgsl/pba_subtract_parallel.wgsl'
 ];
 
 export const wgsl_stdlib = {};
@@ -66,12 +72,16 @@ export const wgsl_stdlib = {};
 export async function load_wgsl_stdlib() {
     const promises = libraryFiles.map(async (file) => {
         try {
-            const response = await fetch(`./engine/wgsl_libs/${file}`);
+            const url = file.startsWith('wgsl/') ? `./${file}` : `./engine/wgsl_libs/${file}`;
+            const response = await fetch(url);
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);
             }
             const text = await response.text();
-            wgsl_stdlib[file] = text;
+            
+            // Extract the filename without the directory prefix for mapping
+            const lib_name = file.includes('/') ? file.split('/').pop() : file;
+            wgsl_stdlib[lib_name] = text;
         } catch (e) {
             console.error(`Failed to load WGSL library file: ${file}`, e);
         }

@@ -113,7 +113,6 @@ class GoldenDorf {
                     arr.splice(i, 2); // Remove both duplicates
                     arr.push(n + 1);
                     if (n - 2 > 0) arr.push(n - 2);
-                    else if (n - 2 === 0) arr.push(1); // F_0 is 0, F_1 is 1. Wait, F_2 is 1. If n=2, 2-2=0. F_0 is 0. So ignore if <= 0.
                     changed = true;
                     break;
                 }

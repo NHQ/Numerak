@@ -27,6 +27,10 @@ import { MWNSquareIdentitySProcess } from './engine/processes/MWNSquareIdentityS
 import { MWNMatrixAddScalarProcess } from './engine/processes/MWNMatrixAddScalarProcess.js';
 import { MWNSubtractProcess } from './engine/processes/MWNSubtractProcess.js';
 import { MWNTransposeProcess } from './engine/processes/MWNTransposeProcess.js';
+import { PbaMatMulProcess } from './engine/processes/PbaMatMulProcess.js';
+import { PbaReLUProcess } from './engine/processes/PbaReLUProcess.js';
+import { PbaAlgebraicSoftmaxProcess } from './engine/processes/PbaAlgebraicSoftmaxProcess.js';
+import { PbaZeckendorfDivProcess } from './engine/processes/PbaZeckendorfDivProcess.js';
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -43,7 +47,11 @@ processRegistry.register('MWNFPLog2Process', MWNFPLog2Process);
 // processRegistry.register('MWNModExpProcess', MWNModExpProcess);
 // processRegistry.register('MWNFPDynamicExpScaleProcess', MWNFPDynamicExpScaleProcess);
 processRegistry.register('MWNMatMulProcess', MWNMatMulProcess);
-// processRegistry.register('MWNSquareIdentitySProcess', MWNSquareIdentitySProcess);
+processRegistry.register('MWNSquareIdentitySProcess', MWNSquareIdentitySProcess);
+processRegistry.register('PbaMatMulProcess', PbaMatMulProcess);
+processRegistry.register('PbaReLUProcess', PbaReLUProcess);
+processRegistry.register('PbaAlgebraicSoftmaxProcess', PbaAlgebraicSoftmaxProcess);
+processRegistry.register('PbaZeckendorfDivProcess', PbaZeckendorfDivProcess);
 
 class MWNFPSquareIdentitySProcess extends MWNSquareIdentitySProcess {
     constructor() {
@@ -53,7 +61,7 @@ class MWNFPSquareIdentitySProcess extends MWNSquareIdentitySProcess {
 // processRegistry.register('MWNFPSquareIdentitySProcess', MWNFPSquareIdentitySProcess);
 processRegistry.register('MWNMatrixAddScalarProcess', MWNMatrixAddScalarProcess);
 processRegistry.register('MWNSubtractProcess', MWNSubtractProcess);
-// processRegistry.register('MWNTransposeProcess', MWNTransposeProcess);
+processRegistry.register('MWNTransposeProcess', MWNTransposeProcess);
 processRegistry.register('MWNMinProcess', MWNMinProcess);
 processRegistry.register('MWNMaxProcess', MWNMaxProcess);
 processRegistry.register('MWNMsbProcess', MWNMsbProcess);
@@ -210,6 +218,7 @@ export class NumerakGraph {
         return this.addNode('MWNExpProcess', [baseId, exponentId], { limbs_per_mwn: outputSize });
     }
 
+
     square(inputId, size = 1) {
         return this.addNode('MWNSquareIdentitySProcess', [inputId], { size });
     }
@@ -277,11 +286,11 @@ export class NumerakGraph {
         return new TensorRef(`${nodeId}_out`);
     }
 
-    fpDivide(tensorA, tensorB, size = 1) {
+    fpDivide(tensorA, tensorB, size = 1, size_B = 1) {
         const nodeId = this._generateNodeId('fpDivide');
         const idA = this._resolveId(tensorA);
         const idB = this._resolveId(tensorB);
-        this.nodes.push({ id: nodeId, process: 'MWNFPDivideProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size } });
+        this.nodes.push({ id: nodeId, process: 'MWNFPDivideProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size, size_B } });
         return new TensorRef(`${nodeId}_out`);
     }
 
@@ -364,6 +373,44 @@ export class NumerakGraph {
         return new TensorRef(`${nodeId}_out`);
     }
 
+    // --- PBA Deep Learning Macros ---
+
+    pbaMatMul(tensorA, tensorB, rows, cols, inner) {
+        const nodeId = this._generateNodeId('pbaMatMul');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ 
+            id: nodeId, 
+            process: 'PbaMatMulProcess', 
+            inputs: [idA, idB], 
+            outputs: `${nodeId}_out`,
+            params: { rows, cols, inner }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    pbaReLU(tensorA, numElements = 1) {
+        const nodeId = this._generateNodeId('pbaReLU');
+        const idA = this._resolveId(tensorA);
+        this.nodes.push({ id: nodeId, process: 'PbaReLUProcess', inputs: [idA], outputs: `${nodeId}_out`, params: { numElements } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    pbaAlgebraicSoftmax(tensorScores, seqLength = 1) {
+        const nodeId = this._generateNodeId('pbaAlgebraicSoftmax');
+        const idA = this._resolveId(tensorScores);
+        this.nodes.push({ id: nodeId, process: 'PbaAlgebraicSoftmaxProcess', inputs: [idA], outputs: `${nodeId}_out`, params: { seqLength } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    pbaZeckendorfDiv(tensorNumerator, tensorDenominator, numElements = 1) {
+        const nodeId = this._generateNodeId('pbaZeckendorfDiv');
+        const idA = this._resolveId(tensorNumerator);
+        const idB = this._resolveId(tensorDenominator);
+        this.nodes.push({ id: nodeId, process: 'PbaZeckendorfDivProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { numElements } });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
     // --- High-Level Orchestration Macros ---
     
     fpTaylorExp(x, terms = 15) {
@@ -405,11 +452,11 @@ export class Numerak {
     static async compute(runtime, graph, dataInputs = {}, batchSize = 1, targetRef = null) {
         const p1 = performance.now();
         const engineOptions = graph.options || { limbCount: 8, fpBits: 128 };
-        const cacheKey = `engine_${engineOptions.fpBits}_${engineOptions.limbCount}`;
         
         if (!runtime.engineCache) {
             runtime.engineCache = {};
         }
+        const cacheKey = typeof batchSize === 'number' ? `batch_${batchSize}` : 'single';
         
         let engine = runtime.engineCache[cacheKey];
         if (!engine) {
@@ -489,6 +536,7 @@ export class Numerak {
                         // Attach the full heap for debugging
                         finalData.fullHeap = heap;
                         finalData.heapMap = map;
+                        finalData.instructions = result.instructions;
                         resolve(finalData);
                     } else {
                         resolve(result);
