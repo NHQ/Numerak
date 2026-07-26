@@ -330,4 +330,6 @@ class MultiWordNumber {
 }
 
 export { MultiWordNumber };
-window.LIMB_BITS = LIMB_BITS;
+if (typeof window !== 'undefined') {
+    window.LIMB_BITS = LIMB_BITS;
+}

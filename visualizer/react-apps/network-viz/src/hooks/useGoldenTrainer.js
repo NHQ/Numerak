@@ -1,8 +1,8 @@
 import { useState, useCallback, useRef } from 'react';
-import { GoldenDorf } from '../../../engine/GoldenDorf.js';
-import { CalculusParser, GoldenAST } from '../../../engine/CalculusParser.js';
-import { MixedDomainAnalyzer } from '../../../deep_learning/MixedDomainAnalyzer.js';
-import { GoldenLinear } from '../../../deep_learning/GoldenLinear.js';
+import { GoldenDorf } from '../../../../../engine/GoldenDorf.js';
+import { CalculusParser, GoldenAST } from '../../../../../engine/CalculusParser.js';
+import { MixedDomainAnalyzer } from '../../../../../deep_learning/MixedDomainAnalyzer.js';
+import { GoldenLinear } from '../../../../../deep_learning/GoldenLinear.js';
 
 export function useGoldenTrainer() {
     const [isTraining, setIsTraining] = useState(false);

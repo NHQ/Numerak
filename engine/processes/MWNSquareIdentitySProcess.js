@@ -9,6 +9,12 @@ export class MWNSquareIdentitySProcess extends Process {
     }
 
     getResources(params) {
+        console.log("MWNSquareIdentitySProcess.getResources params:", params);
+        if (params && params.fpBits) {
+            this.isFP = true;
+            this.fpBits = params.fpBits;
+            this.limbCount = params.limbCount;
+        }
         if (params && params.limbCount) {
             this.limbCount = params.limbCount;
         }
@@ -19,7 +25,9 @@ export class MWNSquareIdentitySProcess extends Process {
                 { name: 'input_X', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: this.size },
                 { name: 'output_mwn', type: 'storage', access: 'read_write', dataType: 'array<u32>', role: 'output', size: this.size }
             ],
-            uniforms: [],
+            uniforms: [
+                { name: 'size', dataType: 'u32' }
+            ],
             // Pure sequential monolithic kernel, no shared workgroup memory required.
             workgroup_vars: []
         };
@@ -127,24 +135,15 @@ export class MWNSquareIdentitySProcess extends Process {
             }
         `;
 
-        if (this.size > 1) {
-            return `
+        return `
+    let arg_size = INSTRUCTIONS[op_ptr + 3u];
     if (thread_idx == 0u) {
-        for (var elem_idx = 0u; elem_idx < ${this.size}u; elem_idx = elem_idx + 1u) {
+        for (var elem_idx = 0u; elem_idx < arg_size; elem_idx = elem_idx + 1u) {
             let offset_A = ${resource_map.get('input_X')} + elem_idx * LIMB_COUNT;
             let offset_Out = ${resource_map.get('output_mwn')} + elem_idx * LIMB_COUNT;
             ${innerCode('offset_A', 'offset_Out')}
         }
     }
 `;
-        } else {
-            return `
-    if (thread_idx == 0u) {
-        let offset_A = ${resource_map.get('input_X')};
-        let offset_Out = ${resource_map.get('output_mwn')};
-        ${innerCode('offset_A', 'offset_Out')}
-    }
-`;
-        }
     }
 }

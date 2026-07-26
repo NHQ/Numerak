@@ -10,7 +10,7 @@ export class NumerakEngineV2 {
         this.listeners = new Map();
         this.job_counter = 0;
         this.graphCache = new Map();
-        this.megakernelPipeline = null;
+        this.megakernelPipelines = new Map();
     }
 
     _hashGraph(graph, batch_size) {
@@ -65,26 +65,34 @@ export class NumerakEngineV2 {
             const { device } = this;
             const cacheKey = this._hashGraph(graph, batch_size);
             
-            if (!this.megakernelPipeline) {
+            const getProcessName = n => typeof n.process === 'string' ? n.process : n.process.constructor.name;
+            const used_opcodes = [...new Set(graph.nodes ? graph.nodes.map(getProcessName) : graph.map(getProcessName))].sort().join(',');
+            
+            let megakernelPipeline = this.megakernelPipelines.get(used_opcodes);
+            if (!megakernelPipeline) {
                 const mk_start = performance.now();
-                const megakernel_wgsl = this.compiler.generateMegakernel();
+                const megakernel_wgsl = this.compiler.generateMegakernel(graph);
                 const mk_end = performance.now();
-                try { require('fs').writeFileSync('megakernel_dump.txt', megakernel_wgsl); } catch(e) {}
+                this.last_wgsl = megakernel_wgsl;
+                this.last_opcodeMap = Object.fromEntries(this.compiler.opcodeMap);
                 
                 const pl_start = performance.now();
                 const shaderModule = device.createShaderModule({ code: megakernel_wgsl });
-                this.megakernelPipeline = await device.createComputePipelineAsync({
+                megakernelPipeline = await device.createComputePipelineAsync({
                     layout: 'auto',
                     compute: { module: shaderModule, entryPoint: 'main' },
                 });
                 const pl_end = performance.now();
-                console.log(`[Timer] generateMegakernel (JS string): ${(mk_end - mk_start).toFixed(2)} ms`);
-                console.log(`[Timer] WebGPU createComputePipelineAsync: ${(pl_end - pl_start).toFixed(2)} ms`);
+                this.runtime.log(`[Timer] generateMegakernel (JS string): ${(mk_end - mk_start).toFixed(2)} ms`);
+                this.runtime.log(`[Timer] WebGPU createComputePipelineAsync: ${(pl_end - pl_start).toFixed(2)} ms`);
+                
+                this.megakernelPipelines.set(used_opcodes, megakernelPipeline);
             }
             
             let cached = this.graphCache.get(cacheKey);
             if (!cached) {
-                const compiled = this.compiler.compile(graph, batch_size);
+                const nodes = Array.isArray(graph) ? graph : graph.nodes;
+                const compiled = this.compiler.compile(nodes, batch_size, output_node_id);
                 
                 const SCRATCH_VAR_COUNT = 48;
                 const HEAP_SIZE = (compiled.heap_gen_id + SCRATCH_VAR_COUNT) * batch_size * this.compiler.options.limbCount * 4;
@@ -125,25 +133,52 @@ export class NumerakEngineV2 {
                 bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: batchSizeBuffer } });
                 
                 // EXP2_LUT Buffer
-                const exp2LutArray = compiled.exp2_lut_buffer;
-                const exp2LutBuffer = device.createBuffer({
-                    size: exp2LutArray.byteLength,
-                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-                });
-                device.queue.writeBuffer(exp2LutBuffer, 0, exp2LutArray);
-                bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: exp2LutBuffer } });
+                if (compiled.required_libs.has('mwn_fp_exp2.wgsl')) {
+                    const exp2LutArray = compiled.exp2_lut_buffer;
+                    const exp2LutBuffer = device.createBuffer({
+                        size: exp2LutArray.byteLength,
+                        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                    });
+                    device.queue.writeBuffer(exp2LutBuffer, 0, exp2LutArray);
+                    bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: exp2LutBuffer } });
+                }
                 
                 const bindGroup = device.createBindGroup({
-                    layout: this.megakernelPipeline.getBindGroupLayout(0),
+                    layout: megakernelPipeline.getBindGroupLayout(0),
                     entries: bindGroupEntries,
                 });
 
                 cached = { compiled, heapBuffer, bindGroup };
                 this.graphCache.set(cacheKey, cached);
+                
+                console.log("=== HEAP MAP ===");
+                for (const [ext_id, h] of compiled.heap_map.entries()) {
+                    console.log(`ext_id: ${ext_id}, heap_index: ${h.heap_index}, size: ${h.size}`);
+                }
+                console.log("================");
             }
 
             const { compiled, heapBuffer, bindGroup } = cached;
-            const { heap_map, final_output_var } = compiled;
+            const { heap_map } = compiled;
+            let final_output_var = compiled.final_output_var;
+
+            if (output_node_id) {
+                if (heap_map.has(output_node_id)) {
+                    const h = heap_map.get(output_node_id);
+                    final_output_var = { external_id: output_node_id, heap_index: h.heap_index, size: h.size || 1 };
+                } else {
+                    const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);
+                    const target_node = nodes.find(n => n.id === output_node_id);
+                    if (target_node) {
+                        for (const [ext_id, h] of heap_map.entries()) {
+                            if (h.logical_names && h.logical_names.some(ln => ln.startsWith(target_node.id + '.'))) {
+                                final_output_var = { external_id: ext_id, heap_index: h.heap_index, size: h.size || 1 };
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
 
             for (const [ext_id, heap_info] of heap_map.entries()) {
                 const data = inputs[ext_id];
@@ -191,7 +226,7 @@ export class NumerakEngineV2 {
 
             const commandEncoder = device.createCommandEncoder();
             const pass = commandEncoder.beginComputePass();
-            pass.setPipeline(this.megakernelPipeline);
+            pass.setPipeline(megakernelPipeline);
             pass.setBindGroup(0, bindGroup);
             const workgroup_size = 256;
             let num_workgroups = batch_size;
@@ -205,18 +240,24 @@ export class NumerakEngineV2 {
             
             // Read back the entire HEAP once
             const full_heap_array = await this.runtime.readback(result_buffer, Uint32Array);
+            try { require('fs').writeFileSync('megakernel_heap_dump.json', JSON.stringify(Array.from(full_heap_array))); } catch(e) {}
             
             const limbCount = this.compiler.options.limbCount;
             const TOTAL_HEAP_PER_JOB = compiled.heap_gen_id * limbCount;
             const finalSize = final_output_var.size || 1;
             for(let i = 0; i < batch_size; i++) {
                 const elementOffset = i * TOTAL_HEAP_PER_JOB + final_output_var.heap_index * limbCount;
+                
                 const single_result = full_heap_array.slice(elementOffset, elementOffset + finalSize * limbCount);
                 results.push({ 
                     [final_output_var.external_id]: single_result,
-                    results: single_result // Alias for backward compatibility with test suites
+                    results: single_result,
+                    wgsl: this.compiler.generateMegakernel(graph)
                 });
             }
+            results.fullHeap = full_heap_array;
+            results.heapMap = heap_map;
+            results.instructions = compiled.instructions;
             
             this.emit(job_id, null, results);
 
