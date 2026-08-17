@@ -1,6 +1,6 @@
 # Theoretical Overview
 
-Numerak is built upon several foundational mathematical theories and novel data representations that enable exact, non-statistical computation at massive scales.
+Numerak is built upon several foundational mathematical theories and novel data representations that enable exact, non-statistical computation at extreme scales.
 
 ## Core Theories
 - **Shift-Reduce-Multiply (SRM)**: A highly optimized multiplication algorithm tailored for the GPU.

@@ -21,7 +21,7 @@ If you square a single bin: $$(x \cdot 2^{2^n})^2 = x^2 \cdot 2^{2^n + 2^n} = x^
 Squaring a bin at level $n$ perfectly shifts it to the exact next level of the pyramid ($n+1$). There is no complex carry-wave propagation or arbitrary exponent addition. Squaring becomes a literal $O(N)$ linear shift up the pyramid. The Identity S base-terms evaluate almost instantly.
 
 2. Elimination of Exponent Memory ("Form Knowledge")
-In current dynamic PBAs, every bin must store { value, exponent }. For a massive array, the WebGPU driver must read the exponent, calculate the relative shift, and dynamically index the result. This causes the VRAM memory stalls we fought today.
+In current dynamic PBAs, every bin must store { value, exponent }. For a large array, the WebGPU driver must read the exponent, calculate the relative shift, and dynamically index the result. This causes the VRAM memory stalls we fought today.
 
 If the exponents are Lexically Defined by Form Knowledge (e.g., standard SRM pyramids), the GPU kernel never reads an exponent from memory. The exponent is hardcoded into the WGSL loop indices.
 
@@ -33,7 +33,7 @@ If the PBA is structured as a perfect dense pyramid or cubic tensor, it becomes 
 
 Instead of computing the cross terms $a_i \cdot b_j$ explicitly, you split the pyramid into Even indices and Odd indices: $$P(x) = P_{even}(x^2) + x \cdot P_{odd}(x^2)$$
 
-Because the structure is lexically defined, you can recursively subtract the Evens from the Odds. This drops the algorithmic complexity of multiplication from the $O(N^2/2)$ of Identity S down to $O(N^{\log_2 3})$ or even $O(N \log N)$ for massive PBAs.
+Because the structure is lexically defined, you can recursively subtract the Evens from the Odds. This drops the algorithmic complexity of multiplication from the $O(N^2/2)$ of Identity S down to $O(N^{\log_2 3})$ or even $O(N \log N)$ for large PBAs.
 
 The Ultimate WebGPU Engine
 If you merge these concepts, you get a "Level 4" Numerak engine:

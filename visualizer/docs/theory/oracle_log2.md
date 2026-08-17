@@ -110,7 +110,7 @@ function srm_EquiPyramid(pba_in, K_bin_value_true) {
 
 **GPU Implementation Feasibility:**
 
-*   **Step 1 (Evaluate Total Value):** This is the hardest part to parallelize efficiently. Summing a sparse collection of `c_i * 2^ei` terms where `e_i` can be huge requires a multi-precision adder that can handle massive shifts. This is a "reduction" operation. It can be done on a GPU, but it's not trivial.
+*   **Step 1 (Evaluate Total Value):** This is the hardest part to parallelize efficiently. Summing a sparse collection of `c_i * 2^ei` terms where `e_i` can be huge requires a multi-precision adder that can handle large shifts. This is a "reduction" operation. It can be done on a GPU, but it's not trivial.
 *   **Step 2 (Division/Remainder):** Once `V_true` is a single multi-limb number, division by a constant `K` can be implemented on the GPU.
 *   **Step 3 (Construct Bins):** This is "embarrassingly parallel." You can launch `m` threads. Thread `i` computes `exponent = p-i` and `coefficient = 1n << i` and writes its bin to the output buffer. This is very fast.
 *   **Step 4 (Handle Remainder):** Decomposing the remainder `R` into its bits is a serial operation on `R`, but `R` is smaller than `K`, so this is fast and can be done on the CPU or in a single GPU thread.

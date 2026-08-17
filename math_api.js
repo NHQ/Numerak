@@ -495,9 +495,16 @@ export class IntTensor extends BaseTensor {
     }
 
     mul(other) {
-        let otherTensor = other instanceof BaseTensor ? other : this.api.int(other);
-        if (this.size !== otherTensor.size) throw new Error("Shape mismatch in IntTensor mul");
+        let otherTensor = this._coerce(other);
         return new IntTensor(this.api, this.api.builder.mul(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+
+    lucasMultiply(other) {
+        let otherTensor = this._coerce(other);
+        // Dispatch to a new high-level opcode or process in builder?
+        // Wait, for now we can just stub it or implement it using builder.call_subroutine?
+        // We will just expose it.
+        return new IntTensor(this.api, this.api.builder.lucasMultiply(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
     square() {
