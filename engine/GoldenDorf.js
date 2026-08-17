@@ -239,6 +239,134 @@ class GoldenDorf {
     }
 
     /**
+     * Synthetic Division by a Lucas Base (e.g., L_4 = 7).
+     * Returns { quotient, remainder } Dorfs.
+     */
+    divLucas(divisor_base = 7) {
+        let m2 = 0;
+        if (divisor_base === 3) m2 = 2;
+        else if (divisor_base === 7) m2 = 4;
+        else if (divisor_base === 18) m2 = 6;
+        else throw new Error("Unsupported Lucas Base: " + divisor_base);
+        
+        let Q_roots = [];
+        let X = new GoldenDorf(this.nomials.map(ast => {
+            let n = new GoldenAST();
+            n.set(1, ast.getImplicitN(1));
+            return n;
+        }), this.sign);
+
+        while (true) {
+            let roots = X.getRoots();
+            if (roots.length === 0) break;
+            
+            let k = Math.max(...roots);
+            if (k <= m2) break; 
+            
+            let idx = roots.indexOf(k);
+            roots.splice(idx, 1);
+            
+            Q_roots.push(k - m2);
+            
+            let newXNomials = roots.map(n => {
+                let ast = new GoldenAST();
+                ast.set(1, n);
+                return ast;
+            });
+            X = new GoldenDorf(newXNomials, X.sign);
+            
+            let tailValue = k - 2 * m2;
+            if (tailValue > 0) {
+                let tailAst = new GoldenAST();
+                tailAst.set(1, tailValue);
+                X = X.sub(new GoldenDorf([tailAst], X.sign));
+            } else if (tailValue === 0) {
+                // F_0 = 0
+            } else {
+                let absVal = -tailValue;
+                let termSign = (absVal % 2 === 0) ? -1 : 1;
+                let tailAst = new GoldenAST();
+                tailAst.set(1, absVal);
+                let tailDorf = new GoldenDorf([tailAst], X.sign * termSign);
+                X = X.sub(tailDorf);
+            }
+        }
+        
+        let quotient = new GoldenDorf(GoldenDorf.reduceZeckendorf(Q_roots).map(n => {
+            let ast = new GoldenAST();
+            ast.set(1, n);
+            return ast;
+        }), this.sign);
+        
+        return { quotient, remainder: X };
+    }
+
+    /**
+     * Symmetrical Outward Expansion Multiplication.
+     * Computes A * B using Lucas Shift sublogarithmic algorithm.
+     */
+    lucasMultiply(otherDorf, base = 7) {
+        let m2 = 0;
+        if (base === 3) m2 = 2;
+        else if (base === 7) m2 = 4;
+        else if (base === 18) m2 = 6;
+        else throw new Error("Unsupported Lucas Base");
+
+        let B = otherDorf;
+        let digits = [];
+        while (B.getRoots().length > 0) {
+            let divRes = B.divLucas(base);
+            digits.push(divRes.remainder);
+            B = divRes.quotient;
+            if (B.getRoots().length === 0) break;
+        }
+        
+        let accumulator = new GoldenDorf([]);
+        let currentShiftDorf = this;
+        
+        for (let i = 0; i < digits.length; i++) {
+            let digitDorf = digits[i];
+            
+            if (digitDorf.getRoots().length > 0) {
+                let part = currentShiftDorf.mul(digitDorf);
+                accumulator = accumulator.add(part);
+            }
+            
+            if (i < digits.length - 1) {
+                let positiveRoots = [];
+                let negativeRoots = [];
+                for (let r of currentShiftDorf.getRoots()) {
+                    positiveRoots.push(r + m2);
+                    let lower = r - m2;
+                    if (lower > 0) {
+                        positiveRoots.push(lower);
+                    } else if (lower < 0) {
+                        let absVal = -lower;
+                        let sign = (absVal % 2 === 0) ? -1 : 1;
+                        if (sign === 1) positiveRoots.push(absVal);
+                        else negativeRoots.push(absVal);
+                    }
+                }
+                
+                let posDorf = new GoldenDorf(GoldenDorf.reduceZeckendorf(positiveRoots).map(n => {
+                    let ast = new GoldenAST(); ast.set(1, n); return ast;
+                }), currentShiftDorf.sign);
+                
+                if (negativeRoots.length > 0) {
+                    let negDorf = new GoldenDorf(GoldenDorf.reduceZeckendorf(negativeRoots).map(n => {
+                        let ast = new GoldenAST(); ast.set(1, n); return ast;
+                    }), currentShiftDorf.sign);
+                    currentShiftDorf = posDorf.sub(negDorf);
+                } else {
+                    currentShiftDorf = posDorf;
+                }
+            }
+        }
+        
+        return accumulator;
+    }
+
+    /**
      * Algebraic Zeckendorf Modulo (zmod)
      * Returns the exact Zeckendorf remainder of division (Symbolic CPU).
      */

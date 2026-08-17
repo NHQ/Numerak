@@ -9,6 +9,7 @@ export class GraphCompiler {
             fpBits: 128,
             pbaType: 'ORDINAL_BASE2', // Default PBA Type
             formulaOpcode: 0,
+            maxBins: 8192, // Default max bins for mega astrolarge sizes
             ...options
         };
     }
@@ -42,9 +43,10 @@ export class GraphCompiler {
         return lutArray;
     }
 
-    compile(graph, batchSize = 1, target_id = null) {
-        const sorted_nodes = this._linearSort(graph);
-        const { heap_map, uniforms, workgroup_vars, required_libs, heap_gen_id } = this._allocateResources(sorted_nodes);
+    compile(nodes, batch_size = 1, target_id = null, existing_heap_map = null) {
+        const sorted_nodes = this._linearSort(nodes);
+        
+        const { uniforms, workgroup_vars, required_libs, heap_map, heap_gen_id } = this._allocateResources(sorted_nodes, existing_heap_map);
         
         // Ensure opcode map is built
         if (!this.opcodeMap) {
@@ -151,13 +153,17 @@ export class GraphCompiler {
         return sorted_nodes;
     }
 
-    _allocateResources(sorted_nodes) {
+    _allocateResources(sorted_nodes, existing_heap_map = null) {
         const resource_map = new Map();
-        const heap_map = new Map(); // Keyed by external_id
+        const heap_map = existing_heap_map ? new Map(existing_heap_map) : new Map(); // Keyed by external_id
         const uniforms = new Map();
         const workgroup_vars = new Map();
         const required_libs = new Set();
         let heap_gen_id = 0;
+        if (existing_heap_map) {
+            const indices = Array.from(existing_heap_map.values()).map(h => h.heap_index + h.size);
+            heap_gen_id = indices.length > 0 ? Math.max(...indices) : 0;
+        }
 
         for (const node of sorted_nodes) {
             const resources = node.process.getResources(node.params || {});
@@ -278,9 +284,9 @@ export class GraphCompiler {
                 });
             }
             
-            // Allocate a dedicated scratch pointer for temporary arrays (e.g. DOUBLE_LIMB_COUNT)
-            // 16 MWN limbs of scratch space is allocated at the end of each job's heap
-            node_resource_map.set('scratch_ptr', `(job_id * TOTAL_HEAP_PER_JOB + TOTAL_HEAP_PER_JOB - (LIMB_COUNT * 16u))`);
+            // Map scratch pointers unconditionally for any process that needs it
+            node_resource_map.set('scratch_atomic_ptr', `(job_id * MAX_BINS * 64u)`);
+            node_resource_map.set('scratch_heap_ptr', `(job_id * TOTAL_HEAP_PER_JOB + TOTAL_HEAP_PER_JOB - (MAX_BINS * 64u))`);
             
             // Map workgroup vars to themselves (they are declared globally)
             if (resources.workgroup_vars) {
@@ -345,6 +351,7 @@ struct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };
 // 0=BASE2, 1=BASE_PHI, 2=CUSTOM, 3=FORMULA
 const PBA_TYPE: u32 = ${this.options.pbaType === 'ORDINAL_BASE2' ? 0 : this.options.pbaType === 'ORDINAL_BASE_PHI' ? 1 : this.options.pbaType === 'CUSTOM_TOPOLOGY' ? 2 : 3}u;
 const FORMULA_OPCODE: u32 = ${this.options.formulaOpcode}u;
+const MAX_BINS: u32 = ${this.options.maxBins}u;
 
 ${std_lib_code}
 
@@ -354,6 +361,7 @@ ${std_lib_code}
 @group(0) @binding(3) var<uniform> TOTAL_HEAP_PER_JOB: u32;
 @group(0) @binding(4) var<uniform> BATCH_SIZE: u32;
 @group(0) @binding(5) var<storage, read> EXP2_LUT: array<array<u32, LIMB_COUNT>>;
+@group(0) @binding(6) var<storage, read_write> SCRATCH_BUFFER: array<atomic<u32>>;
 
 ${opcode_functions}
 
@@ -418,14 +426,14 @@ ${main_body}
             }
         }
 
-        let binding_declarations = '';
-        let binding_counter = 0;
-        
-        // Only ONE binding for HEAP
-        binding_declarations += `@group(0) @binding(${binding_counter++}) var<storage, read_write> HEAP: array<u32>;\n`;
+        // Only ONE binding for HEAP (plus its atomic alias)
+        binding_declarations += `@group(0) @binding(0) var<storage, read_write> HEAP: array<u32>;\n`;
+        binding_declarations += `@group(0) @binding(6) var<storage, read_write> SCRATCH_BUFFER: array<atomic<u32>>;\n`;
+        binding_counter = 1; // start other bindings from 1
         
         for (const [name, uniform] of uniforms.entries()) {
             binding_declarations += `@group(0) @binding(${binding_counter++}) var<uniform> ${name}: ${uniform.dataType};\n`;
+            if (binding_counter === 6) binding_counter++; // skip 6
         }
 
         let workgroup_declarations = '';
@@ -450,7 +458,7 @@ ${main_body}
 `;
         }
 
-        const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n${thread_mapping}\n${main_body}\n}\n`;
+        const final_wgsl = `\n${workgroup_declarations}\n\nconst BATCH_SIZE: u32 = ${batchSize}u;\nconst LIMB_COUNT: u32 = ${this.options.limbCount}u;\nconst FP_BITS: u32 = ${this.options.fpBits}u;\nconst MAX_BINS: u32 = ${this.options.maxBins}u;\nstruct MWN { limbs: array<u32, LIMB_COUNT> };\nconst DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;\nstruct DoubleMWN { limbs: array<u32, DOUBLE_LIMB_COUNT> };\n\n${std_lib_code}\n\n${binding_declarations}\n\n@compute @workgroup_size(${WORKGROUP_SIZE})\nfn main(@builtin(local_invocation_id) local_id : vec3<u32>,\n        @builtin(workgroup_id) workgroup_id : vec3<u32>) {\n${thread_mapping}\n${main_body}\n}\n`;
         
 //        console.log("=== DEBUG WGSL ===");
 //        console.log(final_wgsl);

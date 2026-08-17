@@ -17,7 +17,7 @@ features:
   - title: Multi-Word Numbers
     details: Perform exact math on dense arbitrary precision fixed-point arrays directly in WGSL shaders.
   - title: Dynamic Graph Compiler
-    details: Compile massive computational graphs into a single, unified Megakernel for zero CPU-GPU data transfer overhead.
+    details: Compile large computational graphs into a single, unified Megakernel for zero CPU-GPU data transfer overhead.
   - title: Golden Calculus
     details: Utilize algebraic primitives and Prime Summaries for non-statistical, mathematically exact Machine Learning.
 ---

@@ -5,7 +5,7 @@ Positional Bit Arrays (PBAs) are a novel, highly compressed sparse data format d
 ---
 
 ## `pbaMatMul(tensorA, tensorB, rows, cols, inner)`
-Performs Matrix Multiplication where the inputs are Multi-Word Numbers but the reduction and internal accumulation are executed within the PBA architecture to prevent integer overflow during massive vector dot-products.
+Performs Matrix Multiplication where the inputs are Multi-Word Numbers but the reduction and internal accumulation are executed within the PBA architecture to prevent integer overflow during large vector dot-products.
 - **Parameters**: 
   - `tensorA` (NodeID)
   - `tensorB` (NodeID)

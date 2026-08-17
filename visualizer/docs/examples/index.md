@@ -1,6 +1,6 @@
 # Interactive Examples
 
-Numerak provides interactive visualizations to demonstrate the underlying mathematics of exact, non-statistical computation at massive scales.
+Numerak provides interactive visualizations to demonstrate the underlying mathematics of exact, non-statistical computation at extreme scales.
 
 ## Golden Calculus & Symbolic Regression
 

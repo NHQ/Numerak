@@ -11,6 +11,7 @@ export class NumerakEngineV2 {
         this.job_counter = 0;
         this.graphCache = new Map();
         this.megakernelPipelines = new Map();
+        this.jobCache = new Map();
     }
 
     _hashGraph(graph, batch_size) {
@@ -44,15 +45,11 @@ export class NumerakEngineV2 {
         }
     }
 
-    exec(graph, inputs, output_node_id, batch_size = 1) {
+    exec(graph, inputs, output_node_id, batch_size = 1, do_readback = true) {
         const job_id = `job_graph_${this.job_counter++}`;
-        // Fire-and-forget the async execution, but attach a catch handler
-        // to prevent unhandled promise rejections. The internal try/catch
-        // already emits the error, so this is primarily a safety net.
-        this._execute_graph(job_id, graph, inputs, output_node_id, batch_size)
+        this._execute_graph(job_id, graph, inputs, output_node_id, batch_size, do_readback)
             .catch(err => {
                 this.runtime.log(`[Engine Safety Net] Caught error from _execute_graph: ${err.message}`, 'error');
-                // Ensure the event is still emitted if the internal try/catch fails.
                 if (!this.listeners.has(job_id)) {
                      this.emit(job_id, err, null);
                 }
@@ -60,7 +57,7 @@ export class NumerakEngineV2 {
         return job_id;
     }
 
-    async _execute_graph(job_id, graph, inputs, output_node_id, batch_size) {
+    async _execute_graph(job_id, graph, inputs, output_node_id, batch_size, do_readback) {
         try {
             const { device } = this;
             const cacheKey = this._hashGraph(graph, batch_size);
@@ -93,17 +90,21 @@ export class NumerakEngineV2 {
             if (!cached) {
                 const nodes = Array.isArray(graph) ? graph : graph.nodes;
                 const compiled = this.compiler.compile(nodes, batch_size, output_node_id);
-                
-                const SCRATCH_VAR_COUNT = 48;
-                const HEAP_SIZE = (compiled.heap_gen_id + SCRATCH_VAR_COUNT) * batch_size * this.compiler.options.limbCount * 4;
+                // Allocate HEAP and SCRATCH
+                const SCRATCH_VAR_COUNT = Math.ceil((this.compiler.options.maxBins * 64) / this.compiler.options.limbCount);
                 const heapBuffer = device.createBuffer({
-                    size: HEAP_SIZE,
-                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+                    size: (compiled.heap_gen_id + SCRATCH_VAR_COUNT) * this.compiler.options.limbCount * batch_size * 4,
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+                });
+                
+                const scratchBuffer = device.createBuffer({
+                    size: this.compiler.options.maxBins * 64 * batch_size * 4,
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
                 });
                 
                 const INSTRUCTION_SIZE = compiled.instructions.byteLength;
                 const instructionBuffer = device.createBuffer({
-                    size: INSTRUCTION_SIZE,
+                    size: Math.max(INSTRUCTION_SIZE, 65536), // Support streaming up to 64KB instructions
                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
                 });
                 device.queue.writeBuffer(instructionBuffer, 0, compiled.instructions);
@@ -140,15 +141,18 @@ export class NumerakEngineV2 {
                         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
                     });
                     device.queue.writeBuffer(exp2LutBuffer, 0, exp2LutArray);
-                    bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: exp2LutBuffer } });
+                    bindGroupEntries.push({ binding: 5, resource: { buffer: exp2LutBuffer } });
                 }
+                
+                // Add SCRATCH_BUFFER binding at binding 6
+                bindGroupEntries.push({ binding: 6, resource: { buffer: scratchBuffer } });
                 
                 const bindGroup = device.createBindGroup({
                     layout: megakernelPipeline.getBindGroupLayout(0),
                     entries: bindGroupEntries,
                 });
 
-                cached = { compiled, heapBuffer, bindGroup };
+                cached = { compiled, heapBuffer, scratchBuffer, bindGroup, instructionBuffer, countBuffer, megakernelPipeline };
                 this.graphCache.set(cacheKey, cached);
                 
                 console.log("=== HEAP MAP ===");
@@ -158,7 +162,8 @@ export class NumerakEngineV2 {
                 console.log("================");
             }
 
-            const { compiled, heapBuffer, bindGroup } = cached;
+            const { compiled, heapBuffer, scratchBuffer, bindGroup, instructionBuffer, countBuffer } = cached;
+            this.jobCache.set(job_id, cached);
             const { heap_map } = compiled;
             let final_output_var = compiled.final_output_var;
 
@@ -235,6 +240,11 @@ export class NumerakEngineV2 {
             device.queue.submit([commandEncoder.finish()]);
             await device.queue.onSubmittedWorkDone();
 
+            if (!do_readback) {
+                this.emit(job_id, null, { status: 'dispatched' });
+                return;
+            }
+
             const result_buffer = heapBuffer;
             const results = [];
             
@@ -265,5 +275,68 @@ export class NumerakEngineV2 {
             this.runtime.log(`Graph execution failed: ${e.message}`, 'error');
             this.emit(job_id, e, null);
         }
+    }
+
+    async stream(job_id, new_graph, batch_size = 1) {
+        try {
+            const { device } = this;
+            const nodes = Array.isArray(new_graph) ? new_graph : new_graph.nodes;
+            const cached = this.jobCache.get(job_id);
+            if (!cached) throw new Error(`Job ${job_id} not found for streaming`);
+            
+            const compiled = this.compiler.compile(nodes, batch_size, null, cached.compiled.heap_map);
+            
+            device.queue.writeBuffer(cached.instructionBuffer, 0, compiled.instructions);
+            const countArray = new Uint32Array([compiled.instruction_count]);
+            device.queue.writeBuffer(cached.countBuffer, 0, countArray);
+            
+            const commandEncoder = device.createCommandEncoder();
+            const pass = commandEncoder.beginComputePass();
+            pass.setPipeline(cached.megakernelPipeline);
+            pass.setBindGroup(0, cached.bindGroup);
+            pass.dispatchWorkgroups(batch_size);
+            pass.end();
+            device.queue.submit([commandEncoder.finish()]);
+            await device.queue.onSubmittedWorkDone();
+            return true;
+        } catch(e) {
+            this.runtime.log(`Graph streaming failed: ${e.message}`, 'error');
+            throw e;
+        }
+    }
+
+    async readback(job_id, output_node_id, batch_size = 1) {
+        const cached = this.jobCache.get(job_id);
+        if (!cached) throw new Error(`Job ${job_id} not found for readback`);
+        
+        const { compiled, heapBuffer } = cached;
+        const full_heap_array = await this.runtime.readback(heapBuffer, Uint32Array);
+        
+        let final_output_var = compiled.final_output_var;
+        if (output_node_id && compiled.heap_map.has(output_node_id)) {
+            const h = compiled.heap_map.get(output_node_id);
+            final_output_var = { external_id: output_node_id, heap_index: h.heap_index, size: h.size || 1 };
+        }
+        
+        const results = [];
+        const limbCount = this.compiler.options.limbCount;
+        const TOTAL_HEAP_PER_JOB = compiled.heap_gen_id * limbCount;
+        const finalSize = final_output_var ? (final_output_var.size || 1) : 1;
+        
+        for(let i = 0; i < batch_size; i++) {
+            if (final_output_var) {
+                const elementOffset = i * TOTAL_HEAP_PER_JOB + final_output_var.heap_index * limbCount;
+                const single_result = full_heap_array.slice(elementOffset, elementOffset + finalSize * limbCount);
+                results.push({ 
+                    [final_output_var.external_id]: single_result,
+                    results: single_result
+                });
+            } else {
+                results.push({ results: new Uint32Array(0) });
+            }
+        }
+        results.fullHeap = full_heap_array;
+        results.heapMap = compiled.heap_map;
+        return results;
     }
 }

@@ -31,6 +31,9 @@ import { PbaMatMulProcess } from './engine/processes/PbaMatMulProcess.js';
 import { PbaReLUProcess } from './engine/processes/PbaReLUProcess.js';
 import { PbaAlgebraicSoftmaxProcess } from './engine/processes/PbaAlgebraicSoftmaxProcess.js';
 import { PbaZeckendorfDivProcess } from './engine/processes/PbaZeckendorfDivProcess.js';
+import { PbaZeckendorfLookaheadProcess } from './engine/processes/PbaZeckendorfLookaheadProcess.js';
+
+processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);

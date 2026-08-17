@@ -13,7 +13,7 @@ The testing harness relies on four core pillars:
 2. **The Standard Library (`engine/wgsl_libs/`)**
    A suite of highly optimized, fixed-width arbitrary precision (MWN - Multi-Word Number) mathematical operations (e.g., `mwn_add.wgsl`, `mwn_multiply.wgsl`).
 3. **The Data Generator (`test_data_generator.js`)**
-   A utility that generates massive, randomized batches of `MultiWordNumber` objects to serve as fuzz-testing input data.
+   A utility that generates large, randomized batches of `MultiWordNumber` objects to serve as fuzz-testing input data.
 4. **The CPU Validator (`multi_word_number.js`)**
    A JavaScript implementation of arbitrary precision mathematics powered by `BigInt`. This serves as the infallible "ground truth" to validate the GPU's output.
 
@@ -72,17 +72,27 @@ After the engine returns the result buffer, slice it into individual `LIMB_COUNT
 
 ## 3. How to Run Tests
 
-Tests are executed within a headless browser environment orchestrated by a WebSocket server.
+Numerak supports several testing methodologies ranging from local Node.js REPLs to full browser-based WebGPU VMs.
 
-1.  **Start the WebSocket Server:**
-    *(Ensure your server `node socket_server.js` is running and the browser client is connected.)*
-2.  **Dispatch the Test Script:**
-    Use `curl` to pipe your test script over WebSocket. Base64 encoding is used to safely transport the script over JSON.
-    ```bash
-    base64 -i Numerak/tests/engine_v2/robust_mwn_test.js | curl -s -d @- -X POST "http://[::1]:8080/run"
-    ```
-3.  **View Results:**
-    The CLI will output the streaming `[LOG]`, `[SUCCESS]`, and `[ERROR]` messages emitted by your test's internal reporter.
+### Method A: The Node.js REPL
+For testing high-level mathematics, AST synthesis, or purely CPU-bound logic, you can use the Node.js REPL environment. 
+- Example: `node tests/repl/api_new_methods_test.js`
+
+### Method B: The Browser-Based WebGPU VM
+Because WebGPU requires a browser context, Numerak tests are often executed within a live, non-headless browser VM connected to a local WebSocket server.
+
+1. **Start the WebSocket Server:**
+   Run `node socket_server.js` (or your equivalent server script). This spins up a local server on port `8080`.
+2. **Open the VM Environment:**
+   Navigate your actual browser to `http://localhost:8080/webgpu_test.html` (or the respective test HTML). Keep this window open; this is the live VM executing your commands.
+3. **Dispatch the Test Script (Bash Pipeline):**
+   Use `curl` to pipe your test script to the server, which forwards it to the open browser VM. Use `base64` to safely encode the payload. 
+   You can also pipe the output through `grep` to filter for specific logs or success states:
+   ```bash
+   base64 -i Numerak/tests/engine_v2/robust_mwn_test.js | curl -s -d @- -X POST "http://localhost:8080/run" | grep -E "\[SUCCESS\]|\[ERROR\]"
+   ```
+4. **View Results:**
+   The CLI (via the `curl` response) will stream the output directly from the browser VM.
 
 ---
 
