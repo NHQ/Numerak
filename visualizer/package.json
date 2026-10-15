@@ -4,10 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "vitepress dev docs",
+    "dev:app": "vite react-apps/network-viz",
+    "build": "bash react-apps/build-all.sh && vitepress build docs",
+    "build:apps": "bash react-apps/build-all.sh",
     "lint": "oxlint",
-    "preview": "vite preview",
+    "preview": "vitepress preview docs",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs"

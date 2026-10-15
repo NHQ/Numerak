@@ -38,7 +38,7 @@ struct JobInfo {
         // This is the body of the main function from the original WGSL.
         return `
             let job_index = workgroup_id.x;
-            let thread_index = local_invocation_id.x;
+            let thread_index = local_id.x;
             let job = ${job_info_buffer}[job_index];
             let output_offset = job_index * ${PBA_SIZE}u;
 

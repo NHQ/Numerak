@@ -23,6 +23,7 @@ wss.on('connection', ws => {
         try {
             const data = JSON.parse(message);
             if (data.type === 'log' && waitingRequest) {
+                console.log("[WEB_APP]", data.payload);
                 waitingRequest.res.write(data.payload + '\n');
             } else if (data.type === 'eot' && waitingRequest) {
                 console.log('Execution finished, closing curl connection.');
@@ -39,8 +40,10 @@ wss.on('connection', ws => {
         console.log('Web app disconnected.');
         activeSocket = null;
         if (waitingRequest) {
-            waitingRequest.res.writeHead(503, { 'Content-Type': 'text/plain' });
-            waitingRequest.res.end('Error: Web app disconnected during execution.');
+            if (!waitingRequest.res.headersSent) {
+                waitingRequest.res.writeHead(503, { 'Content-Type': 'text/plain' });
+            }
+            waitingRequest.res.end('\nError: Web app disconnected during execution.\n');
             waitingRequest = null;
         }
     });

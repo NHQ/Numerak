@@ -33,8 +33,8 @@ export class ScpNormalizeProcess extends Process {
             let pba_offset = workgroup_id.x * 256u;
 
             // Load the dirty PBA into workgroup memory.
-            if (local_invocation_id.x < 256u) {
-                atomicStore(&${pba_state}[local_invocation_id.x], atomicLoad(&${pba_in}[pba_offset + local_invocation_id.x]));
+            if (local_id.x < 256u) {
+                atomicStore(&${pba_state}[local_id.x], atomicLoad(&${pba_in}[pba_offset + local_id.x]));
             }
             workgroupBarrier();
 
@@ -42,8 +42,8 @@ export class ScpNormalizeProcess extends Process {
             // This ensures that carries are propagated efficiently up the PBA.
             for (var pass_idx: u32 = 0u; pass_idx < 256u; pass_idx = pass_idx + 1u) {
                 // --- EVEN PASS ---
-                if (local_invocation_id.x < 128u) {
-                    let i = local_invocation_id.x * 2u;
+                if (local_id.x < 128u) {
+                    let i = local_id.x * 2u;
                     let capacity = i + 1u;
                     let val = atomicLoad(&${pba_state}[i]);
                     if (val >= i32(capacity)) {
@@ -56,8 +56,8 @@ export class ScpNormalizeProcess extends Process {
                 workgroupBarrier();
 
                 // --- ODD PASS ---
-                if (local_invocation_id.x < 128u) {
-                    let i = local_invocation_id.x * 2u + 1u;
+                if (local_id.x < 128u) {
+                    let i = local_id.x * 2u + 1u;
                     if (i < 255u) { // Ensure we don't write out of bounds
                         let capacity = i + 1u;
                         let val = atomicLoad(&${pba_state}[i]);
@@ -73,8 +73,8 @@ export class ScpNormalizeProcess extends Process {
             }
 
             // Write the final SCP to the output buffer.
-            if (local_invocation_id.x < 256u) {
-                atomicStore(&${pba_out}[pba_offset + local_invocation_id.x], atomicLoad(&${pba_state}[local_invocation_id.x]));
+            if (local_id.x < 256u) {
+                atomicStore(&${pba_out}[pba_offset + local_id.x], atomicLoad(&${pba_state}[local_id.x]));
             }
         `;
     }

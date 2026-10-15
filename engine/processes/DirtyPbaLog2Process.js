@@ -32,15 +32,15 @@ export class DirtyPbaLog2Process extends Process {
             let pba_offset = workgroup_id.x * ${PBA_SIZE}u;
 
             // 1. Load the input PBA into workgroup memory
-            for (var i = local_invocation_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
+            for (var i = local_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
                 atomicStore(&${local_pba}[i], atomicLoad(&${pba_in}[pba_offset + i]));
             }
             workgroupBarrier();
 
             // 2. Iterative Subduction
             for (var p: u32 = 0u; p < ${PBA_SIZE}u; p = p + 1u) {
-                if (local_invocation_id.x < ${PBA_SIZE / 2}u) {
-                    let i = local_invocation_id.x * 2u;
+                if (local_id.x < ${PBA_SIZE / 2}u) {
+                    let i = local_id.x * 2u;
                     let val = atomicLoad(&${local_pba}[i]);
                     let carry = val >> 1u;
                     if (carry > 0u) {
@@ -49,8 +49,8 @@ export class DirtyPbaLog2Process extends Process {
                     }
                 }
                 workgroupBarrier();
-                if (local_invocation_id.x < ${PBA_SIZE / 2}u) {
-                    let i = local_invocation_id.x * 2u + 1u;
+                if (local_id.x < ${PBA_SIZE / 2}u) {
+                    let i = local_id.x * 2u + 1u;
                     if (i + 1u < ${PBA_SIZE}u) {
                         let val = atomicLoad(&${local_pba}[i]);
                         let carry = val >> 1u;
@@ -66,7 +66,7 @@ export class DirtyPbaLog2Process extends Process {
             // 3. Find and store the final MSB
             atomicStore(&${msb_out}[workgroup_id.x], 0u);
             workgroupBarrier();
-            for (var i = local_invocation_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
+            for (var i = local_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
                 if (atomicLoad(&${local_pba}[i]) > 0u) {
                     atomicMax(&${msb_out}[workgroup_id.x], i);
                 }

@@ -30,12 +30,12 @@ export class ReduceProcess extends Process {
             let input_offset = job.x;
             let input_length = job.y;
 
-            if (local_invocation_id.x < 256u) {
-                atomicStore(&${pba}[local_invocation_id.x], 0);
+            if (local_id.x < 256u) {
+                atomicStore(&${pba}[local_id.x], 0);
             }
             workgroupBarrier();
 
-            for (var i = local_invocation_id.x; i < input_length; i = i + 256u) {
+            for (var i = local_id.x; i < input_length; i = i + 256u) {
                 let word = ${input_words}[input_offset + i];
                 if (word > 0u) {
                     for (var bit: u32 = 0u; bit < 32u; bit = bit + 1u) {
@@ -49,16 +49,16 @@ export class ReduceProcess extends Process {
 
             // Normalize the final PBA
             for (var pass_idx: u32 = 0u; pass_idx < 263u; pass_idx = pass_idx + 1u) {
-                if (local_invocation_id.x < 128u) {
-                    let i = local_invocation_id.x * 2u;
+                if (local_id.x < 128u) {
+                    let i = local_id.x * 2u;
                     let val = atomicLoad(&${pba}[i]);
                     let carry = val >> 1;
                     atomicStore(&${pba}[i], val - (carry * 2));
                     atomicAdd(&${pba}[i + 1u], carry);
                 }
                 workgroupBarrier();
-                if (local_invocation_id.x < 128u) {
-                    let i = local_invocation_id.x * 2u + 1u;
+                if (local_id.x < 128u) {
+                    let i = local_id.x * 2u + 1u;
                     if (i + 1u < 256u) {
                         let val = atomicLoad(&${pba}[i]);
                         let carry = val >> 1;
@@ -69,8 +69,8 @@ export class ReduceProcess extends Process {
                 workgroupBarrier();
             }
 
-            if (local_invocation_id.x < 256u) {
-                atomicStore(&${output_pba}[workgroup_id.x * 256u + local_invocation_id.x], atomicLoad(&${pba}[local_invocation_id.x]));
+            if (local_id.x < 256u) {
+                atomicStore(&${output_pba}[workgroup_id.x * 256u + local_id.x], atomicLoad(&${pba}[local_id.x]));
             }
         `;
     }

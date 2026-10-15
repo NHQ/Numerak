@@ -32,13 +32,13 @@ export class DirtyReduceProcess extends Process {
             let output_offset = job_id * ${PBA_SIZE}u;
 
             // Zero out the output PBA slice for this job
-            for (var i = local_invocation_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
+            for (var i = local_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
                 atomicStore(&${output_pba}[output_offset + i], 0u);
             }
             workgroupBarrier();
 
             // Process the words for this job
-            for (var i = local_invocation_id.x; i < num_words_per_job; i = i + 256u) {
+            for (var i = local_id.x; i < num_words_per_job; i = i + 256u) {
                 let word = ${input_words}[input_offset + i];
                 if (word > 0u) {
                     let limb_index = i % ${limbs_per_mwn};

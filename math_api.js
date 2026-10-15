@@ -2,6 +2,7 @@ import { NumerakGraph, Numerak, TensorRef } from './numerak.js';
 import AstrolargeFixedPointAdapter from './afp.js';
 import { CalculusParser } from './engine/CalculusParser.js';
 import { GoldenDorf } from './engine/GoldenDorf.js';
+import { GoldenObject } from './engine/GoldenObject.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -217,18 +218,28 @@ export class NumerakMathAPI {
         return await Numerak.compute(this.runtime, this.builder, dataInputs, batchSize, tensorRef);
     }
 
-    _extractBigInt(buffer, isFP) {
+    _extractBigInt(buffer, isFP, isPBA = false) {
+        if (isPBA) {
+            return this.decodePBA(buffer);
+        }
         let val = 0n;
-        let totalBits;
+        let totalBits = BigInt(this.builder.options.limbCount * 32);
         
         if (typeof buffer === 'bigint') {
             val = buffer;
-            totalBits = BigInt(this.builder.options.limbCount * 32);
         } else {
-            for (let i = 0; i < buffer.length; i++) {
-                val |= BigInt(buffer[i]) << BigInt(i * 32);
+            let arr = buffer;
+            if (buffer && buffer.data) arr = buffer.data;
+            else if (Array.isArray(buffer) && buffer.length > 0 && typeof buffer[0] === 'object') {
+                arr = buffer[0].results || buffer[0][Object.keys(buffer[0])[0]] || buffer[0];
             }
-            totalBits = BigInt(buffer.length * 32);
+            if (typeof arr === 'bigint') return arr;
+            let limit = Math.min(arr.length, this.builder.options.limbCount);
+            for (let i = 0; i < limit; i++) {
+                val |= BigInt(arr[i]) << BigInt(i * 32);
+            }
+            // If buffer was actually padded with negative sign extension, 
+            // but we only read limit, we enforce the sign from the highest read limb.
         }
         
         let isNegative = (val & (1n << (totalBits - 1n))) !== 0n;
@@ -242,12 +253,13 @@ export class NumerakMathAPI {
         return val;
     }
 
-    toString(bufferOrTensor, base = 10, precisionBits = 0) {
+    toString(bufferOrTensor, base = 10, precisionBits = 0, isPBA = false) {
         let buffer = bufferOrTensor;
         if (bufferOrTensor instanceof BaseTensor) {
             throw new Error("toString requires raw buffer from compute(), not a Tensor. Call compute() first.");
         }
-        let val = this._extractBigInt(buffer, false);
+        let pbaMode = isPBA || (bufferOrTensor && bufferOrTensor.isPBA === true);
+        let val = this._extractBigInt(buffer, false, pbaMode);
         
         let isNegative = val < 0n;
         if (isNegative) val = -val;
@@ -289,6 +301,127 @@ export class NumerakMathAPI {
     }
 
     // --- High-Level Golden Calculus Methods ---
+
+    // Encodes a BigInt, number, roots array, or GoldenDorf/Object into packed PBA Uint32Array words
+    encodePBA(val, maxBins = 1024) {
+        const limbCount = Math.ceil(maxBins / 32);
+        const data = new Uint32Array(limbCount);
+        let roots = [];
+        if (Array.isArray(val)) {
+            roots = val;
+        } else if (val instanceof GoldenDorf) {
+            roots = val.getRoots();
+        } else if (val && typeof val.toAlgebraic === 'function') {
+            roots = val.toAlgebraic().getRoots();
+        } else if (val instanceof BaseTensor) {
+            if (val.isPBA && val.defaultInputs) {
+                const firstVal = Object.values(val.defaultInputs)[0];
+                if (firstVal instanceof Uint32Array) return firstVal;
+            }
+            const constVal = this.builder.constants[val.ref.id];
+            if (constVal !== undefined) {
+                const b = Array.isArray(constVal) ? constVal[0] : constVal;
+                roots = GoldenDorf.factorIntegerToZeckendorf(BigInt(b));
+            }
+        } else if (typeof val === 'bigint' || typeof val === 'number') {
+            roots = GoldenDorf.factorIntegerToZeckendorf(BigInt(val));
+        }
+        for (const r of roots) {
+            const rootIdx = Number(r);
+            if (rootIdx >= 0 && rootIdx < maxBins) {
+                const word = Math.floor(rootIdx / 32);
+                const bit = rootIdx % 32;
+                data[word] |= (1 << bit);
+            }
+        }
+        return data;
+    }
+
+    // Decodes packed PBA Uint32Array words back to an exact BigInt integer
+    decodePBA(buffer, maxBins = 1024) {
+        if (typeof buffer === 'bigint') return buffer;
+        let arr = buffer;
+        if (buffer && buffer.data) arr = buffer.data;
+        else if (Array.isArray(buffer) && buffer.length > 0 && typeof buffer[0] === 'object') {
+            arr = buffer[0].results || buffer[0][Object.keys(buffer[0])[0]] || buffer[0];
+        }
+        if (!arr || (!Array.isArray(arr) && !(arr instanceof Uint32Array))) return 0n;
+        
+        let roots = [];
+        const limit = Math.min(arr.length, Math.ceil(maxBins / 32));
+        for (let w = 0; w < limit; w++) {
+            const word = arr[w];
+            if (word === 0) continue;
+            for (let b = 0; b < 32; b++) {
+                if ((word & (1 << b)) !== 0) {
+                    roots.push(w * 32 + b);
+                }
+            }
+        }
+        return GoldenDorf.decodeZeckendorf(roots);
+    }
+
+    /**
+     * Golden Multiplication via Lucas-Shift sublogarithmic megakernel.
+     * Operates like a normal multiplication method for any number (BigInt, Integer,
+     * Tensor, GoldenDorf, or GoldenObject), converting to Zeckendorf PBA space.
+     */
+    goldenMul(a, b, options = {}) {
+        // GoldenObject branch
+        if (a instanceof GoldenObject || b instanceof GoldenObject) {
+            let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
+            let gb = b instanceof GoldenObject ? b : GoldenObject.fromDorf(GoldenDorf.fromBigInt(b));
+            return ga.goldenMul(gb, options.base || 7);
+        }
+
+        // GoldenDorf branch
+        if (a instanceof GoldenDorf || b instanceof GoldenDorf) {
+            let da = a instanceof GoldenDorf ? a : GoldenDorf.fromBigInt(a);
+            let db = b instanceof GoldenDorf ? b : GoldenDorf.fromBigInt(b);
+            return da.goldenMul(db, options.base || 7);
+        }
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        
+        // If both are already PBA tensors directly in the graph
+        if (a instanceof BaseTensor && a.isPBA && b instanceof BaseTensor && b.isPBA) {
+            const outRef = this.builder.lucasMultiply(a.ref, b.ref, { maxBins, ...options });
+            const tensor = new IntTensor(this, outRef, [1]);
+            tensor.isPBA = true;
+            tensor.maxBins = maxBins;
+            tensor.defaultInputs = { ...(a.defaultInputs || {}), ...(b.defaultInputs || {}) };
+            return tensor;
+        }
+
+        // Encode any number / BigInt / root-array / IntTensor to PBA
+        const pbaA = this.encodePBA(a, maxBins);
+        const pbaB = this.encodePBA(b, maxBins);
+
+        const inputA = this.builder.input(this.builder._generateNodeId('pba_a'));
+        const inputB = this.builder.input(this.builder._generateNodeId('pba_b'));
+        const outRef = this.builder.lucasMultiply(inputA, inputB, { maxBins, ...options });
+
+        const tensor = new IntTensor(this, outRef, [1]);
+        tensor.isPBA = true;
+        tensor.maxBins = maxBins;
+        tensor.defaultInputs = {
+            [inputA.id]: pbaA,
+            [inputB.id]: pbaB
+        };
+        return tensor;
+    }
+
+    lucasMul(a, b, options = {}) {
+        return this.goldenMul(a, b, options);
+    }
+
+    lucasMultiply(a, b, options = {}) {
+        return this.goldenMul(a, b, options);
+    }
+
+    gMul(a, b, options = {}) {
+        return this.goldenMul(a, b, options);
+    }
     
     // Evaluates Fibonacci(n) on the GPU using gExp
     // fib(n) = gExp(n - 2) because gExp(N) computes round(phi^(N+2) / sqrt(5))
@@ -434,10 +567,18 @@ export class BaseTensor {
         this.ref = ref;
         this.shape = shape;
         this.size = shape.reduce((a, b) => a * b, 1);
+        this.defaultInputs = {};
+        this.isPBA = false;
     }
     
+    _coerce(other) {
+        if (other instanceof BaseTensor) return other;
+        return this.type === 'FP' ? this.api.fp(other) : this.api.int(other);
+    }
+
     async compute(inputs = {}, batchSize = 1) {
-        return this.api.compute(this.ref, inputs, batchSize);
+        const mergedInputs = { ...(this.defaultInputs || {}), ...inputs };
+        return this.api.compute(this.ref, mergedInputs, batchSize);
     }
 
     min(other) {
@@ -499,12 +640,25 @@ export class IntTensor extends BaseTensor {
         return new IntTensor(this.api, this.api.builder.mul(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
-    lucasMultiply(other) {
-        let otherTensor = this._coerce(other);
-        // Dispatch to a new high-level opcode or process in builder?
-        // Wait, for now we can just stub it or implement it using builder.call_subroutine?
-        // We will just expose it.
-        return new IntTensor(this.api, this.api.builder.lucasMultiply(this.ref, otherTensor.ref, this.size), this.shape);
+    lucasMultiply(other, options = {}) {
+        return this.api.goldenMul(this, other, options);
+    }
+
+    lucasMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    goldenMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    gMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    async toBigInt(inputs = {}) {
+        const res = await this.compute(inputs);
+        return this.api._extractBigInt(res, false, this.isPBA);
     }
 
     square() {
@@ -653,6 +807,27 @@ export class FPTensor extends BaseTensor {
 
     gExp() {
         return this.gxp().round();
+    }
+
+    lucasMultiply(other, options = {}) {
+        return this.api.goldenMul(this, other, options);
+    }
+
+    lucasMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    goldenMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    gMul(other, options = {}) {
+        return this.lucasMultiply(other, options);
+    }
+
+    async toBigInt(inputs = {}) {
+        const res = await this.compute(inputs);
+        return this.api._extractBigInt(res, true, this.isPBA);
     }
 }
 

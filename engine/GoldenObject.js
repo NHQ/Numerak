@@ -38,6 +38,22 @@ class GoldenObject {
         return new GoldenObject({ op: 'MUL', left: this, right: other }, STATE.DEFERRED);
     }
     
+    lucasMultiply(other, base = 7) {
+        return new GoldenObject({ op: 'LUCAS_MUL', left: this, right: other, base }, STATE.DEFERRED);
+    }
+
+    lucasMul(other, base = 7) {
+        return this.lucasMultiply(other, base);
+    }
+
+    goldenMul(other, base = 7) {
+        return this.lucasMultiply(other, base);
+    }
+
+    gMul(other, base = 7) {
+        return this.lucasMultiply(other, base);
+    }
+    
     div(other) {
         return new GoldenObject({ op: 'DIV', left: this, right: other }, STATE.DEFERRED);
     }
@@ -67,6 +83,7 @@ class GoldenObject {
             case 'ADD': return l.add(r);
             case 'SUB': return l.sub(r);
             case 'MUL': return l.mul(r);
+            case 'LUCAS_MUL': return l.lucasMultiply(r, this.data.base || 7);
             case 'DIV': return l.div(r).quotient;
             case 'ZMOD': return l.zmod(r);
             default: throw new Error(`Unknown operator ${this.data.op}`);

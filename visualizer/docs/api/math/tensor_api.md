@@ -64,6 +64,15 @@ The inverse exponentiation pair for the `lg()` scaling logic.
 Takes a string representation of Golden Matrix Grammar (e.g., `"M * (A / B)"`) and synthesizes an executable AST attached to the current Tensor state.
 - **Returns**: Executable `GoldenAST` Node
 
+---
+
+### `goldenMul(other, options = {})`
+Performs multiplication using the sublogarithmic Lucas-Shift megakernel (`lucas_multiply_pipeline`) over Zeckendorf Positional Bit Arrays (PBAs).
+- **Aliases**: `lucasMul(other)`, `lucasMultiply(other)`, `gMul(other)`
+- **Behavior**: Operates like a normal multiplication method for any number (BigInts, integers, Tensors, `GoldenDorf`, or `GoldenObject`). Preserves the existing `mul()` method without overriding it.
+- **Concept**: $A \times B = \sum_i c_i (A \otimes L_{k_i})$ using butterfly shift-accumulate convolution.
+- **Returns**: `IntTensor` (or `GoldenObject` / `GoldenDorf` matching receiver)
+
 ## Base Arithmetics
 
 Tensors also support direct method chaining for the standard math API:

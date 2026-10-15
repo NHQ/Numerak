@@ -30,7 +30,7 @@ export class Log2Process extends Process {
 
         return `
             // --- LOG2 STAGE ---
-            if (local_invocation_id.x == 0u) {
+            if (local_id.x == 0u) {
                 var found_msb: bool = false;
                 for (var i: i32 = 255; i >= 0; i = i - 1) {
                     if (atomicLoad(&${pba}[u32(i)]) != 0) {
@@ -46,7 +46,7 @@ export class Log2Process extends Process {
             workgroupBarrier();
             
             let log2_msb_val = atomicLoad(&${msb});
-            if (log2_msb_val >= 0 && local_invocation_id.x == u32(log2_msb_val)) {
+            if (log2_msb_val >= 0 && local_id.x == u32(log2_msb_val)) {
                 atomicStore(&${pba}[u32(log2_msb_val)], 0);
             }
         `;

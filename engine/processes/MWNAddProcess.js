@@ -23,7 +23,9 @@ export class MWNAddProcess extends Process {
 
     getExecutionWGSL(resource_map) {
         const innerCode = (offset_A, offset_B, offset_Out) => `
-            mwn_add(${offset_A}, ${offset_B}, ${offset_Out}, thread_idx);
+            if (thread_idx == 0u) {
+                mwn_add(${offset_A}, ${offset_B}, ${offset_Out});
+            }
         `;
 
         if (this.size > 1) {
