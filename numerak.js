@@ -32,8 +32,16 @@ import { PbaReLUProcess } from './engine/processes/PbaReLUProcess.js';
 import { PbaAlgebraicSoftmaxProcess } from './engine/processes/PbaAlgebraicSoftmaxProcess.js';
 import { PbaZeckendorfDivProcess } from './engine/processes/PbaZeckendorfDivProcess.js';
 import { PbaZeckendorfLookaheadProcess } from './engine/processes/PbaZeckendorfLookaheadProcess.js';
+import { GoldenDirtyToMWNProcess } from './engine/processes/GoldenDirtyToMWNProcess.js';
+import { Base2DirtyToMWNProcess } from './engine/processes/Base2DirtyToMWNProcess.js';
+import { DirtyPbaLog2Process } from './engine/processes/DirtyPbaLog2Process.js';
+import { PbaAddProcess } from './engine/processes/PbaAddProcess.js';
+import { PbaMultiplyProcess } from './engine/processes/PbaMultiplyProcess.js';
+import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
+processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
+processRegistry.register('LucasMultiplyPipelineProcess', LucasMultiplyPipelineProcess);
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -69,6 +77,11 @@ processRegistry.register('MWNMinProcess', MWNMinProcess);
 processRegistry.register('MWNMaxProcess', MWNMaxProcess);
 processRegistry.register('MWNMsbProcess', MWNMsbProcess);
 processRegistry.register('MWNLsbProcess', MWNLsbProcess);
+processRegistry.register('GoldenDirtyToMWNProcess', GoldenDirtyToMWNProcess);
+processRegistry.register('Base2DirtyToMWNProcess', Base2DirtyToMWNProcess);
+processRegistry.register('DirtyPbaLog2Process', DirtyPbaLog2Process);
+processRegistry.register('PbaAddProcess', PbaAddProcess);
+processRegistry.register('PbaMultiplyProcess', PbaMultiplyProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -186,6 +199,33 @@ export class NumerakGraph {
         const idB = this._resolveId(tensorB);
         this.nodes.push({ id: nodeId, process: 'MWNMultiplyProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size } });
         return new TensorRef(`${nodeId}_out`);
+    }
+
+    lucasMultiply(tensorA, tensorB, options = {}) {
+        const nodeId = this._generateNodeId('lucasMultiply');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        this.nodes.push({ 
+            id: nodeId, 
+            process: 'lucas_multiply_pipeline', 
+            inputs: [idA, idB], 
+            outputs: `${nodeId}_out`, 
+            params: { maxBins, ...options } 
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    lucasMul(tensorA, tensorB, options = {}) {
+        return this.lucasMultiply(tensorA, tensorB, options);
+    }
+
+    goldenMul(tensorA, tensorB, options = {}) {
+        return this.lucasMultiply(tensorA, tensorB, options);
+    }
+
+    gMul(tensorA, tensorB, options = {}) {
+        return this.lucasMultiply(tensorA, tensorB, options);
     }
 
     fpRound(tensorA) {
@@ -459,7 +499,7 @@ export class Numerak {
         if (!runtime.engineCache) {
             runtime.engineCache = {};
         }
-        const cacheKey = typeof batchSize === 'number' ? `batch_${batchSize}` : 'single';
+        const cacheKey = (typeof batchSize === 'number' ? `batch_${batchSize}` : 'single') + `_${engineOptions.limbCount}_${engineOptions.fpBits}`;
         
         let engine = runtime.engineCache[cacheKey];
         if (!engine) {

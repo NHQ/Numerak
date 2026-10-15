@@ -68,7 +68,7 @@ export class PipelinedReduceProcess extends Process {
                         let word = ${inbound}[workgroup_id.x];
                         
                         // Reduce the word into this workgroup's temporary PBA.
-                        for (var i = local_invocation_id.x; i < 256u; i = i + 256u) {
+                        for (var i = local_id.x; i < 256u; i = i + 256u) {
                             atomicStore(&${temp_pba}[i], 0);
                         }
                         workgroupBarrier();
@@ -82,16 +82,16 @@ export class PipelinedReduceProcess extends Process {
                         workgroupBarrier();
                         // Normalize the temp PBA
                         for (var pass_idx: u32 = 0u; pass_idx < 263u; pass_idx = pass_idx + 1u) {
-                            if (local_invocation_id.x < 128u) {
-                                let i = local_invocation_id.x * 2u;
+                            if (local_id.x < 128u) {
+                                let i = local_id.x * 2u;
                                 let val = atomicLoad(&${temp_pba}[i]);
                                 let carry = val >> 1;
                                 atomicStore(&${temp_pba}[i], val - (carry * 2));
                                 atomicAdd(&${temp_pba}[i + 1u], carry);
                             }
                             workgroupBarrier();
-                            if (local_invocation_id.x < 128u) {
-                                let i = local_invocation_id.x * 2u + 1u;
+                            if (local_id.x < 128u) {
+                                let i = local_id.x * 2u + 1u;
                                 if (i + 1u < 256u) {
                                     let val = atomicLoad(&${temp_pba}[i]);
                                     let carry = val >> 1;
@@ -104,7 +104,7 @@ export class PipelinedReduceProcess extends Process {
 
                         // Write the resulting small PBA to the main data buffer.
                         let pba_offset = (write_idx + workgroup_id.x) * 256u;
-                        for (var i = local_invocation_id.x; i < 256u; i = i + 256u) {
+                        for (var i = local_id.x; i < 256u; i = i + 256u) {
                             atomicStore(&${data}[pba_offset + i], atomicLoad(&${temp_pba}[i]));
                         }
                     }
@@ -118,19 +118,19 @@ export class PipelinedReduceProcess extends Process {
                 let fill_level = atomicLoad(&${state}[2]);
                 if (fill_level > 1u) {
                     let num_pairs = fill_level / 2u;
-                    for (var i = local_invocation_id.x; i < num_pairs; i = i + 256u) {
+                    for (var i = local_id.x; i < num_pairs; i = i + 256u) {
                         let pba_a_offset = i * 2u * 256u;
                         let pba_b_offset = (i * 2u + 1u) * 256u;
                         let write_offset = i * 256u;
 
                         // Perform parallel PBA addition
-                        let val_a = atomicLoad(&${data}[pba_a_offset + local_invocation_id.x]);
-                        let val_b = atomicLoad(&${data}[pba_b_offset + local_invocation_id.x]);
-                        atomicStore(&${data}[write_offset + local_invocation_id.x], val_a + val_b);
+                        let val_a = atomicLoad(&${data}[pba_a_offset + local_id.x]);
+                        let val_b = atomicLoad(&${data}[pba_b_offset + local_id.x]);
+                        atomicStore(&${data}[write_offset + local_id.x], val_a + val_b);
                     }
                     workgroupBarrier();
                     // Normalize the results of the addition
-                    for (var i = local_invocation_id.x; i < num_pairs; i = i + 256u) {
+                    for (var i = local_id.x; i < num_pairs; i = i + 256u) {
                         let pba_offset = i * 256u;
                         // (Normalization logic would go here)
                     }

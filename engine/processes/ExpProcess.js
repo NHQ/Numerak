@@ -31,7 +31,7 @@ export class ExpProcess extends Process {
         return `
             // --- EXP STAGE (Reconstruction) ---
             let exp_msb_val = atomicLoad(&${msb});
-            if (exp_msb_val >= 0 && local_invocation_id.x == u32(exp_msb_val)) {
+            if (exp_msb_val >= 0 && local_id.x == u32(exp_msb_val)) {
                 atomicAdd(&${pba}[u32(exp_msb_val)], 1);
             }
         `;

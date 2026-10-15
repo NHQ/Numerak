@@ -31,12 +31,12 @@ export class PbaSubtractProcess extends Process {
             let job_id = workgroup_id.x;
             let pba_offset = job_id * ${PBA_SIZE}u;
 
-            for (var i = local_invocation_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
+            for (var i = local_id.x; i < ${PBA_SIZE}u; i = i + 256u) {
                 let index = pba_offset + i;
-                let val_a = ${pba_a}[index];
-                let val_b = ${pba_b}[index];
+                let val_a = HEAP[${pba_a} + index];
+                let val_b = HEAP[${pba_b} + index];
                 // Basic subtraction, assumes a > b. A full implementation would handle borrows.
-                atomicStore(&${pba_diff}[index], val_a - val_b);
+                atomicStore(&HEAP[${pba_diff} + index], val_a - val_b);
             }
         `;
     }

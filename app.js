@@ -7,14 +7,29 @@ import { processRegistry } from './engine/ProcessRegistry.js';
 import { Process } from './engine/processes/Process.js';
 import { PbaReduceProcess } from './engine/processes/PbaReduceProcess.js';
 import { DebugPassthroughProcess } from './engine/processes/DebugPassthroughProcess.js';
+import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
 import { Reporter } from './testing/Reporter.js';
 import { NumerakMathAPI } from './math_api.js';
 
-// --- Create a global promise that resolves when the runtime is ready ---
+processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
+
 let resolveRuntimeReady;
 window.runtimeReadyPromise = new Promise(resolve => {
     resolveRuntimeReady = resolve;
 });
+
+// Override console.log to broadcast to the terminal via WebSocket
+const originalConsoleLog = console.log;
+let globalSocket = null;
+console.log = function(...args) {
+    originalConsoleLog.apply(console, args);
+    if (globalSocket && globalSocket.readyState === WebSocket.OPEN) {
+        try {
+            const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+            globalSocket.send(JSON.stringify({ type: 'log', payload: '[BROWSER LOG] ' + msg }));
+        } catch(e) {}
+    }
+};
 
 // --- Test Harness Class (The Nexus) ---
 class TestHarness {
@@ -25,6 +40,7 @@ class TestHarness {
 
     connect() {
         this.socket = new WebSocket('ws://localhost:8080');
+        globalSocket = this.socket;
         this.socket.onopen = () => console.log("WebSocket connection established.");
         this.socket.onclose = () => {
             console.log("WebSocket connection closed. Reconnecting in 2 seconds...");
@@ -91,7 +107,7 @@ class TestHarness {
                     const gpuResultArray = results[0][rpcPayload.finalOutputId];
                     if (true) {
                         try {
-                            const { GraphCompiler } = await import('./engine/GraphCompiler.js?t=' + Date.now());
+                            const { GraphCompiler } = await import('./engine/GraphCompiler.js');
                             const compiler = new GraphCompiler(runtime, builder.options);
                             // (Verbose megakernel printing removed)
                         } catch(e) {

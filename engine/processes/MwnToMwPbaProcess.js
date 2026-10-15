@@ -32,7 +32,7 @@ export class MwnToMwPbaProcess extends Process {
         // This is a simplified, non-batched process for this specific test.
         // It scatters the bits of a single MWN into a multi-word coefficient PBA.
         return `
-            let thread_idx = local_invocation_id.x;
+            let thread_idx = local_id.x;
 
             // Zero out the output PBA
             for (var i = thread_idx; i < ${PBA_SIZE}u; i = i + 256u) {

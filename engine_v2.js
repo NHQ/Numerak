@@ -50,9 +50,7 @@ export class NumerakEngineV2 {
         this._execute_graph(job_id, graph, inputs, output_node_id, batch_size, do_readback)
             .catch(err => {
                 this.runtime.log(`[Engine Safety Net] Caught error from _execute_graph: ${err.message}`, 'error');
-                if (!this.listeners.has(job_id)) {
-                     this.emit(job_id, err, null);
-                }
+                this.emit(job_id, err, null);
             });
         return job_id;
     }
@@ -64,31 +62,65 @@ export class NumerakEngineV2 {
             
             const getProcessName = n => typeof n.process === 'string' ? n.process : n.process.constructor.name;
             const used_opcodes = [...new Set(graph.nodes ? graph.nodes.map(getProcessName) : graph.map(getProcessName))].sort().join(',');
+            // console.log("DEBUG: exec called. used_opcodes =", used_opcodes, "map size =", this.megakernelPipelines.size, "has:", this.megakernelPipelines.has(used_opcodes));
             
-            let megakernelPipeline = this.megakernelPipelines.get(used_opcodes);
-            if (!megakernelPipeline) {
+            let pipelineCache = this.megakernelPipelines.get(used_opcodes);
+            if (!pipelineCache) {
                 const mk_start = performance.now();
                 const megakernel_wgsl = this.compiler.generateMegakernel(graph);
                 const mk_end = performance.now();
                 this.last_wgsl = megakernel_wgsl;
                 this.last_opcodeMap = Object.fromEntries(this.compiler.opcodeMap);
+                const compilePromise = (async () => {
+                    const shaderModule = device.createShaderModule({ code: megakernel_wgsl });
+                    const compilationInfo = await shaderModule.getCompilationInfo();
+                    
+                    const hasErrors = compilationInfo.messages.some(m => m.type === 'error');
+                    if (hasErrors) {
+                        let errStr = "WGSL Compilation Error:\n";
+                        const lines = megakernel_wgsl.split('\n');
+                        for (const m of compilationInfo.messages) {
+                            if (m.type === 'error') {
+                                errStr += `Line ${m.lineNum}: ${m.message}\n`;
+                                if (m.lineNum > 0 && m.lineNum <= lines.length) {
+                                    errStr += `> ${lines[m.lineNum - 1]}\n`;
+                                }
+                            }
+                        }
+                        this.runtime.log("Failed WGSL dump to console...", 'error');
+                        console.log(megakernel_wgsl);
+                        this.runtime.log(errStr, 'error');
+                        throw new Error(errStr);
+                    }
+                    
+                    const pl_start = performance.now();
+                    this.runtime.log(`[NumerakEngineV2] Starting createComputePipelineAsync...`);
+                    const pipeline = await device.createComputePipelineAsync({
+                        layout: 'auto',
+                        compute: { module: shaderModule, entryPoint: 'main' },
+                    });
+                    this.runtime.log(`[NumerakEngineV2] Finished createComputePipelineAsync!`);
+                    const pl_end = performance.now();
+                    this.runtime.log(`[Timer] generateMegakernel (JS string): ${(mk_end - mk_start).toFixed(2)} ms`);
+                    this.runtime.log(`[Timer] WebGPU createComputePipelineAsync: ${(pl_end - pl_start).toFixed(2)} ms`);
+                    return pipeline;
+                })();
                 
-                const pl_start = performance.now();
-                const shaderModule = device.createShaderModule({ code: megakernel_wgsl });
-                megakernelPipeline = await device.createComputePipelineAsync({
-                    layout: 'auto',
-                    compute: { module: shaderModule, entryPoint: 'main' },
-                });
-                const pl_end = performance.now();
-                this.runtime.log(`[Timer] generateMegakernel (JS string): ${(mk_end - mk_start).toFixed(2)} ms`);
-                this.runtime.log(`[Timer] WebGPU createComputePipelineAsync: ${(pl_end - pl_start).toFixed(2)} ms`);
+                pipelineCache = {
+                    promise: compilePromise,
+                    opcodeMap: new Map(this.compiler.opcodeMap)
+                };
                 
-                this.megakernelPipelines.set(used_opcodes, megakernelPipeline);
+                this.megakernelPipelines.set(used_opcodes, pipelineCache);
             }
+            
+            // Wait for the shared promise
+            const megakernelPipeline = await pipelineCache.promise;
             
             let cached = this.graphCache.get(cacheKey);
             if (!cached) {
                 const nodes = Array.isArray(graph) ? graph : graph.nodes;
+                this.compiler.opcodeMap = pipelineCache.opcodeMap;
                 const compiled = this.compiler.compile(nodes, batch_size, output_node_id);
                 // Allocate HEAP and SCRATCH
                 const SCRATCH_VAR_COUNT = Math.ceil((this.compiler.options.maxBins * 64) / this.compiler.options.limbCount);
@@ -133,16 +165,16 @@ export class NumerakEngineV2 {
                 device.queue.writeBuffer(batchSizeBuffer, 0, batchSizeArray);
                 bindGroupEntries.push({ binding: binding_counter++, resource: { buffer: batchSizeBuffer } });
                 
-                // EXP2_LUT Buffer
-                if (compiled.required_libs.has('mwn_fp_exp2.wgsl')) {
-                    const exp2LutArray = compiled.exp2_lut_buffer;
-                    const exp2LutBuffer = device.createBuffer({
-                        size: exp2LutArray.byteLength,
-                        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-                    });
+                // EXP2_LUT Buffer (Unconditionally bind to match megakernel layout)
+                const exp2LutArray = compiled.exp2_lut_buffer;
+                const exp2LutBuffer = device.createBuffer({
+                    size: exp2LutArray.byteLength || 4,
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                });
+                if (exp2LutArray.byteLength > 0) {
                     device.queue.writeBuffer(exp2LutBuffer, 0, exp2LutArray);
-                    bindGroupEntries.push({ binding: 5, resource: { buffer: exp2LutBuffer } });
                 }
+                bindGroupEntries.push({ binding: 5, resource: { buffer: exp2LutBuffer } });
                 
                 // Add SCRATCH_BUFFER binding at binding 6
                 bindGroupEntries.push({ binding: 6, resource: { buffer: scratchBuffer } });
@@ -155,11 +187,11 @@ export class NumerakEngineV2 {
                 cached = { compiled, heapBuffer, scratchBuffer, bindGroup, instructionBuffer, countBuffer, megakernelPipeline };
                 this.graphCache.set(cacheKey, cached);
                 
-                console.log("=== HEAP MAP ===");
-                for (const [ext_id, h] of compiled.heap_map.entries()) {
-                    console.log(`ext_id: ${ext_id}, heap_index: ${h.heap_index}, size: ${h.size}`);
-                }
-                console.log("================");
+                // console.log("=== HEAP MAP ===");
+                // for (const [ext_id, h] of compiled.heap_map.entries()) {
+                //     console.log(`ext_id: ${ext_id}, heap_index: ${h.heap_index}, size: ${h.size}`);
+                // }
+                // console.log("================");
             }
 
             const { compiled, heapBuffer, scratchBuffer, bindGroup, instructionBuffer, countBuffer } = cached;
@@ -250,7 +282,6 @@ export class NumerakEngineV2 {
             
             // Read back the entire HEAP once
             const full_heap_array = await this.runtime.readback(result_buffer, Uint32Array);
-            try { require('fs').writeFileSync('megakernel_heap_dump.json', JSON.stringify(Array.from(full_heap_array))); } catch(e) {}
             
             const limbCount = this.compiler.options.limbCount;
             const TOTAL_HEAP_PER_JOB = compiled.heap_gen_id * limbCount;

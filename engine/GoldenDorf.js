@@ -218,6 +218,41 @@ class GoldenDorf {
     }
 
     /**
+     * Decodes an array of Zeckendorf roots to an exact BigInt integer.
+     */
+    static decodeZeckendorf(roots) {
+        if (!roots || roots.length === 0) return 0n;
+        let maxRoot = Math.max(...roots);
+        let fibs = [0n, 1n, 1n];
+        while (fibs.length <= maxRoot) {
+            fibs.push(fibs[fibs.length - 1] + fibs[fibs.length - 2]);
+        }
+        let sum = 0n;
+        for (let r of roots) {
+            if (r < fibs.length) {
+                sum += fibs[r];
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * Constructs a GoldenDorf directly from an integer or BigInt.
+     */
+    static fromBigInt(n) {
+        let nBig = BigInt(n);
+        let sign = nBig < 0n ? -1 : 1;
+        let absN = nBig < 0n ? -nBig : nBig;
+        let roots = GoldenDorf.factorIntegerToZeckendorf(absN);
+        let nomials = roots.map(r => {
+            let ast = new GoldenAST();
+            ast.set(1, r);
+            return ast;
+        });
+        return new GoldenDorf(nomials, sign);
+    }
+
+    /**
      * Returns the exact BigInt integer value of this Zeckendorf representation.
      */
     getBigIntValue() {
@@ -363,7 +398,20 @@ class GoldenDorf {
             }
         }
         
+        accumulator.sign = this.sign * otherDorf.sign;
         return accumulator;
+    }
+
+    goldenMul(otherDorf, base = 7) {
+        return this.lucasMultiply(otherDorf, base);
+    }
+
+    lucasMul(otherDorf, base = 7) {
+        return this.lucasMultiply(otherDorf, base);
+    }
+
+    gMul(otherDorf, base = 7) {
+        return this.lucasMultiply(otherDorf, base);
     }
 
     /**
