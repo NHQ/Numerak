@@ -10,6 +10,9 @@ hero:
       text: Get Started
       link: /guide/introduction
     - theme: alt
+      text: Open Network Visualizer
+      link: /examples/network-viz/index.html
+    - theme: alt
       text: View Examples
       link: /examples/index
 

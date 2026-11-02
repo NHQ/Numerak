@@ -8,10 +8,12 @@ import { Process } from './engine/processes/Process.js';
 import { PbaReduceProcess } from './engine/processes/PbaReduceProcess.js';
 import { DebugPassthroughProcess } from './engine/processes/DebugPassthroughProcess.js';
 import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
+import { LucasDividePipelineProcess } from './engine/processes/LucasDividePipelineProcess.js';
 import { Reporter } from './testing/Reporter.js';
 import { NumerakMathAPI } from './math_api.js';
 
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
+processRegistry.register('lucas_divide_pipeline', LucasDividePipelineProcess);
 
 let resolveRuntimeReady;
 window.runtimeReadyPromise = new Promise(resolve => {

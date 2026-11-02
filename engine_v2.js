@@ -167,8 +167,9 @@ export class NumerakEngineV2 {
                 
                 // EXP2_LUT Buffer (Unconditionally bind to match megakernel layout)
                 const exp2LutArray = compiled.exp2_lut_buffer;
+                const minLutSize = Math.max(exp2LutArray ? exp2LutArray.byteLength : 0, this.compiler.options.limbCount * 4, 128);
                 const exp2LutBuffer = device.createBuffer({
-                    size: exp2LutArray.byteLength || 4,
+                    size: minLutSize,
                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
                 });
                 if (exp2LutArray.byteLength > 0) {

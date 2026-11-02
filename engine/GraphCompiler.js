@@ -232,7 +232,7 @@ export class GraphCompiler {
     }
 
     generateMegakernel(graph = null) {
-        let processClasses = Array.from(processRegistry.registry.values());
+        let processClasses = Array.from(new Set(processRegistry.registry.values()));
         if (graph) {
             const usedProcesses = new Set();
             const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);

@@ -415,6 +415,106 @@ class GoldenDorf {
     }
 
     /**
+     * Lucas Butterfly Shift Helper.
+     * Computes this * L_k = (this << k) + (-1)^k (this >> k).
+     */
+    lucasButterfly(k) {
+        if (k === 0) return this.mul(GoldenDorf.fromBigInt(2n)); // L_0 = 2
+        let posRoots = [];
+        let negRoots = [];
+        let isOdd = (k % 2 !== 0);
+        for (let r of this.getRoots()) {
+            posRoots.push(r + k);
+            let lower = r - k;
+            if (lower > 0) {
+                if (isOdd) negRoots.push(lower);
+                else posRoots.push(lower);
+            } else if (lower < 0) {
+                let m = -lower;
+                let sign = ((k + m + 1) % 2 === 0) ? 1 : -1;
+                if (sign === 1) posRoots.push(m);
+                else negRoots.push(m);
+            }
+        }
+        let posNomials = GoldenDorf.reduceZeckendorf(posRoots).map(n => {
+            let ast = new GoldenAST(); ast.set(1, n); return ast;
+        });
+        let posDorf = new GoldenDorf(posNomials, this.sign);
+        if (negRoots.length > 0) {
+            let negNomials = GoldenDorf.reduceZeckendorf(negRoots).map(n => {
+                let ast = new GoldenAST(); ast.set(1, n); return ast;
+            });
+            let negDorf = new GoldenDorf(negNomials, this.sign);
+            return posDorf.sub(negDorf);
+        }
+        return posDorf;
+    }
+
+    /**
+     * Symmetrical Outward Expansion Division (Lucas-Shift Division).
+     * Computes A / B using the Lucas Butterfly Shift-and-Subtract algorithm.
+     * Returns { quotient: GoldenDorf, remainder: GoldenDorf }.
+     */
+    lucasDivide(otherDorf) {
+        if (otherDorf.getRoots().length === 0) throw new Error("Division by zero");
+        let R = new GoldenDorf(this.nomials, 1);
+        let Q = new GoldenDorf([]);
+        let divVal = otherDorf.getBigIntValue();
+        if (divVal < 0n) divVal = -divVal;
+
+        let aRoots = otherDorf.getRoots();
+        let maxA = Math.max(...aRoots);
+
+        let iters = 0;
+        let oneDorf = GoldenDorf.fromBigInt(1n);
+
+        while (iters < 512) {
+            iters++;
+            let rRoots = R.getRoots();
+            if (rRoots.length === 0) break;
+            let rVal = R.getBigIntValue();
+            if (rVal < 0n) rVal = -rVal;
+            if (rVal < divVal) break;
+
+            let maxR = Math.max(...rRoots);
+            let k = maxR - maxA + 1;
+            if (k < 1) k = 1;
+
+            let found = false;
+            for (let testK = k; testK >= 1; testK--) {
+                let cand = otherDorf.lucasButterfly(testK);
+                let candVal = cand.getBigIntValue();
+                if (candVal < 0n) candVal = -candVal;
+
+                if (candVal <= rVal && candVal > 0n) {
+                    R = R.sub(cand);
+                    let lDorf = oneDorf.lucasButterfly(testK);
+                    Q = Q.add(lDorf);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) break;
+        }
+
+        Q.sign = this.sign * otherDorf.sign;
+        R.sign = this.sign;
+        return { quotient: Q, remainder: R };
+    }
+
+    goldenDiv(otherDorf) {
+        return this.lucasDivide(otherDorf);
+    }
+
+    lucasDiv(otherDorf) {
+        return this.lucasDivide(otherDorf);
+    }
+
+    gDiv(otherDorf) {
+        return this.lucasDivide(otherDorf);
+    }
+
+    /**
      * Algebraic Zeckendorf Modulo (zmod)
      * Returns the exact Zeckendorf remainder of division (Symbolic CPU).
      */
