@@ -38,10 +38,13 @@ import { DirtyPbaLog2Process } from './engine/processes/DirtyPbaLog2Process.js';
 import { PbaAddProcess } from './engine/processes/PbaAddProcess.js';
 import { PbaMultiplyProcess } from './engine/processes/PbaMultiplyProcess.js';
 import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
+import { LucasDividePipelineProcess } from './engine/processes/LucasDividePipelineProcess.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
 processRegistry.register('LucasMultiplyPipelineProcess', LucasMultiplyPipelineProcess);
+processRegistry.register('lucas_divide_pipeline', LucasDividePipelineProcess);
+processRegistry.register('LucasDividePipelineProcess', LucasDividePipelineProcess);
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -226,6 +229,33 @@ export class NumerakGraph {
 
     gMul(tensorA, tensorB, options = {}) {
         return this.lucasMultiply(tensorA, tensorB, options);
+    }
+
+    lucasDivide(tensorA, tensorB, options = {}) {
+        const nodeId = this._generateNodeId('lucasDivide');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        this.nodes.push({ 
+            id: nodeId, 
+            process: 'lucas_divide_pipeline', 
+            inputs: [idA, idB], 
+            outputs: `${nodeId}_out`, 
+            params: { maxBins, ...options } 
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    lucasDiv(tensorA, tensorB, options = {}) {
+        return this.lucasDivide(tensorA, tensorB, options);
+    }
+
+    goldenDiv(tensorA, tensorB, options = {}) {
+        return this.lucasDivide(tensorA, tensorB, options);
+    }
+
+    gDiv(tensorA, tensorB, options = {}) {
+        return this.lucasDivide(tensorA, tensorB, options);
     }
 
     fpRound(tensorA) {

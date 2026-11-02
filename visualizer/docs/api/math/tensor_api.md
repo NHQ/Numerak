@@ -73,6 +73,15 @@ Performs multiplication using the sublogarithmic Lucas-Shift megakernel (`lucas_
 - **Concept**: $A \times B = \sum_i c_i (A \otimes L_{k_i})$ using butterfly shift-accumulate convolution.
 - **Returns**: `IntTensor` (or `GoldenObject` / `GoldenDorf` matching receiver)
 
+---
+
+### `goldenDiv(other, options = {})`
+Performs division using the sublogarithmic Lucas-Shift megakernel (`lucas_divide_pipeline`) over Zeckendorf Positional Bit Arrays (PBAs).
+- **Aliases**: `lucasDiv(other)`, `lucasDivide(other)`, `gDiv(other)`
+- **Behavior**: Operates like a normal division method for any number (BigInts, integers, Tensors, `GoldenDorf`, or `GoldenObject`). Preserves the existing `div()` method without overriding it.
+- **Concept**: $C = \sum_i c_i (A \otimes L_{k_i}) + R$ via Lucas butterfly shift-and-subtract with deterministic MSB shift alignment.
+- **Returns**: `IntTensor` (or `GoldenObject` / `GoldenDorf` matching receiver, supports `{ withRemainder: true }` on Dorf)
+
 ## Base Arithmetics
 
 Tensors also support direct method chaining for the standard math API:

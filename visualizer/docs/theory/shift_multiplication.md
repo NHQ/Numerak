@@ -80,3 +80,32 @@ The current `LucasMultiplyPipelineProcess` executes in three distinct megakernel
 ### Future Work
 *   **Dynamic $L_k$ Grammar:** Integrating the dynamic radix selection into the Graph Optimizer middleware. The AST will inspect the size of $B$ and compile the megakernel with hardcoded $k$ strides tailored to the specific invocation.
 *   **Sign-Alternating Radices:** Leveraging odd $k$ values ($L_3 = 4, L_5 = 11$). While odd $k$ introduces negative shifts (subtraction), it allows for Non-Adjacent Form (NAF) coefficient properties, potentially increasing sparsity and skipping zero-coefficients entirely during the convolution.
+
+---
+
+## 5. Algorithmic Inversion: The Lucas-Shift Division Algorithm
+
+Because the Lucas multiplication is fundamentally a structural butterfly convolution, it is naturally and symmetrically reversible to construct an exact, sublogarithmic division algorithm:
+
+$$ C = Q \times A + R \quad (0 \le R < A) $$
+
+### The Bipartite Shift-and-Subtract Principle
+In classical binary long division, trial candidate multiples of the divisor $A$ are generated as single shifts $A \ll k$ (powers of 2). In Golden Calculus, trial candidate multiples of $A$ are generated as **bipartite butterfly shifts** with zero ALU multiplications:
+
+$$ M_k = A \otimes L_k = (A \ll k) + (-1)^k (A \gg k) $$
+
+### Deterministic Shift Alignment
+In naive division, guessing the quotient digit requires trial multiplications. Under the Lucas representation, the up-shift $A \ll k$ strictly dominates the leading edge because $(A \gg k)$ only populates indices $\le \text{MSB}(A) - k$. Consequently:
+
+$$ \text{MSB}(A \otimes L_k) = \text{MSB}(A) + k $$
+
+The optimal shift $k$ needed to cancel or reduce the leading root of the remainder $R$ is known deterministically without guesswork:
+
+$$ k \approx \text{MSB}(R) - \text{MSB}(A) $$
+
+### The Pipeline (`LucasDividePipelineProcess`)
+1. **MSB Detection:** Thread 0 identifies the leading active root of divisor $A$ ($\text{maxA}$) and remainder $R$ ($\text{maxR}$).
+2. **Butterfly Candidate Generation:** The megakernel generates $M_k = (A \ll k) + (-1)^k (A \gg k)$ using offset lookups.
+3. **Subtraction & Quotient Accumulation:** When $M_k \le R$, $M_k$ is subtracted from $R$ via lookahead borrow, and $L_k$ is accumulated into quotient $Q$.
+4. **Metronome Normalization:** Overlapping roots in $R$ and $Q$ are collapsed via the uniform 3-Phase Metronome.
+

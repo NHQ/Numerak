@@ -422,6 +422,69 @@ export class NumerakMathAPI {
     gMul(a, b, options = {}) {
         return this.goldenMul(a, b, options);
     }
+
+    /**
+     * Golden Division via Lucas-Shift sublogarithmic megakernel.
+     * Operates like a normal division method for any number (BigInt, Integer,
+     * Tensor, GoldenDorf, or GoldenObject), converting to Zeckendorf PBA space.
+     */
+    goldenDiv(a, b, options = {}) {
+        // GoldenObject branch
+        if (a instanceof GoldenObject || b instanceof GoldenObject) {
+            let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
+            let gb = b instanceof GoldenObject ? b : GoldenObject.fromDorf(GoldenDorf.fromBigInt(b));
+            return ga.goldenDiv(gb);
+        }
+
+        // GoldenDorf branch
+        if (a instanceof GoldenDorf || b instanceof GoldenDorf) {
+            let da = a instanceof GoldenDorf ? a : GoldenDorf.fromBigInt(a);
+            let db = b instanceof GoldenDorf ? b : GoldenDorf.fromBigInt(b);
+            let res = da.goldenDiv(db);
+            return options.withRemainder ? res : res.quotient;
+        }
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        
+        // If both are already PBA tensors directly in the graph
+        if (a instanceof BaseTensor && a.isPBA && b instanceof BaseTensor && b.isPBA) {
+            const outRef = this.builder.lucasDivide(a.ref, b.ref, { maxBins, ...options });
+            const tensor = new IntTensor(this, outRef, [1]);
+            tensor.isPBA = true;
+            tensor.maxBins = maxBins;
+            tensor.defaultInputs = { ...(a.defaultInputs || {}), ...(b.defaultInputs || {}) };
+            return tensor;
+        }
+
+        // Encode any number / BigInt / root-array / IntTensor to PBA
+        const pbaA = this.encodePBA(a, maxBins);
+        const pbaB = this.encodePBA(b, maxBins);
+
+        const inputA = this.builder.input(this.builder._generateNodeId('pba_a'));
+        const inputB = this.builder.input(this.builder._generateNodeId('pba_b'));
+        const outRef = this.builder.lucasDivide(inputA, inputB, { maxBins, ...options });
+
+        const tensor = new IntTensor(this, outRef, [1]);
+        tensor.isPBA = true;
+        tensor.maxBins = maxBins;
+        tensor.defaultInputs = {
+            [inputA.id]: pbaA,
+            [inputB.id]: pbaB
+        };
+        return tensor;
+    }
+
+    lucasDiv(a, b, options = {}) {
+        return this.goldenDiv(a, b, options);
+    }
+
+    lucasDivide(a, b, options = {}) {
+        return this.goldenDiv(a, b, options);
+    }
+
+    gDiv(a, b, options = {}) {
+        return this.goldenDiv(a, b, options);
+    }
     
     // Evaluates Fibonacci(n) on the GPU using gExp
     // fib(n) = gExp(n - 2) because gExp(N) computes round(phi^(N+2) / sqrt(5))
@@ -656,6 +719,22 @@ export class IntTensor extends BaseTensor {
         return this.lucasMultiply(other, options);
     }
 
+    lucasDivide(other, options = {}) {
+        return this.api.goldenDiv(this, other, options);
+    }
+
+    lucasDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
+    }
+
+    goldenDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
+    }
+
+    gDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
+    }
+
     async toBigInt(inputs = {}) {
         const res = await this.compute(inputs);
         return this.api._extractBigInt(res, false, this.isPBA);
@@ -823,6 +902,22 @@ export class FPTensor extends BaseTensor {
 
     gMul(other, options = {}) {
         return this.lucasMultiply(other, options);
+    }
+
+    lucasDivide(other, options = {}) {
+        return this.api.goldenDiv(this, other, options);
+    }
+
+    lucasDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
+    }
+
+    goldenDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
+    }
+
+    gDiv(other, options = {}) {
+        return this.lucasDivide(other, options);
     }
 
     async toBigInt(inputs = {}) {
