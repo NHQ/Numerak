@@ -8,7 +8,7 @@ export class LucasMultiplyPipelineProcess extends Process {
 
     getResources(options = {}) {
         const maxBins = options.maxBins || 1024;
-        const limbCount = Math.ceil(maxBins / 32);
+        const limbCount = options.limbCount || Math.ceil(maxBins / 32);
         return {
             bindings: [
                 { name: 'input_a', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: limbCount },
@@ -31,322 +31,275 @@ export class LucasMultiplyPipelineProcess extends Process {
         const max_bins = resource_map.get('maxBins');
         const scratch_atomic_ptr = resource_map.get('scratch_atomic_ptr');
         const scratch_heap_ptr = resource_map.get('scratch_heap_ptr');
-        
-        const maxBins = options.maxBins || 1024;
-        const limbCount = Math.ceil(maxBins / 32);
 
         return `
     let MAX_BINS = ${max_bins};
     let a_offset = ${scratch_heap_ptr};
     let b_offset = ${scratch_heap_ptr} + MAX_BINS;
-    let q_offset = ${scratch_heap_ptr} + MAX_BINS * 2u;
-    let acc_offset = ${scratch_heap_ptr} + MAX_BINS * 3u;
-    let digits_offset = ${scratch_heap_ptr} + MAX_BINS * 4u;
-    let temp_a_offset = ${scratch_heap_ptr} + MAX_BINS * 5u;
+    let acc_offset = ${scratch_heap_ptr} + MAX_BINS * 2u;
+    let digits_offset = ${scratch_heap_ptr} + MAX_BINS * 3u;
     let atomic_offset = ${scratch_atomic_ptr};
 
+    let atomic_b_offset = atomic_offset + 10u;
+    let atomic_a_offset = atomic_offset + MAX_BINS + 10u;
+    let atomic_acc_offset = atomic_offset + MAX_BINS * 2u + 10u;
+    let atomic_cand_offset = atomic_offset + MAX_BINS * 3u + 10u;
+    let atomic_cand_neg_offset = atomic_offset + MAX_BINS * 4u + 10u;
 
     // Initialize arrays (Parallel unpack)
     for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-        let word_a = HEAP[${input_a} + i / 32u];
-        let word_b = HEAP[${input_b} + i / 32u];
-        
-        HEAP[a_offset + i] = (word_a >> (i % 32u)) & 1u;
-        HEAP[b_offset + i] = (word_b >> (i % 32u)) & 1u;
-        HEAP[acc_offset + i] = 0u;
-        HEAP[q_offset + i] = 0u;
+        let limb_idx = i / 32u;
+        var word_a = 0u;
+        var word_b = 0u;
+        if (limb_idx < LIMB_COUNT) {
+            word_a = HEAP[${input_a} + limb_idx];
+            word_b = HEAP[${input_b} + limb_idx];
+        }
+
+        atomicStore(&SCRATCH_BUFFER[atomic_a_offset + i], (word_a >> (i % 32u)) & 1u);
+        atomicStore(&SCRATCH_BUFFER[atomic_b_offset + i], (word_b >> (i % 32u)) & 1u);
+        atomicStore(&SCRATCH_BUFFER[atomic_acc_offset + i], 0u);
+        atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + i], 0u);
+        atomicStore(&SCRATCH_BUFFER[atomic_cand_neg_offset + i], 0u);
     }
     if (thread_idx == 0u) {
         atomicStore(&SCRATCH_BUFFER[atomic_offset], 0u); // digit_count
     }
     workgroupBarrier();
 
-    let atomic_b_offset = atomic_offset + 10u;
-    let atomic_a_offset = atomic_offset + MAX_BINS + 10u;
-    let atomic_acc_offset = atomic_offset + MAX_BINS * 2u + 10u;
-    let atomic_temp_a_offset = atomic_offset + MAX_BINS * 3u + 10u;
-
-    // PHASE 1: Divide B by L4 = 7
-    for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-        atomicStore(&SCRATCH_BUFFER[atomic_b_offset + i], HEAP[b_offset + i]);
-    }
-    workgroupBarrier();
-
+    // PHASE 1: Optimal Greedy Lucas Selection on B (Thread 0)
+    // Decomposes B into a sparse sequence of maximal Lucas powers: B = sum L_{k_j}
     if (thread_idx == 0u) {
-        var b_has_roots = true;
         var digit_count = 0u;
-        
-        for (var outer_iter = 0u; outer_iter < 256u; outer_iter++) {
-            if (!b_has_roots || digit_count >= 256u) { break; }
-            
-            // Clear Q
-            for (var i = 0u; i < MAX_BINS; i++) { HEAP[q_offset + i] = 0u; }
-            
-            var q_has_roots = false;
-            var max_search = MAX_BINS - 1u;
-            
-            for (var iter = 0u; iter < 1024u; iter++) {
-                var k = 0u;
-                for (var i = max_search; i >= 1u; i--) {
-                    if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]) >= 1u) { k = i; break; }
+        for (var iter = 0u; iter < 128u; iter++) {
+            var maxB = 0u;
+            for (var i = MAX_BINS - 1u; i >= 1u; i--) {
+                if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]) >= 1u) {
+                    maxB = i;
+                    break;
                 }
-                
-                if (k <= 4u) { break; }
-                max_search = k;
-                
-                atomicSub(&SCRATCH_BUFFER[atomic_b_offset + k], 1u);
-                HEAP[q_offset + k - 4u]++;
-                q_has_roots = true;
-                
-                if (k >= 8u) {
-                    let m = k - 8u;
-                    if (m > 0u) {
-                        if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + m]) >= 1u) {
-                            atomicSub(&SCRATCH_BUFFER[atomic_b_offset + m], 1u);
-                        } else {
-                            var j = m + 1u;
-                            for (var z = 0u; z < 2048u; z++) {
-                                if (j >= MAX_BINS || atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + j]) != 0u) { break; }
-                                j++;
-                            }
-                            if (j < MAX_BINS) {
-                                atomicSub(&SCRATCH_BUFFER[atomic_b_offset + j], 1u);
-                                var curr = j - 1u;
-                                for (var z = 0u; z < 2048u; z++) {
-                                    if (curr <= m) { break; }
-                                    atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + curr], 1u);
-                                    if (curr < 2u) { break; }
-                                    curr = curr - 2u;
-                                }
-                                if (curr == m) {
-                                    atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + m - 1u], 1u);
-                                }
-                            }
-                        }
-                    }
+            }
+            if (maxB == 0u) { break; }
+
+            // Theorem: In canonical Zeckendorf representation with MSB m:
+            // If bit (m-2) is set -> Largest Lucas number <= B is L_{m-1}
+            // If bit (m-2) is 0   -> Largest Lucas number <= B is L_{m-2}
+            var k = 1u;
+            if (maxB >= 4u) {
+                let has_m_minus_2 = (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + maxB - 2u]) >= 1u);
+                if (has_m_minus_2) {
+                    k = maxB - 1u;
                 } else {
-                    let n = 8u - k;
-                    let sign_pos = (n % 2u != 0u);
-                    if (sign_pos) {
-                        let m_neg = n;
-                        if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + m_neg]) >= 1u) {
-                            atomicSub(&SCRATCH_BUFFER[atomic_b_offset + m_neg], 1u);
-                        } else {
-                            var j = m_neg + 1u;
-                            for (var z = 0u; z < 2048u; z++) {
-                                if (j >= MAX_BINS || atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + j]) != 0u) { break; }
-                                j++;
-                            }
-                            if (j < MAX_BINS) {
-                                atomicSub(&SCRATCH_BUFFER[atomic_b_offset + j], 1u);
-                                var curr = j - 1u;
-                                for (var z = 0u; z < 2048u; z++) {
-                                    if (curr <= m_neg) { break; }
-                                    atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + curr], 1u);
-                                    if (curr < 2u) { break; }
-                                    curr = curr - 2u;
-                                }
-                                if (curr == m_neg) {
-                                    atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + m_neg - 1u], 1u);
-                                }
-                            }
-                        }
-                    } else {
-                        let m_neg = n;
-                        atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + m_neg], 1u);
+                    k = maxB - 2u;
+                }
+            } else if (maxB == 3u) {
+                k = 1u;
+            } else {
+                k = 1u;
+            }
+
+            // Generate L_k roots into atomic_cand_offset
+            for (var i = 0u; i < MAX_BINS; i++) {
+                atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + i], 0u);
+            }
+            if (k == 1u) {
+                atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + 2u], 1u);
+            } else {
+                if (k + 1u < MAX_BINS) { atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + k + 1u], 1u); }
+                if (k >= 1u && k - 1u >= 1u) { atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + k - 1u], 1u); }
+            }
+
+            // Subtract L_k from B: Step 1 (Cancel direct matches)
+            for (var i = 1u; i < MAX_BINS; i++) {
+                let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + i]);
+                if (cv >= 1u) {
+                    let bv = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
+                    let shared_val = min(cv, bv);
+                    if (shared_val >= 1u) {
+                        atomicSub(&SCRATCH_BUFFER[atomic_cand_offset + i], shared_val);
+                        atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], shared_val);
                     }
                 }
             }
-            
-            // Greedy Collapse B
-            var changed = true;
-            for (var iter_pass = 0u; iter_pass < 64u; iter_pass++) {
-                if (!changed) { break; }
-                changed = false;
+
+            // Step 2: Borrow splits to eliminate remaining L_k
+            for (var sub_iter = 0u; sub_iter < 256u; sub_iter++) {
+                var maxC = 0u;
                 for (var i = MAX_BINS - 1u; i >= 1u; i--) {
-                    let v_i = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
-                    if (v_i >= 2u) {
-                        let half = v_i / 2u;
-                        atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], half * 2u);
-                        if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i + 1u], half); }
-                        if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i - 2u], half); } 
-                        changed = true;
+                    if (atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + i]) >= 1u) {
+                        maxC = i;
+                        break;
                     }
-                    let v_i_new = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
-                    let v_im1 = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i - 1u]);
-                    if (v_i_new >= 1u && v_im1 >= 1u) {
+                }
+                if (maxC == 0u) { break; }
+
+                var borrow_j = 0u;
+                for (var j = maxC + 1u; j < MAX_BINS; j++) {
+                    if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + j]) >= 1u) {
+                        borrow_j = j;
+                        break;
+                    }
+                }
+                if (borrow_j == 0u) { break; }
+
+                atomicSub(&SCRATCH_BUFFER[atomic_b_offset + borrow_j], 1u);
+                atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + borrow_j - 1u], 1u);
+                if (borrow_j >= 3u) {
+                    atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + borrow_j - 2u], 1u);
+                }
+
+                let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + maxC]);
+                let bv = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + maxC]);
+                let shared_val = min(cv, bv);
+                if (shared_val >= 1u) {
+                    atomicSub(&SCRATCH_BUFFER[atomic_cand_offset + maxC], shared_val);
+                    atomicSub(&SCRATCH_BUFFER[atomic_b_offset + maxC], shared_val);
+                }
+            }
+
+            // Greedy collapse B
+            for (var r_pass = 0u; r_pass < 32u; r_pass++) {
+                var bChanged = false;
+                for (var i = MAX_BINS - 1u; i >= 1u; i--) {
+                    let v = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
+                    if (v >= 2u) {
+                        let pairs = v / 2u;
+                        atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], pairs * 2u);
+                        if (i == 1u || i == 2u) {
+                            if (3u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + 3u], pairs); }
+                        } else {
+                            if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i + 1u], pairs); }
+                            if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i - 2u], pairs); }
+                        }
+                        bChanged = true;
+                    }
+                    let v_new = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
+                    let v_m1 = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i - 1u]);
+                    if (v_new >= 1u && v_m1 >= 1u) {
                         atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], 1u);
                         atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i - 1u], 1u);
                         if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i + 1u], 1u); }
-                        changed = true;
+                        bChanged = true;
                     }
                 }
+                if (!bChanged) { break; }
             }
-            
-            // Remainder is B
-            var remainder_val = 0u;
-            if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 4u]) >= 1u) { remainder_val += 3u; }
-            if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 3u]) >= 1u) { remainder_val += 2u; }
-            if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 2u]) >= 1u) { remainder_val += 1u; }
-            if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 1u]) >= 1u) { remainder_val += 1u; } 
-            
-            HEAP[digits_offset + digit_count] = remainder_val;
+            if (atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 1u]) >= 1u && atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 2u]) == 0u) {
+                atomicStore(&SCRATCH_BUFFER[atomic_b_offset + 2u], atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + 1u]));
+                atomicStore(&SCRATCH_BUFFER[atomic_b_offset + 1u], 0u);
+            }
+
+            HEAP[digits_offset + digit_count] = k;
             digit_count++;
-            
-            if (!q_has_roots) {
-                b_has_roots = false;
-            } else {
-                var q_max = 2u;
-                // Copy Q to B
-                for (var i = 0u; i < MAX_BINS; i++) {
-                    let q_val = HEAP[q_offset + i];
-                    atomicStore(&SCRATCH_BUFFER[atomic_b_offset + i], q_val);
-                    if (q_val > 0u && i > q_max) { q_max = i; }
-                }
-                
-                // Greedy Collapse B
-                var changed2 = true;
-                let collapse_start = min(MAX_BINS - 1u, q_max + 64u);
-                for (var iter_pass = 0u; iter_pass < 64u; iter_pass++) {
-                    if (!changed2) { break; }
-                    changed2 = false;
-                    for (var i = collapse_start; i >= 1u; i--) {
-                        let v_i = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
-                        if (v_i >= 2u) {
-                            let half = v_i / 2u;
-                            atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], half * 2u);
-                            if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i + 1u], half); }
-                            if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i - 2u], half); } 
-                            changed2 = true;
-                        }
-                        let v_i_new = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i]);
-                        let v_im1 = atomicLoad(&SCRATCH_BUFFER[atomic_b_offset + i - 1u]);
-                        if (v_i_new >= 1u && v_im1 >= 1u) {
-                            atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i], 1u);
-                            atomicSub(&SCRATCH_BUFFER[atomic_b_offset + i - 1u], 1u);
-                            if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_b_offset + i + 1u], 1u); }
-                            changed2 = true;
-                        }
-                    }
-                }
-            }
         }
         atomicStore(&SCRATCH_BUFFER[atomic_offset], digit_count);
     }
     workgroupBarrier();
-    
-    // Initialize atomic A and ACC
-    for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-        atomicStore(&SCRATCH_BUFFER[atomic_acc_offset + i], 0u);
-    }
-    for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-        atomicStore(&SCRATCH_BUFFER[atomic_a_offset + i], HEAP[a_offset + i]);
-    }
-    workgroupBarrier();
 
-    // PHASE 2: Shift A and Accumulate
+    // PHASE 2: Apply Lucas Butterfly Shifts (A (x) L_k)
     if (thread_idx == 0u) {
         wg_digit_count = atomicLoad(&SCRATCH_BUFFER[atomic_offset]);
     }
     workgroupBarrier();
     let digit_count = workgroupUniformLoad(&wg_digit_count);
-    
-    for (var d = 0u; d < 256u; d++) {
+
+    for (var d = 0u; d < 128u; d++) {
         if (d >= digit_count) { break; }
-        let digit = HEAP[digits_offset + d];
-        
-        // Accumulate: acc = acc + A * digit
-        if (digit > 0u) {
-            for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-                if (atomicLoad(&SCRATCH_BUFFER[atomic_a_offset + i]) >= 1u) {
-                    atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i], digit);
+        let k = HEAP[digits_offset + d];
+
+        if (thread_idx == 0u) {
+            for (var i = 0u; i < MAX_BINS; i++) {
+                atomicStore(&SCRATCH_BUFFER[atomic_cand_offset + i], 0u);
+                atomicStore(&SCRATCH_BUFFER[atomic_cand_neg_offset + i], 0u);
+            }
+
+            let isOdd = (k % 2u != 0u);
+            for (var r = 1u; r < MAX_BINS; r++) {
+                let count = atomicLoad(&SCRATCH_BUFFER[atomic_a_offset + r]);
+                if (count >= 1u) {
+                    if (r + k < MAX_BINS) {
+                        atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + r + k], count);
+                    }
+                    if (r > k) {
+                        let lower = r - k;
+                        if (isOdd) {
+                            atomicAdd(&SCRATCH_BUFFER[atomic_cand_neg_offset + lower], count);
+                        } else {
+                            atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + lower], count);
+                        }
+                    } else if (r < k) {
+                        let m = k - r;
+                        let sign = ((k + m + 1u) % 2u == 0u);
+                        if (sign) {
+                            atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + m], count);
+                        } else {
+                            atomicAdd(&SCRATCH_BUFFER[atomic_cand_neg_offset + m], count);
+                        }
+                    }
+                }
+            }
+
+            // Direct cancel matches between cand and cand_neg
+            for (var i = 1u; i < MAX_BINS; i++) {
+                let nv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_neg_offset + i]);
+                if (nv >= 1u) {
+                    let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + i]);
+                    let shared_val = min(nv, cv);
+                    if (shared_val >= 1u) {
+                        atomicSub(&SCRATCH_BUFFER[atomic_cand_neg_offset + i], shared_val);
+                        atomicSub(&SCRATCH_BUFFER[atomic_cand_offset + i], shared_val);
+                    }
+                }
+            }
+
+            // Borrow split to eliminate any remaining cand_neg
+            for (var sub_iter = 0u; sub_iter < 256u; sub_iter++) {
+                var maxNeg = 0u;
+                for (var i = MAX_BINS - 1u; i >= 1u; i--) {
+                    if (atomicLoad(&SCRATCH_BUFFER[atomic_cand_neg_offset + i]) >= 1u) {
+                        maxNeg = i;
+                        break;
+                    }
+                }
+                if (maxNeg == 0u) { break; }
+
+                var borrow_j = 0u;
+                for (var j = maxNeg + 1u; j < MAX_BINS; j++) {
+                    if (atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + j]) >= 1u) {
+                        borrow_j = j;
+                        break;
+                    }
+                }
+                if (borrow_j == 0u) { break; }
+
+                atomicSub(&SCRATCH_BUFFER[atomic_cand_offset + borrow_j], 1u);
+                atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + borrow_j - 1u], 1u);
+                if (borrow_j >= 3u) {
+                    atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + borrow_j - 2u], 1u);
+                }
+
+                let nv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_neg_offset + maxNeg]);
+                let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + maxNeg]);
+                let shared_val = min(nv, cv);
+                if (shared_val >= 1u) {
+                    atomicSub(&SCRATCH_BUFFER[atomic_cand_neg_offset + maxNeg], shared_val);
+                    atomicSub(&SCRATCH_BUFFER[atomic_cand_offset + maxNeg], shared_val);
                 }
             }
         }
         workgroupBarrier();
-        
-        // Shift A outwards for the next digit
-        if (d < digit_count - 1u) {
-            for (var i = thread_idx; i < MAX_BINS; i += 256u) { 
-                atomicStore(&SCRATCH_BUFFER[atomic_temp_a_offset + i], 0u); 
-            }
-            workgroupBarrier();
-            
-            // Thread 0 performs the shift and borrow for now (it's small)
-            if (thread_idx == 0u) {
-                var needs_sub_2 = false;
-                for (var i = 1u; i < MAX_BINS; i++) {
-                    if (atomicLoad(&SCRATCH_BUFFER[atomic_a_offset + i]) >= 1u) {
-                        if (i + 4u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + i + 4u], 1u); }
-                        if (i > 4u) { atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + i - 4u], 1u); }
-                        else if (i == 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + 1u], 1u); }
-                        else if (i == 2u) { needs_sub_2 = true; }
-                        else if (i == 1u) { atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + 3u], 1u); }
-                    }
-                }
-                
-                if (needs_sub_2) {
-                    let m = 2u;
-                    if (atomicLoad(&SCRATCH_BUFFER[atomic_temp_a_offset + m]) >= 1u) {
-                        atomicSub(&SCRATCH_BUFFER[atomic_temp_a_offset + m], 1u);
-                    } else {
-                        var j = m + 1u;
-                        for (var z = 0u; z < 2048u; z++) {
-                            if (j >= MAX_BINS || atomicLoad(&SCRATCH_BUFFER[atomic_temp_a_offset + j]) != 0u) { break; }
-                            j++;
-                        }
-                        if (j < MAX_BINS) {
-                            atomicSub(&SCRATCH_BUFFER[atomic_temp_a_offset + j], 1u);
-                            var curr = j - 1u;
-                            for (var z = 0u; z < 2048u; z++) {
-                                if (curr <= m) { break; }
-                                atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + curr], 1u);
-                                if (curr < 2u) { break; }
-                                curr = curr - 2u;
-                            }
-                            if (curr == m) {
-                                atomicAdd(&SCRATCH_BUFFER[atomic_temp_a_offset + m - 1u], 1u);
-                            }
-                        }
-                    }
-                }
-            }
-            workgroupBarrier();
-            
-            // Copy temp back to A
-            for (var i = thread_idx; i < MAX_BINS; i += 256u) { 
-                atomicStore(&SCRATCH_BUFFER[atomic_a_offset + i], atomicLoad(&SCRATCH_BUFFER[atomic_temp_a_offset + i])); 
-            }
-            workgroupBarrier();
-            
-            // Parallel Greedy Collapse A (3-Phase Metronome)
-            for (var iter_pass = 0u; iter_pass < 256u; iter_pass++) {
-                let phase = iter_pass % 3u;
-                for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-                    if (i % 3u == phase && i >= 1u) {
-                        let v_i = atomicLoad(&SCRATCH_BUFFER[atomic_a_offset + i]);
-                        if (v_i >= 2u) {
-                            let pairs = v_i / 2u;
-                            atomicSub(&SCRATCH_BUFFER[atomic_a_offset + i], pairs * 2u);
-                            if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_a_offset + i + 1u], pairs); }
-                            if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_a_offset + i - 2u], pairs); }
-                        } else {
-                            let v_im1 = atomicLoad(&SCRATCH_BUFFER[atomic_a_offset + i - 1u]);
-                            if (v_i >= 1u && v_im1 >= 1u) {
-                                atomicSub(&SCRATCH_BUFFER[atomic_a_offset + i], 1u);
-                                atomicSub(&SCRATCH_BUFFER[atomic_a_offset + i - 1u], 1u);
-                                if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_a_offset + i + 1u], 1u); }
-                            }
-                        }
-                    }
-                }
-                workgroupBarrier();
+
+        // Parallel accumulate candidate into accumulator
+        for (var i = thread_idx; i < MAX_BINS; i += 256u) {
+            let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + i]);
+            if (cv >= 1u) {
+                atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i], cv);
             }
         }
         workgroupBarrier();
     }
-    
-    // Final Parallel Greedy Collapse on Accumulator (3-Phase Metronome)
+
+    // PHASE 3: 3-Phase Metronome Parallel Greedy Collapse on Accumulator
     for (var iter_pass = 0u; iter_pass < 384u; iter_pass++) {
         let phase = iter_pass % 3u;
         for (var i = thread_idx; i < MAX_BINS; i += 256u) {
@@ -355,8 +308,12 @@ export class LucasMultiplyPipelineProcess extends Process {
                 if (v_i >= 2u) {
                     let pairs = v_i / 2u;
                     atomicSub(&SCRATCH_BUFFER[atomic_acc_offset + i], pairs * 2u);
-                    if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i + 1u], pairs); }
-                    if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i - 2u], pairs); }
+                    if (i == 1u || i == 2u) {
+                        if (3u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + 3u], pairs); }
+                    } else {
+                        if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i + 1u], pairs); }
+                        if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i - 2u], pairs); }
+                    }
                 } else {
                     let v_im1 = atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + i - 1u]);
                     if (v_i >= 1u && v_im1 >= 1u) {
@@ -370,21 +327,28 @@ export class LucasMultiplyPipelineProcess extends Process {
         workgroupBarrier();
     }
 
-    // Write back ACC to HEAP (pack from atomic_acc_offset)
-    for (var word_idx = thread_idx; word_idx < ${limbCount}u; word_idx += 256u) {
-        var word = 0u;
-        for (var bit = 0u; bit < 32u; bit++) {
-            let root_idx = word_idx * 32u + bit;
-            if (root_idx < MAX_BINS) {
-                let v = atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + root_idx]);
-                if (v >= 1u) {
-                    word = word | (1u << bit);
+    if (thread_idx == 0u) {
+        if (atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + 1u]) >= 1u && atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + 2u]) == 0u) {
+            atomicStore(&SCRATCH_BUFFER[atomic_acc_offset + 2u], atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + 1u]));
+            atomicStore(&SCRATCH_BUFFER[atomic_acc_offset + 1u], 0u);
+        }
+    }
+    workgroupBarrier();
+
+    // Parallel Pack Accumulator to output_acc
+    for (var w = thread_idx; w < LIMB_COUNT; w += 256u) {
+        var packed_word = 0u;
+        for (var b = 0u; b < 32u; b++) {
+            let bin_idx = w * 32u + b;
+            if (bin_idx < MAX_BINS) {
+                if (atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + bin_idx]) >= 1u) {
+                    packed_word |= (1u << b);
                 }
             }
         }
-        HEAP[${output_acc} + word_idx] = word;
+        HEAP[${output_acc} + w] = packed_word;
     }
     workgroupBarrier();
-    `;
+`;
     }
 }

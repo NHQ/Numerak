@@ -168,8 +168,6 @@ export class LucasDividePipelineProcess extends Process {
                         atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + borrow_j - 1u], 1u);
                         if (borrow_j >= 3u) {
                             atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + borrow_j - 2u], 1u);
-                        } else if (borrow_j == 2u) {
-                            atomicAdd(&SCRATCH_BUFFER[atomic_cand_offset + 1u], 1u);
                         }
 
                         let nv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_neg_offset + maxNeg]);
@@ -281,8 +279,6 @@ export class LucasDividePipelineProcess extends Process {
                             atomicAdd(&SCRATCH_BUFFER[atomic_r_offset + borrow_j - 1u], 1u);
                             if (borrow_j >= 3u) {
                                 atomicAdd(&SCRATCH_BUFFER[atomic_r_offset + borrow_j - 2u], 1u);
-                            } else if (borrow_j == 2u) {
-                                atomicAdd(&SCRATCH_BUFFER[atomic_r_offset + 1u], 1u);
                             }
 
                             let cv = atomicLoad(&SCRATCH_BUFFER[atomic_cand_offset + maxC]);

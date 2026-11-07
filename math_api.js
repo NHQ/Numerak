@@ -34,36 +34,72 @@ export class NumerakMathAPI {
         this.computeOverride = computeOverride;
         this.goldenLog2Phi = null;
         this.goldenC = null;
+        this.goldenPhi = null;
+        this._goldenDiscriminant = null;
+        this.goldenDelta = null;
+        this.setGoldenContext(options.fpBits || 128);
     }
 
     setConstants(precisionOrLog2Phi, cFp = null) {
         if (typeof precisionOrLog2Phi === 'number') {
-            this._deriveGoldenConstants(precisionOrLog2Phi);
+            this.setGoldenContext(precisionOrLog2Phi);
         } else if (precisionOrLog2Phi && cFp) {
             this.goldenLog2Phi = precisionOrLog2Phi instanceof BaseTensor ? precisionOrLog2Phi : this.fp(precisionOrLog2Phi);
             this.goldenC = cFp instanceof BaseTensor ? cFp : this.fp(cFp);
         }
     }
 
-    _deriveGoldenConstants(fpBits) {
-        const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
-        
-        // phi = (1 + sqrt(5)) / 2
-        const sqrt5 = adapter.sqrt(adapter.fromInt(5n));
-        const phi = (adapter.fromInt(1n) + sqrt5) >> 1n;
-        const log2Phi = adapter.log2(phi);
-        
-        const log2_sqrt5 = adapter.log2(sqrt5);
-        // C = 2 - log2(sqrt(5)) / log2(phi)
-        // Wait, C_ultra_bigint = logPhi_G_res & FP_MASK in golden ladder
-        const logPhi_sqrt5 = adapter.div(log2_sqrt5, log2Phi);
-        const c_val = adapter.fromInt(2n) - logPhi_sqrt5;
-        // Keep fractional part only
-        const C_frac = c_val & ((1n << BigInt(fpBits)) - 1n);
+    setDefaultGoldenContext(gLarge = null, gSmall = null, gC = null) {
+        return this.setGoldenContext(gLarge, gSmall, gC);
+    }
 
-        this.goldenLog2Phi = this.fp(log2Phi, {raw: true});
-        this.goldenC = this.fp(C_frac, {raw: true});
-        this.goldenPhi = this.fp(phi, {raw: true});
+    setGoldenContext(precisionOrGLarge = 128, gSmall = null, gC = null) {
+        let fpBits = this.builder.options.fpBits || 128;
+        let gLarge = null;
+        if (typeof precisionOrGLarge === 'number') {
+            fpBits = precisionOrGLarge;
+            this.builder.options.fpBits = fpBits;
+        } else if (typeof precisionOrGLarge === 'bigint') {
+            gLarge = precisionOrGLarge;
+        }
+
+        const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
+        adapter.setGoldenContext(gLarge, gSmall, gC);
+
+        this.goldenLog2Phi = this.fp(adapter.LOG2_PHI_FIXED, { raw: true });
+        this.goldenC = this.fp(adapter.C_QBITS_OFFSET_FIXED, { raw: true });
+        this.goldenPhi = this.fp(adapter.PHI_FIXED, { raw: true });
+        this._goldenDiscriminant = this.fp(adapter.DELTA_FIXED, { raw: true });
+        this.goldenDelta = this._goldenDiscriminant;
+
+        // Synchronize with builder options for graph orchestration
+        this.builder.options.goldenContext = {
+            phi: adapter.PHI_FIXED,
+            log2Phi: adapter.LOG2_PHI_FIXED,
+            c: adapter.C_QBITS_OFFSET_FIXED,
+            delta: adapter.DELTA_FIXED
+        };
+
+        return this;
+    }
+
+    _deriveGoldenConstants(fpBits) {
+        return this.setGoldenContext(fpBits);
+    }
+
+    get goldenDiscriminant() {
+        this._ensureGoldenConstants();
+        return this._goldenDiscriminant;
+    }
+
+    get discriminant() {
+        this._ensureGoldenConstants();
+        return this._goldenDiscriminant;
+    }
+
+    get delta() {
+        this._ensureGoldenConstants();
+        return this._goldenDiscriminant;
     }
 
     get phi() {
@@ -80,13 +116,33 @@ export class NumerakMathAPI {
         return this.int(0n);
     }
 
+    gLog(x) {
+        const tensor = x instanceof BaseTensor ? x : this.int(x);
+        return tensor.gLog();
+    }
+
+    gExp(x) {
+        const tensor = x instanceof BaseTensor ? x : this.fp(x);
+        return tensor.gExp();
+    }
+
+    lg(x) {
+        const tensor = x instanceof BaseTensor ? x : this.int(x);
+        return tensor.lg();
+    }
+
+    gxp(x) {
+        const tensor = x instanceof BaseTensor ? x : this.fp(x);
+        return tensor.gxp();
+    }
+
     parseCalculus(matrixString) {
         return CalculusParser.parseMatrix(matrixString);
     }
 
     _ensureGoldenConstants() {
-        if (!this.goldenLog2Phi || !this.goldenC) {
-            this._deriveGoldenConstants(this.builder.options.fpBits);
+        if (!this.goldenLog2Phi || !this.goldenC || !this._goldenDiscriminant) {
+            this.setGoldenContext(this.builder.options.fpBits || 128);
         }
     }
 
@@ -362,11 +418,10 @@ export class NumerakMathAPI {
     }
 
     /**
-     * Golden Multiplication via Lucas-Shift sublogarithmic megakernel.
-     * Operates like a normal multiplication method for any number (BigInt, Integer,
-     * Tensor, GoldenDorf, or GoldenObject), converting to Zeckendorf PBA space.
+     * Legacy PBA Golden Multiplication via Lucas-Shift sublogarithmic megakernel.
+     * Operates in Zeckendorf PBA space.
      */
-    goldenMul(a, b, options = {}) {
+    pbaGoldenMul(a, b, options = {}) {
         // GoldenObject branch
         if (a instanceof GoldenObject || b instanceof GoldenObject) {
             let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
@@ -411,24 +466,36 @@ export class NumerakMathAPI {
         return tensor;
     }
 
+    legacyGMul(a, b, options = {}) {
+        return this.pbaGoldenMul(a, b, options);
+    }
+
     lucasMul(a, b, options = {}) {
-        return this.goldenMul(a, b, options);
+        return this.pbaGoldenMul(a, b, options);
     }
 
     lucasMultiply(a, b, options = {}) {
-        return this.goldenMul(a, b, options);
+        return this.pbaGoldenMul(a, b, options);
+    }
+
+    goldenMul(a, b, options = {}) {
+        return this.mwnGoldenMultiply(a, b, options);
     }
 
     gMul(a, b, options = {}) {
-        return this.goldenMul(a, b, options);
+        return this.mwnGoldenMultiply(a, b, options);
+    }
+
+    gmul(a, b, options = {}) {
+        return this.mwnGoldenMultiply(a, b, options);
     }
 
     /**
-     * Golden Division via Lucas-Shift sublogarithmic megakernel.
+     * Legacy PBA Golden Division via Lucas-Shift sublogarithmic megakernel.
      * Operates like a normal division method for any number (BigInt, Integer,
      * Tensor, GoldenDorf, or GoldenObject), converting to Zeckendorf PBA space.
      */
-    goldenDiv(a, b, options = {}) {
+    pbaGoldenDiv(a, b, options = {}) {
         // GoldenObject branch
         if (a instanceof GoldenObject || b instanceof GoldenObject) {
             let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
@@ -474,16 +541,207 @@ export class NumerakMathAPI {
         return tensor;
     }
 
+    legacyGDiv(a, b, options = {}) {
+        return this.pbaGoldenDiv(a, b, options);
+    }
+
     lucasDiv(a, b, options = {}) {
-        return this.goldenDiv(a, b, options);
+        return this.pbaGoldenDiv(a, b, options);
     }
 
     lucasDivide(a, b, options = {}) {
-        return this.goldenDiv(a, b, options);
+        return this.pbaGoldenDiv(a, b, options);
+    }
+
+    goldenDiv(a, b, options = {}) {
+        return this.mwnGoldenDivide(a, b, options);
     }
 
     gDiv(a, b, options = {}) {
-        return this.goldenDiv(a, b, options);
+        return this.mwnGoldenDivide(a, b, options);
+    }
+
+    gdiv(a, b, options = {}) {
+        return this.mwnGoldenDivide(a, b, options);
+    }
+
+    div(a, b) {
+        let ta = a instanceof BaseTensor ? a : this.int(a);
+        let tb = b instanceof BaseTensor ? b : this.int(b);
+        return ta.div(tb);
+    }
+
+    goldenMatrixTransform(a, options = {}) {
+        this._ensureGoldenConstants();
+        const inputTensor = a instanceof BaseTensor ? a : this.int(a);
+        const a_fp = inputTensor.type === 'FP' ? inputTensor : inputTensor.fp();
+
+        // USE GLOG! USE THE ENGINE!
+        const glogVal = a_fp.lg();
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const deltaScaled = options.delta_scaled !== undefined ? options.delta_scaled : this.goldenDiscriminant;
+
+        const ref = this.builder.goldenMatrixTransform(inputTensor.ref, glogVal.ref, {
+            maxBins,
+            delta_scaled: deltaScaled,
+            ...options
+        });
+        const tensor = new IntTensor(this, ref, inputTensor.shape);
+        tensor.isGMT = true;
+        tensor.maxBins = maxBins;
+        return tensor;
+    }
+
+    gmt(a, options = {}) {
+        return this.goldenMatrixTransform(a, options);
+    }
+
+    lucasMatrixTransform(b, options = {}) {
+        this._ensureGoldenConstants();
+        const inputTensor = b instanceof BaseTensor ? b : this.int(b);
+        const b_fp = inputTensor.type === 'FP' ? inputTensor : inputTensor.fp();
+
+        // USE GLOG! USE THE ENGINE!
+        const glogVal = b_fp.lg();
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const deltaScaled = options.delta_scaled !== undefined ? options.delta_scaled : this.goldenDiscriminant;
+
+        const ref = this.builder.lucasMatrixTransform(inputTensor.ref, glogVal.ref, {
+            maxBins,
+            delta_scaled: deltaScaled,
+            ...options
+        });
+        const tensor = new IntTensor(this, ref, inputTensor.shape);
+        tensor.isLucas = true;
+        tensor.maxBins = maxBins;
+        return tensor;
+    }
+
+    lmt(b, options = {}) {
+        return this.lucasMatrixTransform(b, options);
+    }
+
+    fmt(b, options = {}) {
+        return this.lucasMatrixTransform(b, options);
+    }
+
+    bandedLucasMultiply(a, b, options = {}) {
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const wordsPerBand = options.words_per_band || 1;
+
+        let tensorA = a instanceof BaseTensor ? a : this.int(a);
+        let tensorB = b instanceof BaseTensor ? b : this.int(b);
+
+        // If A is not already a PBA or matrix, transform A using GMT or PBA encoding
+        let pbaA = tensorA;
+        if (!tensorA.isPBA) {
+            pbaA = this.goldenMatrixTransform(tensorA, { maxBins, ...options });
+        }
+
+        // If B is not already in Lucas basis, transform B using LMT
+        let lucasB = tensorB;
+        if (!tensorB.isLucas) {
+            lucasB = this.lucasMatrixTransform(tensorB, { maxBins, ...options });
+        }
+
+        const outRef = this.builder.bandedLucasMultiply(pbaA.ref, lucasB.ref, {
+            maxBins,
+            words_per_band: wordsPerBand,
+            isLucasB: true,
+            ...options
+        });
+
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = true;
+        resTensor.maxBins = maxBins;
+        return resTensor;
+    }
+
+    bandedMul(a, b, options = {}) {
+        return this.bandedLucasMultiply(a, b, options);
+    }
+
+    mwnGoldenMultiply(a, b, options = {}) {
+        if (a instanceof GoldenObject || b instanceof GoldenObject) {
+            let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
+            let gb = b instanceof GoldenObject ? b : GoldenObject.fromDorf(GoldenDorf.fromBigInt(b));
+            return ga.goldenMul(gb, options.base || 7);
+        }
+
+        if (a instanceof GoldenDorf || b instanceof GoldenDorf) {
+            let da = a instanceof GoldenDorf ? a : GoldenDorf.fromBigInt(a);
+            let db = b instanceof GoldenDorf ? b : GoldenDorf.fromBigInt(b);
+            return da.goldenMul(db, options.base || 7);
+        }
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const wordsPerBand = options.words_per_band || 1;
+        const ordinalMode = options.ordinal_mode || 0;
+
+        // Keep GMT and LMT/FMT separate so A.gmt().gMul(B.fmt()) composes directly
+        let tensorA = a instanceof BaseTensor ? a : this.int(a);
+        let tensorB = b instanceof BaseTensor ? b : this.int(b);
+
+        const outRef = this.builder.mwnGoldenMultiply(tensorA.ref, tensorB.ref, {
+            maxBins,
+            words_per_band: wordsPerBand,
+            ordinal_mode: ordinalMode,
+            ...options
+        });
+
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = false;
+        resTensor.maxBins = maxBins;
+        resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}), ...(tensorB.defaultInputs || {}) };
+        return resTensor;
+    }
+
+    goldenMulMWN(a, b, options = {}) {
+        return this.mwnGoldenMultiply(a, b, options);
+    }
+
+    mwnGoldenDivide(a, b, options = {}) {
+        if (a instanceof GoldenObject || b instanceof GoldenObject) {
+            let ga = a instanceof GoldenObject ? a : GoldenObject.fromDorf(GoldenDorf.fromBigInt(a));
+            let gb = b instanceof GoldenObject ? b : GoldenObject.fromDorf(GoldenDorf.fromBigInt(b));
+            return ga.goldenDiv(gb);
+        }
+
+        if (a instanceof GoldenDorf || b instanceof GoldenDorf) {
+            let da = a instanceof GoldenDorf ? a : GoldenDorf.fromBigInt(a);
+            let db = b instanceof GoldenDorf ? b : GoldenDorf.fromBigInt(b);
+            let res = da.goldenDiv(db);
+            return options.withRemainder ? res : res.quotient;
+        }
+
+        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        let tensorA = a instanceof BaseTensor ? a : this.int(a);
+        let tensorB = b instanceof BaseTensor ? b : this.int(b);
+
+        // If A was passed as A.gmt(), automatically select ordinal_mode = 2 (packed GMT ordinals for both A and B)
+        let ordinalMode = options.ordinal_mode !== undefined
+            ? options.ordinal_mode
+            : (tensorA.isGMT ? 2 : 0);
+        const returnRemainder = options.return_remainder || (options.withRemainder ? 1 : 0);
+
+        const outRef = this.builder.mwnGoldenDivide(tensorA.ref, tensorB.ref, {
+            maxBins,
+            ordinal_mode: ordinalMode,
+            return_remainder: returnRemainder,
+            ...options
+        });
+
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = false;
+        resTensor.maxBins = maxBins;
+        resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}), ...(tensorB.defaultInputs || {}) };
+        return resTensor;
+    }
+
+    goldenDivMWN(a, b, options = {}) {
+        return this.mwnGoldenDivide(a, b, options);
     }
     
     // Evaluates Fibonacci(n) on the GPU using gExp
@@ -668,6 +926,90 @@ export class BaseTensor {
         const IntTensorClass = this.api.int(0n).constructor;
         return new IntTensorClass(this.api, res, this.shape);
     }
+
+    goldenMatrixTransform(options = {}) {
+        return this.api.goldenMatrixTransform(this, options);
+    }
+
+    gmt(options = {}) {
+        return this.goldenMatrixTransform(options);
+    }
+
+    lucasMatrixTransform(options = {}) {
+        return this.api.lucasMatrixTransform(this, options);
+    }
+
+    lmt(options = {}) {
+        return this.lucasMatrixTransform(options);
+    }
+
+    fmt(options = {}) {
+        return this.lucasMatrixTransform(options);
+    }
+
+    bandedLucasMultiply(other, options = {}) {
+        return this.api.bandedLucasMultiply(this, other, options);
+    }
+
+    bandedMul(other, options = {}) {
+        return this.bandedLucasMultiply(other, options);
+    }
+
+    mwnGoldenMultiply(other, options = {}) {
+        return this.api.mwnGoldenMultiply(this, other, options);
+    }
+
+    goldenMulMWN(other, options = {}) {
+        return this.mwnGoldenMultiply(other, options);
+    }
+
+    goldenMul(other, options = {}) {
+        return this.mwnGoldenMultiply(other, options);
+    }
+
+    gMul(other, options = {}) {
+        return this.mwnGoldenMultiply(other, options);
+    }
+
+    gmul(other, options = {}) {
+        return this.mwnGoldenMultiply(other, options);
+    }
+
+    pbaGoldenMul(other, options = {}) {
+        return this.api.pbaGoldenMul(this, other, options);
+    }
+
+    legacyGMul(other, options = {}) {
+        return this.pbaGoldenMul(other, options);
+    }
+
+    mwnGoldenDivide(other, options = {}) {
+        return this.api.mwnGoldenDivide(this, other, options);
+    }
+
+    goldenDivMWN(other, options = {}) {
+        return this.mwnGoldenDivide(other, options);
+    }
+
+    goldenDiv(other, options = {}) {
+        return this.mwnGoldenDivide(other, options);
+    }
+
+    gDiv(other, options = {}) {
+        return this.mwnGoldenDivide(other, options);
+    }
+
+    gdiv(other, options = {}) {
+        return this.mwnGoldenDivide(other, options);
+    }
+
+    pbaGoldenDiv(other, options = {}) {
+        return this.api.pbaGoldenDiv(this, other, options);
+    }
+
+    legacyGDiv(other, options = {}) {
+        return this.pbaGoldenDiv(other, options);
+    }
 }
 
 export class IntTensor extends BaseTensor {
@@ -703,36 +1045,65 @@ export class IntTensor extends BaseTensor {
         return new IntTensor(this.api, this.api.builder.mul(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
+    div(other) {
+        let otherTensor = this._coerce(other);
+        return new IntTensor(this.api, this.api.builder.div(this.ref, otherTensor.ref, this.size), this.shape);
+    }
+
     lucasMultiply(other, options = {}) {
-        return this.api.goldenMul(this, other, options);
+        return this.api.pbaGoldenMul(this, other, options);
     }
 
     lucasMul(other, options = {}) {
         return this.lucasMultiply(other, options);
     }
 
+    pbaGoldenMul(other, options = {}) {
+        return this.api.pbaGoldenMul(this, other, options);
+    }
+
+    legacyGMul(other, options = {}) {
+        return this.pbaGoldenMul(other, options);
+    }
+
     goldenMul(other, options = {}) {
-        return this.lucasMultiply(other, options);
+        return this.api.mwnGoldenMultiply(this, other, options);
     }
 
     gMul(other, options = {}) {
-        return this.lucasMultiply(other, options);
+        return this.api.mwnGoldenMultiply(this, other, options);
+    }
+
+    gmul(other, options = {}) {
+        return this.api.mwnGoldenMultiply(this, other, options);
     }
 
     lucasDivide(other, options = {}) {
-        return this.api.goldenDiv(this, other, options);
+        return this.api.pbaGoldenDiv(this, other, options);
     }
 
     lucasDiv(other, options = {}) {
         return this.lucasDivide(other, options);
     }
 
+    pbaGoldenDiv(other, options = {}) {
+        return this.api.pbaGoldenDiv(this, other, options);
+    }
+
+    legacyGDiv(other, options = {}) {
+        return this.pbaGoldenDiv(other, options);
+    }
+
     goldenDiv(other, options = {}) {
-        return this.lucasDivide(other, options);
+        return this.api.mwnGoldenDivide(this, other, options);
     }
 
     gDiv(other, options = {}) {
-        return this.lucasDivide(other, options);
+        return this.api.mwnGoldenDivide(this, other, options);
+    }
+
+    gdiv(other, options = {}) {
+        return this.api.mwnGoldenDivide(this, other, options);
     }
 
     async toBigInt(inputs = {}) {
@@ -889,35 +1260,75 @@ export class FPTensor extends BaseTensor {
     }
 
     lucasMultiply(other, options = {}) {
-        return this.api.goldenMul(this, other, options);
+        return this.api.pbaGoldenMul(this, other, options);
     }
 
     lucasMul(other, options = {}) {
         return this.lucasMultiply(other, options);
     }
 
+    pbaGoldenMul(other, options = {}) {
+        return this.api.pbaGoldenMul(this, other, options);
+    }
+
+    legacyGMul(other, options = {}) {
+        return this.api.pbaGoldenMul(this, other, options);
+    }
+
     goldenMul(other, options = {}) {
-        return this.lucasMultiply(other, options);
+        return this.api.mwnGoldenMultiply(this, other, options);
     }
 
     gMul(other, options = {}) {
-        return this.lucasMultiply(other, options);
+        return this.api.mwnGoldenMultiply(this, other, options);
+    }
+
+    gmul(other, options = {}) {
+        return this.api.mwnGoldenMultiply(this, other, options);
+    }
+
+    lmt(options = {}) {
+        return this.api.lucasMatrixTransform(this, options);
+    }
+
+    fmt(options = {}) {
+        return this.api.lucasMatrixTransform(this, options);
     }
 
     lucasDivide(other, options = {}) {
-        return this.api.goldenDiv(this, other, options);
+        return this.api.pbaGoldenDiv(this, other, options);
     }
 
     lucasDiv(other, options = {}) {
         return this.lucasDivide(other, options);
     }
 
+    pbaGoldenDiv(other, options = {}) {
+        return this.api.pbaGoldenDiv(this, other, options);
+    }
+
+    legacyGDiv(other, options = {}) {
+        return this.pbaGoldenDiv(other, options);
+    }
+
     goldenDiv(other, options = {}) {
-        return this.lucasDivide(other, options);
+        return this.api.mwnGoldenDivide(this, other, options);
     }
 
     gDiv(other, options = {}) {
-        return this.lucasDivide(other, options);
+        return this.api.mwnGoldenDivide(this, other, options);
+    }
+
+    gdiv(other, options = {}) {
+        return this.api.mwnGoldenDivide(this, other, options);
+    }
+
+    goldenMatrixTransform(options = {}) {
+        return this.api.goldenMatrixTransform(this, options);
+    }
+
+    gmt(options = {}) {
+        return this.goldenMatrixTransform(options);
     }
 
     async toBigInt(inputs = {}) {

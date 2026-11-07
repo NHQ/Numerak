@@ -128,14 +128,40 @@ class AstrolargeFixedPointAdapter {
     // --- Golden Calculus Methods ---
 
     setDefaultGoldenContext(gLarge, gSmall, gC) {
-        this.PHI_FIXED = this.div(this.fromInt(gLarge), this.fromInt(gSmall));
+        return this.setGoldenContext(gLarge, gSmall, gC);
+    }
+
+    setGoldenContext(gLarge = null, gSmall = null, gC = null) {
+        if (gLarge && gSmall) {
+            this.PHI_FIXED = this.div(this.fromInt(gLarge), this.fromInt(gSmall));
+        } else {
+            const sqrt5 = this.sqrt(this.fromInt(5n));
+            this.PHI_FIXED = (this.fromInt(1n) + sqrt5) >> 1n;
+        }
         this.LOG2_PHI_FIXED = this.log2(this.PHI_FIXED);
         
-        const gC_fp = this.fromInt(gC);
-        const log2_gC = this.log2(gC_fp);
-        const logPhi_gC = this.div(log2_gC, this.LOG2_PHI_FIXED);
-        
-        this.C_QBITS_OFFSET_FIXED = logPhi_gC & (this.ONE - 1n); // Keep fractional part
+        if (gC) {
+            const gC_fp = this.fromInt(gC);
+            const log2_gC = this.log2(gC_fp);
+            const logPhi_gC = this.div(log2_gC, this.LOG2_PHI_FIXED);
+            this.C_QBITS_OFFSET_FIXED = logPhi_gC & (this.ONE - 1n); // Keep fractional part
+        } else {
+            const sqrt5 = this.sqrt(this.fromInt(5n));
+            const log2_sqrt5 = this.log2(sqrt5);
+            const logPhi_sqrt5 = this.div(log2_sqrt5, this.LOG2_PHI_FIXED);
+            const c_val = this.fromInt(2n) - logPhi_sqrt5;
+            this.C_QBITS_OFFSET_FIXED = c_val & (this.ONE - 1n); // Keep fractional part
+        }
+
+        // Calculate delta precisely using gLog and gExp at the context's bit precision:
+        // delta = gLog(gExp(N) + gExp(N-2)) - N
+        const n_val = 10n;
+        const n_fp = this.fromInt(n_val);
+        const nm2_fp = this.fromInt(n_val - 2n);
+        const expSum = this.add(this.gExp(n_fp), this.gExp(nm2_fp));
+        this.DELTA_FIXED = this.subtract(this.gLog(expSum), n_fp);
+        this.goldenDiscriminant = this.DELTA_FIXED;
+        return this;
     }
 
     gLog(value_fp) {
@@ -158,12 +184,23 @@ class AstrolargeFixedPointAdapter {
     }
 }
 
+export function deriveGoldenDiscriminant(fpBits = 128) {
+    const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
+    adapter.setGoldenContext();
+    return adapter.DELTA_FIXED;
+}
+
+AstrolargeFixedPointAdapter.deriveGoldenDiscriminant = deriveGoldenDiscriminant;
+
 if (typeof window !== 'undefined') {
     window.AstrolargeFixedPointAdapter = AstrolargeFixedPointAdapter;
+    window.deriveGoldenDiscriminant = deriveGoldenDiscriminant;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = AstrolargeFixedPointAdapter;
+    module.exports.deriveGoldenDiscriminant = deriveGoldenDiscriminant;
 }
 
 export default AstrolargeFixedPointAdapter;
+

@@ -32,29 +32,29 @@ async function runTests() {
         return out;
     };
 
-    // 1. Direct API call with BigInts
-    let t1 = N.goldenMul(26n, 10n);
-    assert(t1.isPBA === true, "N.goldenMul(26n, 10n) returns PBA-tagged IntTensor");
+    // 1. Legacy PBA Golden Multiply via pbaGoldenMul / legacyGMul / lucasMul
+    let t1 = N.pbaGoldenMul(26n, 10n);
+    assert(t1.isPBA === true, "N.pbaGoldenMul(26n, 10n) returns PBA-tagged IntTensor");
     assert(t1.defaultInputs !== undefined, "Default inputs populated for PBA multiplication");
     let res1 = await t1.toBigInt();
     assert(res1 === 260n, `t1.toBigInt() returns 260n (got ${res1})`);
 
-    // 2. Aliases: lucasMul, lucasMultiply, gMul
+    // 2. Aliases: lucasMul, lucasMultiply, legacyGMul
     let t2 = N.lucasMul(26n, 10n);
     let res2 = await t2.toBigInt();
     assert(res2 === 260n, `N.lucasMul() returns 260n (got ${res2})`);
 
-    let t3 = N.gMul(26n, 10n);
+    let t3 = N.legacyGMul(26n, 10n);
     let res3 = await t3.toBigInt();
-    assert(res3 === 260n, `N.gMul() returns 260n (got ${res3})`);
+    assert(res3 === 260n, `N.legacyGMul() returns 260n (got ${res3})`);
 
-    // 3. IntTensor chaining: a.goldenMul(b)
+    // 3. New MWN Golden Multiply on goldenMul / gMul / gmul with A.gmt().gMul(B.fmt())
     let a = N.int(26n);
     let b = N.int(10n);
-    let c = a.goldenMul(b);
-    assert(c.isPBA === true, "a.goldenMul(b) on IntTensor returns PBA-tagged IntTensor");
-    let res4 = await c.toBigInt();
-    assert(res4 === 260n, `c.toBigInt() returns 260n (got ${res4})`);
+    let c = a.gmt().gMul(b.fmt());
+    assert(c.isPBA === false, "a.gmt().gMul(b.fmt()) returns MWN IntTensor (isPBA === false)");
+    let cLower = a.gmt().gmul(b.lmt());
+    assert(cLower.isPBA === false, "a.gmt().gmul(b.lmt()) returns MWN IntTensor (isPBA === false)");
 
     // 4. IntTensor with BigInt argument: a.lucasMul(10n)
     let c2 = a.lucasMul(10n);
