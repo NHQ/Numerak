@@ -4,13 +4,20 @@ import { Process } from './Process.js';
  * MWNGoldenDivideProcess
  *
  * Implements PBA-Free Golden/Lucas Shift Division directly in Base-2^32 MWN:
- * 1. Keeps all working multi-word registers in on-chip `var<workgroup>` SRAM (wg_gdiv_u,
+ * 1. Automatically adapts to the transformation state of both Dividend A and Divisor B
+ *    via `ordinal_mode`:
+ *      - `0u`: Both A and B are raw MWNs -> Direct 1-cycle SRAM load (ZERO Stage 1 Clenshaw!)
+ *      - `1u`: Both A and B are explicit sparse ordinal lists (`[count, ord_1, ...]`)
+ *      - `2u`: A is raw MWN, B is bit-packed GMT Fibonacci ordinals (`A.gDiv(B.gmt())`)
+ *      - `3u`: Both A and B are bit-packed GMT Fibonacci ordinals (`A.gmt().gDiv(B.gmt())`)
+ *      - `4u`: A is bit-packed GMT Fibonacci ordinals, B is raw MWN (`A.gmt().gDiv(B)`)
+ * 2. Keeps all working multi-word registers in on-chip `var<workgroup>` SRAM (wg_gdiv_u,
  *    wg_gdiv_v, wg_gdiv_r, wg_gdiv_q) — avoiding function-local `var` array spilling to VRAM!
- * 2. Builds ONLY the active-limb Shifted-Divisor Table T[m] = D * F_m (eliminating the L[m]
+ * 3. Builds ONLY the active-limb Shifted-Divisor Table T[m] = D * F_m (eliminating the L[m]
  *    table build in Stage 2 and eliminating multi-word Q += L[k] additions in Stage 3).
- * 3. Uses hardware `firstLeadingBit` MSB-jump estimation to leap directly between non-zero
+ * 4. Uses hardware `firstLeadingBit` MSB-jump estimation to leap directly between non-zero
  *    Lucas ordinals `k` of the quotient Q, recording each matched Lucas ordinal `k` in O(1).
- * 4. Materializes the final MWN Quotient Q from its discovered Lucas ordinals via a single
+ * 5. Materializes the final MWN Quotient Q from its discovered Lucas ordinals via a single
  *    active-limb Lucas-Clenshaw pass (since L_k = F_{k+1} + F_{k-1}).
  */
 export class MWNGoldenDivideProcess extends Process {
@@ -59,11 +66,14 @@ export class MWNGoldenDivideProcess extends Process {
     let t_act_ptr = ${scratch_heap_ptr} + MAX_BINS_VAL + 4u;
     let t_table_ptr = t_act_ptr + (MAX_BINS_VAL + 4u);
 
-    // Parallel initialize SRAM registers and q_fib_weights_ptr across all 256 threads
+    let a_is_mwn = (ORDINAL_MODE == 0u || ORDINAL_MODE == 2u);
+    let b_is_mwn = (ORDINAL_MODE == 0u || ORDINAL_MODE == 4u);
+
+    // Parallel initialize SRAM registers (directly loading A and/or B if already MWN!)
     for (var l = thread_idx; l < 32u; l += 256u) {
-        wg_gdiv_u[l] = 0u;
+        wg_gdiv_r[l] = select(0u, HEAP[${input_a} + l], a_is_mwn && l < max_limbs);
+        wg_gdiv_u[l] = select(0u, HEAP[${input_b} + l], b_is_mwn && l < max_limbs);
         wg_gdiv_v[l] = 0u;
-        wg_gdiv_r[l] = 0u;
         wg_gdiv_q[l] = 0u;
     }
     for (var s = thread_idx; s < MAX_BINS_VAL + 4u; s += 256u) {
@@ -73,65 +83,26 @@ export class MWNGoldenDivideProcess extends Process {
 
     if (thread_idx == 0u) {
         // -----------------------------------------------------------------
-        // STAGE 1: Materialize Dividend R (wg_gdiv_r) and Divisor D (wg_gdiv_u) in On-Chip SRAM
+        // STAGE 1: Materialize Dividend R (wg_gdiv_r) and Divisor D (wg_gdiv_u)
+        // ONLY if they were passed in GMT/Ordinal form! If already MWN, 0 work!
         // -----------------------------------------------------------------
-        if (ORDINAL_MODE == 0u) {
-            for (var l = 0u; l < max_limbs; l++) {
-                wg_gdiv_r[l] = HEAP[${input_a} + l];
-            }
-        } else if (ORDINAL_MODE == 1u) {
-            var max_sa = 0u;
-            let na = min(HEAP[${input_a}], MAX_BINS_VAL);
-            for (var idx = 0u; idx < na; idx++) {
-                let ord = HEAP[${input_a} + 1u + idx];
-                if (ord < MAX_BINS_VAL) {
-                    HEAP[q_fib_weights_ptr + ord] += 1u;
-                    max_sa = max(max_sa, ord);
-                }
-            }
-            if (max_sa >= 1u) {
-                var act_a = 1u;
-                for (var step = 0u; step < max_sa; step++) {
-                    let s = max_sa - step;
-                    var carry = HEAP[q_fib_weights_ptr + s];
-                    HEAP[q_fib_weights_ptr + s] = 0u;
-                    for (var l = 0u; l < act_a; l++) {
-                        let u_val = wg_gdiv_r[l];
-                        let v_val = wg_gdiv_v[l];
-                        let sum1 = u_val + v_val;
-                        let c1 = select(0u, 1u, sum1 < u_val);
-                        let sum2 = sum1 + carry;
-                        let c2 = select(0u, 1u, sum2 < sum1);
-                        wg_gdiv_v[l] = u_val;
-                        wg_gdiv_r[l] = sum2;
-                        carry = c1 + c2;
-                    }
-                    if (carry > 0u && act_a < max_limbs) {
-                        wg_gdiv_v[act_a] = 0u;
-                        wg_gdiv_r[act_a] = carry;
-                        act_a++;
+        if (!a_is_mwn) {
+            if (ORDINAL_MODE == 1u) {
+                var max_sa = 0u;
+                let na = min(HEAP[${input_a}], MAX_BINS_VAL);
+                for (var idx = 0u; idx < na; idx++) {
+                    let ord = HEAP[${input_a} + 1u + idx];
+                    if (ord < MAX_BINS_VAL) {
+                        HEAP[q_fib_weights_ptr + ord] += 1u;
+                        max_sa = max(max_sa, ord);
                     }
                 }
-                for (var l = 0u; l < act_a; l++) {
-                    wg_gdiv_v[l] = 0u;
-                }
-            }
-        } else {
-            // Packed GMT ordinals for A: read directly viawg_gdiv_q without touching HEAP
-            var top_wa = 0u;
-            var has_a = false;
-            for (var w = 0u; w < max_limbs; w++) {
-                let wa = HEAP[${input_a} + w];
-                wg_gdiv_q[w] = wa;
-                if (wa != 0u) { top_wa = w; has_a = true; }
-            }
-            if (has_a) {
-                let max_sa = top_wa * 32u + firstLeadingBit(wg_gdiv_q[top_wa]);
                 if (max_sa >= 1u) {
                     var act_a = 1u;
                     for (var step = 0u; step < max_sa; step++) {
                         let s = max_sa - step;
-                        var carry = (wg_gdiv_q[s / 32u] >> (s % 32u)) & 1u;
+                        var carry = HEAP[q_fib_weights_ptr + s];
+                        HEAP[q_fib_weights_ptr + s] = 0u;
                         for (var l = 0u; l < act_a; l++) {
                             let u_val = wg_gdiv_r[l];
                             let v_val = wg_gdiv_v[l];
@@ -149,67 +120,72 @@ export class MWNGoldenDivideProcess extends Process {
                             act_a++;
                         }
                     }
+                    for (var l = 0u; l < act_a; l++) {
+                        wg_gdiv_v[l] = 0u;
+                    }
                 }
+            } else {
+                // Packed GMT ordinals for A (ORDINAL_MODE == 3u or 4u)
+                var top_wa = 0u;
+                var has_a = false;
                 for (var w = 0u; w < max_limbs; w++) {
-                    wg_gdiv_q[w] = 0u;
-                    wg_gdiv_v[w] = 0u;
+                    let wa = HEAP[${input_a} + w];
+                    wg_gdiv_q[w] = wa;
+                    if (wa != 0u) { top_wa = w; has_a = true; }
+                }
+                if (has_a) {
+                    let max_sa = top_wa * 32u + firstLeadingBit(wg_gdiv_q[top_wa]);
+                    if (max_sa >= 1u) {
+                        var act_a = 1u;
+                        for (var step = 0u; step < max_sa; step++) {
+                            let s = max_sa - step;
+                            var carry = (wg_gdiv_q[s / 32u] >> (s % 32u)) & 1u;
+                            for (var l = 0u; l < act_a; l++) {
+                                let u_val = wg_gdiv_r[l];
+                                let v_val = wg_gdiv_v[l];
+                                let sum1 = u_val + v_val;
+                                let c1 = select(0u, 1u, sum1 < u_val);
+                                let sum2 = sum1 + carry;
+                                let c2 = select(0u, 1u, sum2 < sum1);
+                                wg_gdiv_v[l] = u_val;
+                                wg_gdiv_r[l] = sum2;
+                                carry = c1 + c2;
+                            }
+                            if (carry > 0u && act_a < max_limbs) {
+                                wg_gdiv_v[act_a] = 0u;
+                                wg_gdiv_r[act_a] = carry;
+                                act_a++;
+                            }
+                        }
+                    }
+                    for (var w = 0u; w < max_limbs; w++) {
+                        wg_gdiv_q[w] = 0u;
+                        wg_gdiv_v[w] = 0u;
+                    }
                 }
             }
         }
 
-        // Materialize Divisor D into wg_gdiv_u directly in On-Chip SRAM
-        var d_limbs = 0u;
-        if (ORDINAL_MODE == 1u) {
-            var max_sb = 0u;
-            let nb = min(HEAP[${input_b}], MAX_BINS_VAL);
-            for (var idx = 0u; idx < nb; idx++) {
-                let ord = HEAP[${input_b} + 1u + idx];
-                if (ord < MAX_BINS_VAL) {
-                    HEAP[q_fib_weights_ptr + ord] += 1u;
-                    max_sb = max(max_sb, ord);
-                }
-            }
-            if (max_sb >= 1u) {
-                var act_b = 1u;
-                for (var step = 0u; step < max_sb; step++) {
-                    let s = max_sb - step;
-                    var carry = HEAP[q_fib_weights_ptr + s];
-                    HEAP[q_fib_weights_ptr + s] = 0u;
-                    for (var l = 0u; l < act_b; l++) {
-                        let u_val = wg_gdiv_u[l];
-                        let v_val = wg_gdiv_v[l];
-                        let sum1 = u_val + v_val;
-                        let c1 = select(0u, 1u, sum1 < u_val);
-                        let sum2 = sum1 + carry;
-                        let c2 = select(0u, 1u, sum2 < sum1);
-                        wg_gdiv_v[l] = u_val;
-                        wg_gdiv_u[l] = sum2;
-                        carry = c1 + c2;
-                    }
-                    if (carry > 0u && act_b < max_limbs) {
-                        wg_gdiv_v[act_b] = 0u;
-                        wg_gdiv_u[act_b] = carry;
-                        act_b++;
+        // Materialize Divisor D into wg_gdiv_u ONLY if B is not already MWN
+        var d_limbs = max_limbs;
+        if (!b_is_mwn) {
+            d_limbs = 0u;
+            if (ORDINAL_MODE == 1u) {
+                var max_sb = 0u;
+                let nb = min(HEAP[${input_b}], MAX_BINS_VAL);
+                for (var idx = 0u; idx < nb; idx++) {
+                    let ord = HEAP[${input_b} + 1u + idx];
+                    if (ord < MAX_BINS_VAL) {
+                        HEAP[q_fib_weights_ptr + ord] += 1u;
+                        max_sb = max(max_sb, ord);
                     }
                 }
-                d_limbs = act_b;
-            }
-        } else {
-            // Direct SRAM bit-test Clenshaw on packed input_b (ZERO HEAP writes!)
-            var top_wb = 0u;
-            var has_b = false;
-            for (var w = 0u; w < max_limbs; w++) {
-                let wb = HEAP[${input_b} + w];
-                wg_gdiv_q[w] = wb;
-                if (wb != 0u) { top_wb = w; has_b = true; }
-            }
-            if (has_b) {
-                let max_sb = top_wb * 32u + firstLeadingBit(wg_gdiv_q[top_wb]);
                 if (max_sb >= 1u) {
                     var act_b = 1u;
                     for (var step = 0u; step < max_sb; step++) {
                         let s = max_sb - step;
-                        var carry = (wg_gdiv_q[s / 32u] >> (s % 32u)) & 1u;
+                        var carry = HEAP[q_fib_weights_ptr + s];
+                        HEAP[q_fib_weights_ptr + s] = 0u;
                         for (var l = 0u; l < act_b; l++) {
                             let u_val = wg_gdiv_u[l];
                             let v_val = wg_gdiv_v[l];
@@ -229,8 +205,44 @@ export class MWNGoldenDivideProcess extends Process {
                     }
                     d_limbs = act_b;
                 }
+            } else {
+                // Direct SRAM bit-test Clenshaw on packed input_b (ORDINAL_MODE == 2u or 3u)
+                var top_wb = 0u;
+                var has_b = false;
                 for (var w = 0u; w < max_limbs; w++) {
-                    wg_gdiv_q[w] = 0u;
+                    let wb = HEAP[${input_b} + w];
+                    wg_gdiv_q[w] = wb;
+                    if (wb != 0u) { top_wb = w; has_b = true; }
+                }
+                if (has_b) {
+                    let max_sb = top_wb * 32u + firstLeadingBit(wg_gdiv_q[top_wb]);
+                    if (max_sb >= 1u) {
+                        var act_b = 1u;
+                        for (var step = 0u; step < max_sb; step++) {
+                            let s = max_sb - step;
+                            var carry = (wg_gdiv_q[s / 32u] >> (s % 32u)) & 1u;
+                            for (var l = 0u; l < act_b; l++) {
+                                let u_val = wg_gdiv_u[l];
+                                let v_val = wg_gdiv_v[l];
+                                let sum1 = u_val + v_val;
+                                let c1 = select(0u, 1u, sum1 < u_val);
+                                let sum2 = sum1 + carry;
+                                let c2 = select(0u, 1u, sum2 < sum1);
+                                wg_gdiv_v[l] = u_val;
+                                wg_gdiv_u[l] = sum2;
+                                carry = c1 + c2;
+                            }
+                            if (carry > 0u && act_b < max_limbs) {
+                                wg_gdiv_v[act_b] = 0u;
+                                wg_gdiv_u[act_b] = carry;
+                                act_b++;
+                            }
+                        }
+                        d_limbs = act_b;
+                    }
+                    for (var w = 0u; w < max_limbs; w++) {
+                        wg_gdiv_q[w] = 0u;
+                    }
                 }
             }
         }

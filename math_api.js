@@ -680,9 +680,20 @@ export class NumerakMathAPI {
         const wordsPerBand = options.words_per_band || 1;
         const ordinalMode = options.ordinal_mode || 0;
 
-        // Keep GMT and LMT/FMT separate so A.gmt().gMul(B.fmt()) composes directly
         let tensorA = a instanceof BaseTensor ? a : this.int(a);
         let tensorB = b instanceof BaseTensor ? b : this.int(b);
+
+        // If user calls A.gMul(B) without transforming, or only transformed one operand,
+        // auto-transform only if options.autoTransform is true; otherwise keep GMT/FMT separate
+        // when already transformed (`tensorA.isGMT`, `tensorB.isLucas`).
+        if (options.autoTransform) {
+            if (!tensorA.isGMT && !tensorA.isPBA && ordinalMode === 0) {
+                tensorA = this.goldenMatrixTransform(tensorA, { maxBins, ...options });
+            }
+            if (!tensorB.isLucas && ordinalMode === 0) {
+                tensorB = this.lucasMatrixTransform(tensorB, { maxBins, ...options });
+            }
+        }
 
         const outRef = this.builder.mwnGoldenMultiply(tensorA.ref, tensorB.ref, {
             maxBins,
@@ -720,10 +731,27 @@ export class NumerakMathAPI {
         let tensorA = a instanceof BaseTensor ? a : this.int(a);
         let tensorB = b instanceof BaseTensor ? b : this.int(b);
 
-        // If A was passed as A.gmt(), automatically select ordinal_mode = 2 (packed GMT ordinals for both A and B)
-        let ordinalMode = options.ordinal_mode !== undefined
-            ? options.ordinal_mode
-            : (tensorA.isGMT ? 2 : 0);
+        // Automatically inspect whether A and B are already GMT/PBA transformed or raw MWNs:
+        //   0: A is MWN, B is MWN (Direct SRAM load, zero Stage 1 Clenshaw!)
+        //   1: Explicit sparse ordinal lists
+        //   2: A is MWN, B is GMT/PBA ordinals (e.g. A.gDiv(B.gmt()))
+        //   3: A is GMT/PBA ordinals, B is GMT/PBA ordinals (e.g. A.gmt().gDiv(B.gmt()))
+        //   4: A is GMT/PBA ordinals, B is MWN (e.g. A.gmt().gDiv(B))
+        const aIsTransformed = Boolean(tensorA.isGMT || tensorA.isPBA || options.isGMTA);
+        const bIsTransformed = Boolean(tensorB.isGMT || tensorB.isPBA || tensorB.isLucas || options.isGMTB);
+
+        let ordinalMode = options.ordinal_mode;
+        if (ordinalMode === undefined) {
+            if (!aIsTransformed && !bIsTransformed) {
+                ordinalMode = 0;
+            } else if (!aIsTransformed && bIsTransformed) {
+                ordinalMode = 2;
+            } else if (aIsTransformed && bIsTransformed) {
+                ordinalMode = 3;
+            } else {
+                ordinalMode = 4;
+            }
+        }
         const returnRemainder = options.return_remainder || (options.withRemainder ? 1 : 0);
 
         const outRef = this.builder.mwnGoldenDivide(tensorA.ref, tensorB.ref, {
