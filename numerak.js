@@ -304,7 +304,15 @@ export class NumerakGraph {
             : this._resolveId(tensorB);
 
         const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
-        const ordinalMode = options.ordinal_mode || 0;
+        const aIsTransformed = Boolean((tensorA && (tensorA.isGMT || tensorA.isPBA)) || options.isGMTA);
+        const bIsTransformed = Boolean((tensorB && (tensorB.isGMT || tensorB.isPBA || tensorB.isLucas)) || options.isGMTB || options.autoGMT);
+        let ordinalMode = options.ordinal_mode;
+        if (ordinalMode === undefined) {
+            if (!aIsTransformed && !bIsTransformed) ordinalMode = 0;
+            else if (!aIsTransformed && bIsTransformed) ordinalMode = 2;
+            else if (aIsTransformed && bIsTransformed) ordinalMode = 3;
+            else ordinalMode = 4;
+        }
         const returnRemainder = options.return_remainder || (options.withRemainder ? 1 : 0);
 
         this.nodes.push({

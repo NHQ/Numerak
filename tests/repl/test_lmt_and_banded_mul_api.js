@@ -151,14 +151,30 @@ assert(typeof A7.pbaGoldenDiv === 'function', "A7.pbaGoldenDiv is defined");
 assert(typeof A7.legacyGDiv === 'function', "A7.legacyGDiv is defined");
 assert(typeof A7.div === 'function', "A7.div is defined on IntTensor");
 
+const gdivDirect = A7.gDiv(B7);
+const gdivDirectNode = N7.builder.nodes.find(n => n.outputs === gdivDirect.ref.id);
+assert(gdivDirect.isPBA === false, "A.gDiv(B) returns MWN tensor (isPBA === false)");
+assert(gdivDirectNode.params.ordinal_mode === 0, "A.gDiv(B) (both raw MWN) sets ordinal_mode === 0");
+assert(gdivDirectNode.inputs[0] === A7.ref.id && gdivDirectNode.inputs[1] === B7.ref.id, "A.gDiv(B) connects directly to raw MWN inputs A and B");
+
 const gmtB7 = B7.gmt();
 const gdivRes = A7.gDiv(gmtB7);
 assert(gdivRes.isPBA === false, "A.gDiv(B.gmt()) returns MWN tensor (isPBA === false)");
-const gdivNode = N7.builder.nodes.find(n => n.process === 'mwn_golden_divide');
-const gmtNode7 = N7.builder.nodes.find(n => n.process === 'golden_matrix_transform');
+const gdivNode = N7.builder.nodes.find(n => n.outputs === gdivRes.ref.id);
+const gmtNode7 = N7.builder.nodes.find(n => n.outputs === gmtB7.ref.id);
 assert(gdivNode !== undefined, "mwn_golden_divide node created by gDiv");
+assert(gdivNode.params.ordinal_mode === 2, "A.gDiv(B.gmt()) (A MWN, B GMT) sets ordinal_mode === 2");
 assert(gdivNode.inputs[0] === A7.ref.id, "gDiv input A connects directly to MWN dividend A");
 assert(gdivNode.inputs[1] === gmtNode7.outputs, "gDiv input B connects directly to B.gmt() output");
+
+const gmtA7 = A7.gmt();
+const gdivBothGMT = gmtA7.gDiv(gmtB7);
+const gdivBothNode = N7.builder.nodes.find(n => n.outputs === gdivBothGMT.ref.id);
+assert(gdivBothNode.params.ordinal_mode === 3, "A.gmt().gDiv(B.gmt()) (both GMT) sets ordinal_mode === 3");
+
+const gdivAGMT = gmtA7.gDiv(B7);
+const gdivAGMTNode = N7.builder.nodes.find(n => n.outputs === gdivAGMT.ref.id);
+assert(gdivAGMTNode.params.ordinal_mode === 4, "A.gmt().gDiv(B) (A GMT, B MWN) sets ordinal_mode === 4");
 
 const pbaDivLegacy = A7.pbaGoldenDiv(B7);
 assert(pbaDivLegacy.isPBA === true, "A.pbaGoldenDiv(B) preserves old PBA Golden Divide");
