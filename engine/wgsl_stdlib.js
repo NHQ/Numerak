@@ -73,7 +73,7 @@ export const wgsl_stdlib = {};
 export async function load_wgsl_stdlib() {
     const promises = libraryFiles.map(async (file) => {
         try {
-            const url = file.startsWith('wgsl/') ? `./${file}` : `./engine/wgsl_libs/${file}`;
+            const url = (file.startsWith('wgsl/') ? `./${file}` : `./engine/wgsl_libs/${file}`) + `?t=${Date.now()}`;
             const response = await fetch(url);
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);

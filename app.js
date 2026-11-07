@@ -9,11 +9,30 @@ import { PbaReduceProcess } from './engine/processes/PbaReduceProcess.js';
 import { DebugPassthroughProcess } from './engine/processes/DebugPassthroughProcess.js';
 import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
 import { LucasDividePipelineProcess } from './engine/processes/LucasDividePipelineProcess.js';
+import { GoldenMatrixTransformProcess } from './engine/processes/GoldenMatrixTransformProcess.js';
+import { LucasMatrixTransformProcess } from './engine/processes/LucasMatrixTransformProcess.js';
+import { BandedLucasMultiplyProcess } from './engine/processes/BandedLucasMultiplyProcess.js';
+import { MWNGoldenMultiplyProcess } from './engine/processes/MWNGoldenMultiplyProcess.js';
+import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProcess.js';
+import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
 import { Reporter } from './testing/Reporter.js';
 import { NumerakMathAPI } from './math_api.js';
 
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
+processRegistry.register('LucasMultiplyPipelineProcess', LucasMultiplyPipelineProcess);
 processRegistry.register('lucas_divide_pipeline', LucasDividePipelineProcess);
+processRegistry.register('LucasDividePipelineProcess', LucasDividePipelineProcess);
+processRegistry.register('golden_matrix_transform', GoldenMatrixTransformProcess);
+processRegistry.register('GoldenMatrixTransformProcess', GoldenMatrixTransformProcess);
+processRegistry.register('lucas_matrix_transform', LucasMatrixTransformProcess);
+processRegistry.register('LucasMatrixTransformProcess', LucasMatrixTransformProcess);
+processRegistry.register('banded_lucas_multiply', BandedLucasMultiplyProcess);
+processRegistry.register('BandedLucasMultiplyProcess', BandedLucasMultiplyProcess);
+processRegistry.register('mwn_golden_multiply', MWNGoldenMultiplyProcess);
+processRegistry.register('MWNGoldenMultiplyProcess', MWNGoldenMultiplyProcess);
+processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
+processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
+processRegistry.register('MWNDivideProcess', MWNDivideProcess);
 
 let resolveRuntimeReady;
 window.runtimeReadyPromise = new Promise(resolve => {

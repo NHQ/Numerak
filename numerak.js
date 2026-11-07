@@ -39,12 +39,30 @@ import { PbaAddProcess } from './engine/processes/PbaAddProcess.js';
 import { PbaMultiplyProcess } from './engine/processes/PbaMultiplyProcess.js';
 import { LucasMultiplyPipelineProcess } from './engine/processes/LucasMultiplyPipelineProcess.js';
 import { LucasDividePipelineProcess } from './engine/processes/LucasDividePipelineProcess.js';
+import { GoldenMatrixTransformProcess } from './engine/processes/GoldenMatrixTransformProcess.js';
+import { LucasMatrixTransformProcess } from './engine/processes/LucasMatrixTransformProcess.js';
+import { BandedLucasMultiplyProcess } from './engine/processes/BandedLucasMultiplyProcess.js';
+import { MWNGoldenMultiplyProcess } from './engine/processes/MWNGoldenMultiplyProcess.js';
+import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProcess.js';
+import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
+import { deriveGoldenDiscriminant } from './afp.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
 processRegistry.register('LucasMultiplyPipelineProcess', LucasMultiplyPipelineProcess);
 processRegistry.register('lucas_divide_pipeline', LucasDividePipelineProcess);
 processRegistry.register('LucasDividePipelineProcess', LucasDividePipelineProcess);
+processRegistry.register('golden_matrix_transform', GoldenMatrixTransformProcess);
+processRegistry.register('GoldenMatrixTransformProcess', GoldenMatrixTransformProcess);
+processRegistry.register('lucas_matrix_transform', LucasMatrixTransformProcess);
+processRegistry.register('LucasMatrixTransformProcess', LucasMatrixTransformProcess);
+processRegistry.register('banded_lucas_multiply', BandedLucasMultiplyProcess);
+processRegistry.register('BandedLucasMultiplyProcess', BandedLucasMultiplyProcess);
+processRegistry.register('mwn_golden_multiply', MWNGoldenMultiplyProcess);
+processRegistry.register('MWNGoldenMultiplyProcess', MWNGoldenMultiplyProcess);
+processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
+processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
+processRegistry.register('MWNDivideProcess', MWNDivideProcess);
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -223,12 +241,32 @@ export class NumerakGraph {
         return this.lucasMultiply(tensorA, tensorB, options);
     }
 
-    goldenMul(tensorA, tensorB, options = {}) {
+    pbaGoldenMul(tensorA, tensorB, options = {}) {
         return this.lucasMultiply(tensorA, tensorB, options);
     }
 
-    gMul(tensorA, tensorB, options = {}) {
+    legacyGMul(tensorA, tensorB, options = {}) {
         return this.lucasMultiply(tensorA, tensorB, options);
+    }
+
+    goldenMul(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenMultiply(tensorA, tensorB, options);
+    }
+
+    gMul(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenMultiply(tensorA, tensorB, options);
+    }
+
+    gmul(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenMultiply(tensorA, tensorB, options);
+    }
+
+    div(tensorA, tensorB, size = 1) {
+        const nodeId = this._generateNodeId('div');
+        const idA = this._resolveId(tensorA);
+        const idB = this._resolveId(tensorB);
+        this.nodes.push({ id: nodeId, process: 'MWNDivideProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { size } });
+        return new TensorRef(`${nodeId}_out`);
     }
 
     lucasDivide(tensorA, tensorB, options = {}) {
@@ -250,12 +288,251 @@ export class NumerakGraph {
         return this.lucasDivide(tensorA, tensorB, options);
     }
 
-    goldenDiv(tensorA, tensorB, options = {}) {
+    pbaGoldenDiv(tensorA, tensorB, options = {}) {
         return this.lucasDivide(tensorA, tensorB, options);
     }
 
-    gDiv(tensorA, tensorB, options = {}) {
+    legacyGDiv(tensorA, tensorB, options = {}) {
         return this.lucasDivide(tensorA, tensorB, options);
+    }
+
+    mwnGoldenDivide(tensorA, tensorB, options = {}) {
+        const nodeId = this._generateNodeId('mwnGoldenDivide');
+        const idA = this._resolveId(tensorA);
+        const idB = options.autoGMT
+            ? this._resolveId(this.goldenMatrixTransform(tensorB, options))
+            : this._resolveId(tensorB);
+
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const ordinalMode = options.ordinal_mode || 0;
+        const returnRemainder = options.return_remainder || (options.withRemainder ? 1 : 0);
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'mwn_golden_divide',
+            inputs: [idA, idB],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, ordinal_mode: ordinalMode, return_remainder: returnRemainder, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    goldenDivMWN(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenDivide(tensorA, tensorB, options);
+    }
+
+    goldenDiv(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenDivide(tensorA, tensorB, options);
+    }
+
+    gDiv(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenDivide(tensorA, tensorB, options);
+    }
+
+    gdiv(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenDivide(tensorA, tensorB, options);
+    }
+
+    _ensureGoldenGraphConstants() {
+        if (!this.options.goldenContext) {
+            const fpBits = this.options.fpBits || 128;
+            const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
+            adapter.setGoldenContext();
+            this.options.goldenContext = {
+                phi: adapter.PHI_FIXED,
+                log2Phi: adapter.LOG2_PHI_FIXED,
+                c: adapter.C_QBITS_OFFSET_FIXED,
+                delta: adapter.DELTA_FIXED
+            };
+        }
+    }
+
+    goldenMatrixTransform(tensorInput, tensorGLogOrOptions = {}, maybeOptions = {}) {
+        let tensorGLog = null;
+        let options = {};
+        if (tensorGLogOrOptions instanceof TensorRef || typeof tensorGLogOrOptions === 'string') {
+            tensorGLog = tensorGLogOrOptions;
+            options = maybeOptions;
+        } else {
+            options = tensorGLogOrOptions;
+        }
+
+        const nodeId = this._generateNodeId('goldenMatrixTransform');
+        const idInput = this._resolveId(tensorInput);
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const fpBits = this.options.fpBits || 128;
+        const fpLimbs = Math.floor(fpBits / 32);
+
+        // USE GLOG! USE THE ENGINE!
+        let idGLog;
+        if (tensorGLog) {
+            idGLog = this._resolveId(tensorGLog);
+        } else {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const shiftVal = 1n << BigInt(fpBits);
+            const idShift = this._resolveId(this.tensor(shiftVal));
+            const idInputFP = this.mul(idInput, idShift);
+
+            const idLog2Phi = this._resolveId(this.tensor(gc.log2Phi));
+            const idC = this._resolveId(this.tensor(gc.c));
+            const idDummy = this._resolveId(this.tensor(0n));
+
+            const idLog2 = this.fpLog2(idInputFP, idDummy);
+            const idLogPhi = this.fpDivide(idLog2, idLog2Phi);
+            idGLog = this.sub(idLogPhi, idC);
+        }
+
+        let deltaScaled = options.delta_scaled;
+        if (deltaScaled === undefined) {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const rawDelta = typeof gc.delta === 'bigint' ? gc.delta : deriveGoldenDiscriminant(fpBits);
+            deltaScaled = Number((rawDelta >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        } else if (typeof deltaScaled === 'bigint') {
+            deltaScaled = Number((deltaScaled >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        } else if (deltaScaled && deltaScaled.ref) {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const rawDelta = typeof gc.delta === 'bigint' ? gc.delta : deriveGoldenDiscriminant(fpBits);
+            deltaScaled = Number((rawDelta >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        }
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'golden_matrix_transform',
+            inputs: [idInput, idGLog],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    gmt(tensorInput, tensorGLogOrOptions = {}, maybeOptions = {}) {
+        return this.goldenMatrixTransform(tensorInput, tensorGLogOrOptions, maybeOptions);
+    }
+
+    lucasMatrixTransform(tensorInput, tensorGLogOrOptions = {}, maybeOptions = {}) {
+        let tensorGLog = null;
+        let options = {};
+        if (tensorGLogOrOptions instanceof TensorRef || typeof tensorGLogOrOptions === 'string') {
+            tensorGLog = tensorGLogOrOptions;
+            options = maybeOptions;
+        } else {
+            options = tensorGLogOrOptions;
+        }
+
+        const nodeId = this._generateNodeId('lucasMatrixTransform');
+        const idInput = this._resolveId(tensorInput);
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const fpBits = this.options.fpBits || 128;
+        const fpLimbs = Math.floor(fpBits / 32);
+
+        // USE GLOG! USE THE ENGINE!
+        let idGLog;
+        if (tensorGLog) {
+            idGLog = this._resolveId(tensorGLog);
+        } else {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const shiftVal = 1n << BigInt(fpBits);
+            const idShift = this._resolveId(this.tensor(shiftVal));
+            const idInputFP = this.mul(idInput, idShift);
+
+            const idLog2Phi = this._resolveId(this.tensor(gc.log2Phi));
+            const idC = this._resolveId(this.tensor(gc.c));
+            const idDummy = this._resolveId(this.tensor(0n));
+
+            const idLog2 = this.fpLog2(idInputFP, idDummy);
+            const idLogPhi = this.fpDivide(idLog2, idLog2Phi);
+            idGLog = this.sub(idLogPhi, idC);
+        }
+
+        let deltaScaled = options.delta_scaled;
+        if (deltaScaled === undefined) {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const rawDelta = typeof gc.delta === 'bigint' ? gc.delta : deriveGoldenDiscriminant(fpBits);
+            deltaScaled = Number((rawDelta >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        } else if (typeof deltaScaled === 'bigint') {
+            deltaScaled = Number((deltaScaled >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        } else if (deltaScaled && deltaScaled.ref) {
+            this._ensureGoldenGraphConstants();
+            const gc = this.options.goldenContext;
+            const rawDelta = typeof gc.delta === 'bigint' ? gc.delta : deriveGoldenDiscriminant(fpBits);
+            deltaScaled = Number((rawDelta >> BigInt(Math.max(0, fpBits - 32))) & 0xFFFFFFFFn);
+        }
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'lucas_matrix_transform',
+            inputs: [idInput, idGLog],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    lmt(tensorInput, tensorGLogOrOptions = {}, maybeOptions = {}) {
+        return this.lucasMatrixTransform(tensorInput, tensorGLogOrOptions, maybeOptions);
+    }
+
+    fmt(tensorInput, tensorGLogOrOptions = {}, maybeOptions = {}) {
+        return this.lucasMatrixTransform(tensorInput, tensorGLogOrOptions, maybeOptions);
+    }
+
+    bandedLucasMultiply(tensorA, tensorB, options = {}) {
+        const nodeId = this._generateNodeId('bandedLucasMultiply');
+        const idA = this._resolveId(tensorA);
+        
+        let idB;
+        if (options.isLucasB) {
+            idB = this._resolveId(tensorB);
+        } else {
+            // Automatically transform B into Lucas basis via LMT!
+            idB = this._resolveId(this.lucasMatrixTransform(tensorB, options));
+        }
+
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const wordsPerBand = options.words_per_band || 1;
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'banded_lucas_multiply',
+            inputs: [idA, idB],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, words_per_band: wordsPerBand, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    bandedMul(tensorA, tensorB, options = {}) {
+        return this.bandedLucasMultiply(tensorA, tensorB, options);
+    }
+
+    mwnGoldenMultiply(tensorA, tensorB, options = {}) {
+        const nodeId = this._generateNodeId('mwnGoldenMultiply');
+        const idA = this._resolveId(tensorA);
+        const idB = options.autoLMT
+            ? this._resolveId(this.lucasMatrixTransform(tensorB, options))
+            : this._resolveId(tensorB);
+
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const wordsPerBand = options.words_per_band || 1;
+        const ordinalMode = options.ordinal_mode || 0;
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'mwn_golden_multiply',
+            inputs: [idA, idB],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, words_per_band: wordsPerBand, ordinal_mode: ordinalMode, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    goldenMulMWN(tensorA, tensorB, options = {}) {
+        return this.mwnGoldenMultiply(tensorA, tensorB, options);
     }
 
     fpRound(tensorA) {
