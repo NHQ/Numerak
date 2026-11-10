@@ -7,7 +7,8 @@ export default defineConfig({
     nav: [
       { text: 'Home', link: '/' },
       { text: 'Guide', link: '/guide/introduction' },
-      { text: 'API Reference', link: '/api/graph/core' },
+      { text: 'Theory', link: '/theory/overview' },
+      { text: 'API Reference', link: '/api/math/tensor_api' },
       { text: 'Engine Internals', link: '/engine/runtime' },
       { text: 'Examples', link: '/examples/index' }
     ],
@@ -33,7 +34,8 @@ export default defineConfig({
         {
           text: 'Math (High-Level)',
           items: [
-            { text: 'Tensor API', link: '/api/math/tensor_api' }
+            { text: 'Tensor API', link: '/api/math/tensor_api' },
+            { text: 'Analytical & Adic', link: '/api/math/analytical_adic' }
           ]
         },
         {
@@ -86,6 +88,8 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/theory/overview' },
             { text: 'Shift-Reduce-Multiply', link: '/theory/srm_theory' },
+            { text: 'Lucas-Shift Multiplication & Division', link: '/theory/shift_multiplication' },
+            { text: 'G-Adic & Boundary Analysis', link: '/theory/g_adic_analysis' },
             { text: 'PBA Identity Optimization', link: '/theory/pba_identity_srm_optimization' },
             { text: 'Book of Log2', link: '/theory/book_of_log2' },
             { text: 'Oracle Log2', link: '/theory/oracle_log2' },

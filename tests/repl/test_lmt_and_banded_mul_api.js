@@ -179,10 +179,39 @@ assert(gdivAGMTNode.params.ordinal_mode === 4, "A.gmt().gDiv(B) (A GMT, B MWN) s
 const pbaDivLegacy = A7.pbaGoldenDiv(B7);
 assert(pbaDivLegacy.isPBA === true, "A.pbaGoldenDiv(B) preserves old PBA Golden Divide");
 
+// =========================================================================
+// 9. Standalone Node WebGPU Execution (No Server)
+// =========================================================================
+console.log("\n--- Test 9: Standalone Node WebGPU Execution (No Server) ---");
+const N8 = new NumerakMathAPI(null, { limbCount: 8, fpBits: 128 });
+const a8 = N8.int(286n);
+const b8 = N8.int(11n);
+
+const sumVal = await a8.add(b8).toBigInt();
+assert(sumVal === 297n, `Standalone WebGPU a8.add(b8).toBigInt() === 297n (got ${sumVal})`);
+
+const mulVal = await a8.mul(b8).toBigInt();
+assert(mulVal === 3146n, `Standalone WebGPU a8.mul(b8).toBigInt() === 3146n (got ${mulVal})`);
+
+const divVal = await a8.div(b8).toBigInt();
+assert(divVal === 26n, `Standalone WebGPU a8.div(b8).toBigInt() === 26n (got ${divVal})`);
+
+const gDivDirectVal = await a8.gDiv(b8).toBigInt();
+assert(gDivDirectVal === 26n, `Standalone WebGPU a8.gDiv(b8).toBigInt() === 26n (got ${gDivDirectVal})`);
+
+// Composable A.gmt().gMul(B.fmt()) & A.gDiv(B.gmt()) on GPU
+const x8 = N8.int(5n);
+const y8 = N8.int(5n);
+const gMulVal = await x8.gmt().gMul(y8.fmt()).toBigInt();
+assert(gMulVal === 24n, `Standalone WebGPU x8.gmt().gMul(y8.fmt()).toBigInt() === 24n (got ${gMulVal})`);
+
+const z8 = N8.int(36n);
+const gDivGmtVal = await z8.gDiv(x8.gmt()).toBigInt();
+assert(gDivGmtVal === 6n, `Standalone WebGPU z8.gDiv(x8.gmt()).toBigInt() === 6n (got ${gDivGmtVal})`);
+
 console.log(`\n========================================`);
 console.log(`Summary: ${passed} passed, ${failed} failed`);
 console.log(`========================================\n`);
 
-if (failed > 0) {
-    process.exit(1);
-}
+process.exit(failed > 0 ? 1 : 0);
+

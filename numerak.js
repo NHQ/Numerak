@@ -4,7 +4,9 @@
  */
 import { NumerakEngineV2 } from './engine_v2.js';
 import { processRegistry } from './engine/ProcessRegistry.js';
+import { getOrInitRuntime, runtime as defaultRuntime } from './runtime_init.js';
 export { NumerakMathAPI } from './math_api.js';
+export { getOrInitRuntime, initWebGPU, runtime } from './runtime_init.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
@@ -45,6 +47,8 @@ import { BandedLucasMultiplyProcess } from './engine/processes/BandedLucasMultip
 import { MWNGoldenMultiplyProcess } from './engine/processes/MWNGoldenMultiplyProcess.js';
 import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProcess.js';
 import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
+import { MWNAdicProcess } from './engine/processes/MWNAdicProcess.js';
+import { MWNPisanoModProcess } from './engine/processes/MWNPisanoModProcess.js';
 import { deriveGoldenDiscriminant } from './afp.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
@@ -63,6 +67,10 @@ processRegistry.register('MWNGoldenMultiplyProcess', MWNGoldenMultiplyProcess);
 processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
 processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
 processRegistry.register('MWNDivideProcess', MWNDivideProcess);
+processRegistry.register('mwn_adic', MWNAdicProcess);
+processRegistry.register('MWNAdicProcess', MWNAdicProcess);
+processRegistry.register('mwn_pisano_mod', MWNPisanoModProcess);
+processRegistry.register('MWNPisanoModProcess', MWNPisanoModProcess);
 
 // Pre-register standard libraries
 processRegistry.register('MWNAddProcess', MWNAddProcess);
@@ -341,6 +349,85 @@ export class NumerakGraph {
         return this.mwnGoldenDivide(tensorA, tensorB, options);
     }
 
+    _fibScalarU32(k) {
+        const n = Number(k);
+        if (n <= 0) return 0;
+        if (n === 1 || n === 2) return 1;
+        let a = 1, b = 1;
+        for (let i = 3; i <= n; i++) {
+            const c = a + b;
+            a = b;
+            b = c;
+        }
+        return b;
+    }
+
+    mwnAdic(tensorInput, baseVal, numDigits = 8, options = {}) {
+        const nodeId = this._generateNodeId('mwnAdic');
+        const idInput = this._resolveId(tensorInput);
+        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA)) || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const kBase = options.k_base !== undefined ? Number(options.k_base) : 0;
+        const maxDigits = this.options.limbCount || 8;
+        const clampedDigits = Math.max(1, Math.min(Number(numDigits), maxDigits));
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'mwn_adic',
+            inputs: [idInput],
+            outputs: `${nodeId}_out`,
+            params: {
+                base_val: Number(baseVal),
+                num_digits: clampedDigits,
+                ordinal_mode: ordinalMode,
+                k_base: kBase,
+                ...options
+            }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    gAdic(tensorInput, kBaseIndex = 5, numDigits = 8, options = {}) {
+        const fkVal = options.base_val !== undefined ? Number(options.base_val) : this._fibScalarU32(kBaseIndex);
+        return this.mwnAdic(tensorInput, fkVal, numDigits, { ...options, k_base: Number(kBaseIndex) });
+    }
+
+    pAdic(tensorInput, pBase = 5, numDigits = 8, options = {}) {
+        return this.mwnAdic(tensorInput, Number(pBase), numDigits, { ...options, k_base: 0 });
+    }
+
+    mwnPisanoMod(tensorInput, mBaseIndex = 5, options = {}) {
+        const nodeId = this._generateNodeId('mwnPisanoMod');
+        const idInput = this._resolveId(tensorInput);
+        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA)) || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'mwn_pisano_mod',
+            inputs: [idInput],
+            outputs: `${nodeId}_out`,
+            params: {
+                m_base: Number(mBaseIndex),
+                ordinal_mode: ordinalMode,
+                ...options
+            }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    pisanoMod(tensorInput, mBaseIndex = 5, options = {}) {
+        return this.mwnPisanoMod(tensorInput, mBaseIndex, options);
+    }
+
+    gMod(tensorInput, mBaseIndex = 5, options = {}) {
+        return this.mwnPisanoMod(tensorInput, mBaseIndex, options);
+    }
+
+    gmod(tensorInput, mBaseIndex = 5, options = {}) {
+        return this.mwnPisanoMod(tensorInput, mBaseIndex, options);
+    }
+
     _ensureGoldenGraphConstants() {
         if (!this.options.goldenContext) {
             const fpBits = this.options.fpBits || 128;
@@ -411,7 +498,7 @@ export class NumerakGraph {
             process: 'golden_matrix_transform',
             inputs: [idInput, idGLog],
             outputs: `${nodeId}_out`,
-            params: { maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs, ...options }
+            params: { ...options, maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs }
         });
         return new TensorRef(`${nodeId}_out`);
     }
@@ -476,7 +563,7 @@ export class NumerakGraph {
             process: 'lucas_matrix_transform',
             inputs: [idInput, idGLog],
             outputs: `${nodeId}_out`,
-            params: { maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs, ...options }
+            params: { ...options, maxBins, delta_scaled: deltaScaled, fp_limbs: fpLimbs }
         });
         return new TensorRef(`${nodeId}_out`);
     }
@@ -810,19 +897,23 @@ export class Numerak {
     static async compute(runtime, graph, dataInputs = {}, batchSize = 1, targetRef = null) {
         const p1 = performance.now();
         const engineOptions = graph.options || { limbCount: 8, fpBits: 128 };
+        const activeRuntime = await getOrInitRuntime(runtime, engineOptions);
         
-        if (!runtime.engineCache) {
-            runtime.engineCache = {};
+        if (!activeRuntime.engineCache) {
+            activeRuntime.engineCache = {};
         }
-        const cacheKey = (typeof batchSize === 'number' ? `batch_${batchSize}` : 'single') + `_${engineOptions.limbCount}_${engineOptions.fpBits}`;
+        const cacheKey = (typeof batchSize === 'number' ? `batch_${batchSize}` : 'single') + `_${engineOptions.limbCount}_${engineOptions.fpBits}_${engineOptions.maxBins || ''}`;
         
-        let engine = runtime.engineCache[cacheKey];
+        let engine = activeRuntime.engineCache[cacheKey];
         if (!engine) {
-            engine = new NumerakEngineV2(runtime, engineOptions);
-            runtime.engineCache[cacheKey] = engine;
+            engine = new NumerakEngineV2(activeRuntime, engineOptions);
+            activeRuntime.engineCache[cacheKey] = engine;
         }
         const p2 = performance.now();
-        if (!runtime.has_logged_p2) { console.log(`[Timer] Engine Init: ${(p2 - p1).toFixed(2)} ms`); runtime.has_logged_p2 = true; }
+        if (!activeRuntime.has_logged_p2 && (typeof window !== 'undefined' || process.env.NUMERAK_VERBOSE)) {
+            console.log(`[Timer] Engine Init: ${(p2 - p1).toFixed(2)} ms`);
+            activeRuntime.has_logged_p2 = true;
+        }
         // --- SYNTACTIC SUGAR FOR CONSTANTS ---
         // Dynamically compile constants into engine-sized Uint32Arrays
         const finalInputs = { ...dataInputs };
@@ -854,16 +945,18 @@ export class Numerak {
             }
         }
 
+        const resolvedTargetId = (targetRef && typeof targetRef === 'object' && targetRef.id) ? targetRef.id : targetRef;
+
         if (graph.nodes.length === 0) {
             let buffer;
-            if (targetRef && finalInputs[targetRef]) {
-                buffer = finalInputs[targetRef];
+            if (resolvedTargetId && finalInputs[resolvedTargetId]) {
+                buffer = finalInputs[resolvedTargetId];
             } else {
                 let firstInput = Object.values(finalInputs)[0];
                 buffer = firstInput || new Uint32Array(engineOptions.limbCount * batchSize);
             }
             let out = [];
-            let outRef = targetRef || 'results';
+            let outRef = resolvedTargetId || 'results';
             for (let i = 0; i < batchSize; i++) {
                 let single_result = buffer.slice(i * engineOptions.limbCount, (i + 1) * engineOptions.limbCount);
                 out.push({
@@ -875,7 +968,7 @@ export class Numerak {
         }
 
         // Find the final output tensor ID (assuming it's the last node's output if not provided)
-        let finalOutputId = targetRef;
+        let finalOutputId = resolvedTargetId;
         if (!finalOutputId) {
             const finalNode = graph.nodes[graph.nodes.length - 1];
             finalOutputId = finalNode.outputs;

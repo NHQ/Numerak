@@ -6,6 +6,7 @@
 const libraryFiles = [
     'csa.wgsl',
     'mwn_add.wgsl',
+    'mwn_adic.wgsl',
     'mwn_add_struct.wgsl',
     'mwn_bitwise_and.wgsl',
     'mwn_bitwise_not.wgsl',
@@ -69,8 +70,40 @@ const libraryFiles = [
 ];
 
 export const wgsl_stdlib = {};
+let isStdlibLoaded = false;
 
 export async function load_wgsl_stdlib() {
+    if (isStdlibLoaded && Object.keys(wgsl_stdlib).length > 0) {
+        return wgsl_stdlib;
+    }
+
+    const isBrowser = typeof window !== 'undefined' && typeof window.document !== 'undefined';
+
+    if (!isBrowser) {
+        const { readFile } = await import('node:fs/promises');
+        const { fileURLToPath } = await import('node:url');
+        const { dirname, resolve } = await import('node:path');
+        const currentDir = dirname(fileURLToPath(import.meta.url));
+        const rootDir = resolve(currentDir, '..');
+
+        const promises = libraryFiles.map(async (file) => {
+            try {
+                const filePath = file.startsWith('wgsl/')
+                    ? resolve(rootDir, file)
+                    : resolve(currentDir, 'wgsl_libs', file);
+                const text = await readFile(filePath, 'utf8');
+                const lib_name = file.includes('/') ? file.split('/').pop() : file;
+                wgsl_stdlib[lib_name] = text;
+            } catch (e) {
+                console.error(`Failed to load WGSL library file in Node: ${file}`, e);
+            }
+        });
+
+        await Promise.all(promises);
+        isStdlibLoaded = true;
+        return wgsl_stdlib;
+    }
+
     const promises = libraryFiles.map(async (file) => {
         try {
             const url = (file.startsWith('wgsl/') ? `./${file}` : `./engine/wgsl_libs/${file}`) + `?t=${Date.now()}`;
@@ -89,6 +122,8 @@ export async function load_wgsl_stdlib() {
     });
 
     await Promise.all(promises);
+    isStdlibLoaded = true;
     console.log('WGSL Standard Library loaded successfully.');
     return wgsl_stdlib;
 }
+
