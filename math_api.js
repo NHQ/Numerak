@@ -271,7 +271,9 @@ export class NumerakMathAPI {
         if (this.computeOverride) {
             return await this.computeOverride(tensorRef, dataInputs, batchSize);
         }
-        return await Numerak.compute(this.runtime, this.builder, dataInputs, batchSize, tensorRef);
+        const targetId = (tensorRef && typeof tensorRef === 'object' && tensorRef.id) ? tensorRef.id : tensorRef;
+        const execGraph = targetId ? this.builder.optimize([targetId], { treeShake: true }) : this.builder;
+        return await Numerak.compute(this.runtime, execGraph, dataInputs, batchSize, targetId);
     }
 
     _extractBigInt(buffer, isFP, isPBA = false) {
@@ -347,13 +349,36 @@ export class NumerakMathAPI {
         let nBig = typeof n === 'bigint' ? n : BigInt(n);
         if (nBig <= 0n) return 0n;
         if (nBig === 1n || nBig === 2n) return 1n;
-        let p1 = 1n, p2 = 1n, g = 1n;
-        for (let a = 3n; a <= nBig; a++) {
-            g = p1 + p2;
-            p2 = p1;
-            p1 = g;
+        if (!this._fibCache) {
+            this._fibCache = new Map([[0n, 0n], [1n, 1n], [2n, 1n], [3n, 2n], [4n, 3n], [5n, 5n]]);
         }
-        return g;
+        const cached = this._fibCache.get(nBig);
+        if (cached !== undefined) return cached;
+
+        // O(log n) Fast Fibonacci Doubling: F_{2k} = F_k(2*F_{k+1} - F_k), F_{2k+1} = F_k^2 + F_{k+1}^2
+        let topBit = 0n;
+        let temp = nBig;
+        while (temp > 1n) {
+            temp >>= 1n;
+            topBit += 1n;
+        }
+        let a = 0n;
+        let b = 1n;
+        for (let bit = topBit; bit >= 0n; bit--) {
+            const c = a * ((b << 1n) - a);
+            const d = a * a + b * b;
+            if (((nBig >> bit) & 1n) === 0n) {
+                a = c;
+                b = d;
+            } else {
+                a = d;
+                b = c + d;
+            }
+        }
+        if (this._fibCache.size < 4096) {
+            this._fibCache.set(nBig, a);
+        }
+        return a;
     }
 
     // --- High-Level Golden Calculus Methods ---
@@ -856,49 +881,144 @@ export class NumerakMathAPI {
         };
     }
 
-    async gmod(n_index, m_base_index) {
-        // High level logic translated from goldenLogic.js
+    mwnPisanoMod(nInput, mBaseIndex = 5, options = {}) {
+        const tensorN = nInput instanceof BaseTensor ? nInput : this.int(nInput);
+        const isTransformed = Boolean(tensorN.isGMT || tensorN.isPBA || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const outRef = this.builder.mwnPisanoMod(tensorN.ref, Number(mBaseIndex), {
+            ordinal_mode: ordinalMode,
+            ...options
+        });
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = false;
+        resTensor.defaultInputs = { ...(tensorN.defaultInputs || {}) };
+        return resTensor;
+    }
+
+    mwnAdic(xInput, baseVal = 5, numDigits = 8, options = {}) {
+        const tensorX = xInput instanceof BaseTensor ? xInput : this.int(xInput);
+        const isTransformed = Boolean(tensorX.isGMT || tensorX.isPBA || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const maxDigits = this.builder.options.limbCount || 8;
+        const clampedDigits = Math.max(1, Math.min(Number(numDigits), maxDigits));
+        const outRef = this.builder.mwnAdic(tensorX.ref, Number(baseVal), clampedDigits, {
+            ordinal_mode: ordinalMode,
+            ...options
+        });
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = false;
+        resTensor.adicBase = BigInt(baseVal);
+        resTensor.adicDigits = clampedDigits;
+        resTensor.defaultInputs = { ...(tensorX.defaultInputs || {}) };
+        return resTensor;
+    }
+
+    // Zero-multiplication closed-form F_n mod F_m using reflection/rank laws (or GPU MWNPisanoModProcess when passed a BaseTensor)
+    pisanoMod(n_index, m_base_index, options = {}) {
+        if (n_index instanceof BaseTensor || options.asTensor) {
+            return this.mwnPisanoMod(n_index, m_base_index, options);
+        }
+
         let n = typeof n_index === 'bigint' ? n_index : BigInt(n_index);
         let m = typeof m_base_index === 'bigint' ? m_base_index : BigInt(m_base_index);
-        
+
         if (m <= 2n) {
-            let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true)); // fib() returns FPTensor
+            if (m === 1n || m === 2n) return 0n;
+            throw new Error("Base index for pisanoMod must be >= 3");
+        }
+
+        if (n < 0n) {
+            const absN = -n;
+            const r = this.pisanoMod(absN, m);
+            if (r === 0n || (absN & 1n) === 1n) return r;
+            return this._cpuFib(m) - r;
+        }
+
+        const isOdd = (m & 1n) === 1n;
+        const p = isOdd ? (m << 2n) : (m << 1n);
+        const z = n % p;
+        const i = z % m;
+
+        if (i === 0n) return 0n;
+
+        const rank = z / m;
+        if (rank === 0n) return this._cpuFib(i);
+
+        if (isOdd) {
+            // Rank 0: +F_i
+            // Rank 1: +F_{m-i} (odd i) or F_m - F_{m-i} (even i)
+            // Rank 2: F_m - F_i
+            // Rank 3: F_m - F_{m-i} (odd i) or +F_{m-i} (even i)
+            if (rank === 2n) return this._cpuFib(m) - this._cpuFib(i);
+            const j = m - i;
+            const f_j = this._cpuFib(j);
+            const isPos = (rank === 1n) ? ((i & 1n) === 1n) : ((i & 1n) === 0n);
+            return isPos ? f_j : (this._cpuFib(m) - f_j);
+        } else {
+            // Even m, Rank 1: +F_j (odd j) or F_m - F_j (even j) where j = m - i
+            const j = m - i;
+            const f_j = this._cpuFib(j);
+            return ((j & 1n) === 1n) ? f_j : (this._cpuFib(m) - f_j);
+        }
+    }
+
+    gMod(n_index, m_base_index, options = {}) {
+        return this.pisanoMod(n_index, m_base_index, options);
+    }
+
+    async gmod(n_index, m_base_index, options = {}) {
+        if (n_index instanceof BaseTensor || options.asTensor) {
+            return this.mwnPisanoMod(n_index, m_base_index, options);
+        }
+        if (options.gpu) {
+            const val = await this.mwnPisanoMod(this.int(n_index), m_base_index, options).toBigInt();
+            return val.toString();
+        }
+        if (!options.legacyGpu) {
+            return this.pisanoMod(n_index, m_base_index).toString();
+        }
+        // Legacy multi-dispatch gExp path (retained when options.legacyGpu is true)
+        let n = typeof n_index === 'bigint' ? n_index : BigInt(n_index);
+        let m = typeof m_base_index === 'bigint' ? m_base_index : BigInt(m_base_index);
+
+        if (m <= 2n) {
+            let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
             if (fibM === 1n) return 0n;
             throw new Error("Base index for gmod must be >= 3");
         }
-        
+
         if (n < 0n) {
             let absN = -n;
             let modulus = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
             if (modulus === 1n) return "0";
-            
-            let fAbsNModFmStr = await this.gmod(absN, m);
+
+            let fAbsNModFmStr = await this.gmod(absN, m, options);
             let fAbsNModFm = BigInt(fAbsNModFmStr);
             return ((absN % 2n === 1n) ? fAbsNModFm : (modulus - fAbsNModFm + modulus) % modulus).toString();
         }
-        
+
         let is_m_odd = m % 2n === 1n;
         let c = is_m_odd ? 4n : 2n;
         let p = m * c;
-        
+
         let effective_n = n % p;
         let rank = effective_n / m;
         let i = effective_n % m;
-        
+
         if (i === 0n) return "0";
-        
+
         let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
         let fibI = await this.fib(this.int(i)).compute().then(r => this._extractBigInt(r, true));
-        
+
         if (is_m_odd) {
             let fibM1 = await this.fib(this.int(m + 1n)).compute().then(r => this._extractBigInt(r, true));
             let F_m_plus_1_mod_F_m = fibM1 % fibM;
-            
+
             let multiplier = 1n;
             if (rank === 1n) multiplier = F_m_plus_1_mod_F_m;
             else if (rank === 2n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
             else if (rank === 3n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
-            
+
             return ((multiplier * fibI) % fibM).toString();
         } else {
             if (rank === 0n) return fibI.toString();
@@ -907,6 +1027,544 @@ export class NumerakMathAPI {
                 return ((fibM_minus_1 * fibI) % fibM).toString();
             }
         }
+    }
+
+    // Closed-form Pisano period for F_k^D (Matijasevic's Lemma: pi(F_k^D) = pi(F_k) * F_k^(D-1))
+    // and general fallback for arbitrary modulus m
+    pisanoPeriod(m, fkBaseIndex = null, numDigits = 1) {
+        if (fkBaseIndex !== null) {
+            const k = BigInt(fkBaseIndex);
+            const D = BigInt(numDigits);
+            if (k <= 2n) return 1n;
+            const fk = this._cpuFib(k);
+            // Note: For k >= 4, pi(F_k) = 2k (even k) or 4k (odd k) gives a valid period multiple
+            // (and for F_3=2 -> 3, F_5=5 -> 20 = 4*5).
+            const piFk = k === 3n ? 3n : ((k & 1n) === 0n ? 2n * k : 4n * k);
+            return piFk * (fk ** (D - 1n));
+        }
+        const mod = BigInt(m);
+        if (mod <= 0n) return 0n;
+        if (mod === 1n) return 1n;
+        if (!this._pisanoCache) this._pisanoCache = new Map();
+        if (this._pisanoCache.has(mod)) return this._pisanoCache.get(mod);
+
+        let a = 0n, b = 1n, period = 0n;
+        do {
+            const next = (a + b) % mod;
+            a = b;
+            b = next;
+            period++;
+        } while (a !== 0n || b !== 1n);
+
+        this._pisanoCache.set(mod, period);
+        return period;
+    }
+
+    // Fast O(log n) modular Fibonacci F_n mod m via 2x2 matrix exponentiation (with closed-form shortcut if m = F_k)
+    fibMod(n, m, fkBaseIndex = null) {
+        const mod = BigInt(m);
+        if (mod === 1n) return 0n;
+        let idx = BigInt(n);
+        if (fkBaseIndex !== null && mod === this._cpuFib(BigInt(fkBaseIndex))) {
+            return this.pisanoMod(idx, BigInt(fkBaseIndex));
+        }
+        if (idx === 0n) return 0n;
+        if (idx < 0n) {
+            const absN = -idx;
+            const r = this.fibMod(absN, mod);
+            return (absN & 1n) === 1n ? r : (mod - r) % mod;
+        }
+        if (idx === 1n || idx === 2n) return 1n % mod;
+
+        const matMul = (A, B) => [
+            [(A[0][0] * B[0][0] + A[0][1] * B[1][0]) % mod, (A[0][0] * B[0][1] + A[0][1] * B[1][1]) % mod],
+            [(A[1][0] * B[0][0] + A[1][1] * B[1][0]) % mod, (A[1][0] * B[0][1] + A[1][1] * B[1][1]) % mod]
+        ];
+
+        let res = [[1n, 0n], [0n, 1n]];
+        let base = [[1n, 1n], [1n, 0n]];
+        let k = idx;
+        while (k > 0n) {
+            if ((k & 1n) === 1n) res = matMul(res, base);
+            base = matMul(base, base);
+            k >>= 1n;
+        }
+        return res[0][1];
+    }
+
+    // Evaluates a Superpower G-Tower [a, x, y, z, ...] = F_{F_{F_{F_a + x} + y} + z} modulo M
+    // (or [a] = F_a modulo M when length === 1).
+    // If fkBaseIndex & numDigits are given (so M = F_k^D), uses Matijasevic's Lemma for the top-level Pisano period!
+    gTowerMod(indices, m, fkBaseIndex = null, numDigits = 1) {
+        const mod = BigInt(m);
+        if (mod === 1n) return 0n;
+        if (!indices || indices.length === 0) throw new Error("gTowerMod requires non-empty indices array");
+
+        const isSingleFk = fkBaseIndex !== null && BigInt(numDigits) === 1n;
+        if (indices.length === 1) {
+            return this.fibMod(BigInt(indices[0]), mod, isSingleFk ? fkBaseIndex : null);
+        }
+
+        const pChain = [mod];
+        let curMod = mod;
+        const fkVal = fkBaseIndex !== null ? this._cpuFib(BigInt(fkBaseIndex)) : null;
+        for (let i = 0; i < indices.length - 1; i++) {
+            if (i === 0 && fkBaseIndex !== null) {
+                curMod = this.pisanoPeriod(curMod, fkBaseIndex, numDigits);
+            } else if (fkVal !== null && fkVal > 1n && curMod % fkVal === 0n) {
+                // Factor curMod = coeff * fkVal^exp so we use Matijasevic's Lemma at every tower level!
+                let exp = 0n;
+                let rem = curMod;
+                while (rem % fkVal === 0n) {
+                    rem /= fkVal;
+                    exp++;
+                }
+                const piFkPow = this.pisanoPeriod(fkVal ** exp, fkBaseIndex, exp);
+                const piRem = this.pisanoPeriod(rem);
+                curMod = (piRem * piFkPow) / this._gcdBigInt(piRem, piFkPow);
+            } else {
+                curMod = this.pisanoPeriod(curMod);
+            }
+            pChain.push(curMod);
+            if (curMod === 1n) break;
+        }
+
+        let currentVal = BigInt(indices[0]);
+        for (let i = 1; i < indices.length; i++) {
+            const offset = BigInt(indices[i]);
+            const levelMod = pChain[Math.min(indices.length - i, pChain.length - 1)];
+            currentVal = this.fibMod(currentVal, levelMod);
+            currentVal = levelMod > 0n ? ((currentVal + offset) % levelMod + levelMod) % levelMod : (currentVal + offset);
+        }
+
+        return this.fibMod(currentVal, mod, isSingleFk ? fkBaseIndex : null);
+    }
+
+    // Extended Euclidean Modular Inverse: a^-1 mod m
+    modInverse(a, m) {
+        const m0 = BigInt(m);
+        if (m0 === 1n) return 0n;
+        let old_r = m0;
+        let r = ((BigInt(a) % m0) + m0) % m0;
+        let old_t = 0n;
+        let t = 1n;
+        while (r !== 0n) {
+            const q = old_r / r;
+            const next_r = old_r - q * r;
+            old_r = r;
+            r = next_r;
+            const next_t = old_t - q * t;
+            old_t = t;
+            t = next_t;
+        }
+        if (old_r !== 1n) {
+            throw new Error(`modInverse: ${a} and ${m} are not coprime (gcd = ${old_r})`);
+        }
+        return ((old_t % m0) + m0) % m0;
+    }
+
+    _gcdBigInt(a, b) {
+        let x = a < 0n ? -a : a;
+        let y = b < 0n ? -b : b;
+        while (y !== 0n) {
+            const t = x % y;
+            x = y;
+            y = t;
+        }
+        return x;
+    }
+
+    _evalAdicOperand(op, mod, fkIdx, numDigits) {
+        if (Array.isArray(op)) {
+            return this.gTowerMod(op, mod, fkIdx, numDigits);
+        } else if (op && typeof op === 'object' && op.tower) {
+            return this.gTowerMod(op.tower, mod, fkIdx, numDigits);
+        } else if (op && typeof op === 'object' && Array.isArray(op.zeckendorf)) {
+            const isSingleFk = fkIdx !== null && BigInt(numDigits) === 1n;
+            let sum = 0n;
+            for (const item of op.zeckendorf) {
+                const term = Array.isArray(item)
+                    ? this.gTowerMod(item, mod, fkIdx, numDigits)
+                    : this.fibMod(BigInt(item), mod, isSingleFk ? fkIdx : null);
+                sum = (sum + term) % mod;
+            }
+            return sum;
+        }
+        return ((BigInt(op) % mod) + mod) % mod;
+    }
+
+    _adicDivide(numInput, denInput, base, fkIdx, numDigits) {
+        const mod = base ** BigInt(numDigits);
+        const denRes = this._evalAdicOperand(denInput, mod, fkIdx, numDigits);
+        if (this._gcdBigInt(denRes, mod) === 1n) {
+            const numRes = this._evalAdicOperand(numInput, mod, fkIdx, numDigits);
+            return (numRes * this.modInverse(denRes, mod)) % mod;
+        }
+
+        // Valuation Lifting & Cancellation:
+        // When base divides den (e.g. dividing F_n / F_m in base F_m where m | n),
+        // lift precision to base^(numDigits + liftExtra), cancel gcd(den, liftedMod), and invert!
+        const liftDigits = numDigits + 4;
+        const liftedMod = base ** BigInt(liftDigits);
+        const numLifted = this._evalAdicOperand(numInput, liftedMod, fkIdx, liftDigits);
+        const denLifted = this._evalAdicOperand(denInput, liftedMod, fkIdx, liftDigits);
+        const g = this._gcdBigInt(denLifted, liftedMod);
+        if (g === liftedMod || numLifted % g !== 0n) {
+            throw new Error(`Adic division failed: denominator valuation g=${g} does not divide numerator (${numLifted % g})`);
+        }
+        const numRed = numLifted / g;
+        const denRed = denLifted / g;
+        const modRed = liftedMod / g;
+        const invDen = this.modInverse(denRed, modRed);
+        return ((numRed * invDen) % modRed) % mod;
+    }
+
+    /**
+     * Computes the G-adic (F_k-adic) expansion (digits [d_0, d_1, ..., d_{D-1}] in base F_k)
+     * Supports:
+     *   1. Superpower Tower array: N.gAdic([a, x, y, z], k, numDigits)
+     *   2. Rational / Golden Tower fraction: N.gAdic({ num, den }, k, numDigits)
+     *   3. Integer / BigInt: N.gAdic(val, k, numDigits)
+     */
+    gAdic(input, k_base_index = 5n, numDigits = 7, options = {}) {
+        const k = BigInt(k_base_index);
+        if (input instanceof BaseTensor || options.asTensor) {
+            const baseFk = k <= 2n ? 1n : this._cpuFib(k);
+            return this.mwnAdic(input, Number(baseFk), Number(numDigits), { ...options, k_base: Number(k) });
+        }
+        if (k <= 2n) return { base: 1n, digits: new Array(numDigits).fill(0n), residue: 0n, trailingZeros: numDigits };
+        const baseFk = this._cpuFib(k);
+        const mod = baseFk ** BigInt(numDigits);
+
+        let residue = 0n;
+        if (input && typeof input === 'object' && input.num !== undefined && input.den !== undefined) {
+            residue = this._adicDivide(input.num, input.den, baseFk, k, numDigits);
+        } else {
+            residue = this._evalAdicOperand(input, mod, k, numDigits);
+        }
+
+        const digits = [];
+        let temp = residue;
+        let trailingZeros = 0;
+        let countingZeros = true;
+        for (let i = 0; i < numDigits; i++) {
+            const d = temp % baseFk;
+            digits.push(d);
+            if (countingZeros) {
+                if (d === 0n) trailingZeros++;
+                else countingZeros = false;
+            }
+            temp /= baseFk;
+        }
+        return { base: baseFk, k, digits, residue, modulus: mod, trailingZeros };
+    }
+
+    /**
+     * Computes the classical p-adic expansion (digits [d_0, d_1, ..., d_{D-1}] in prime base p)
+     * Supports:
+     *   1. Superpower Tower array: N.pAdic([a, x, y, z], p, numDigits)
+     *   2. Rational / Golden Tower fraction: N.pAdic({ num, den }, p, numDigits)
+     *   3. Integer / BigInt: N.pAdic(val, p, numDigits)
+     *   4. GPU IntTensor: N.pAdic(tensor, p, numDigits) -> returns IntTensor via MWNAdicProcess
+     */
+    pAdic(input, p_base = 5n, numDigits = 7, options = {}) {
+        const p = BigInt(p_base);
+        if (p <= 1n) throw new Error("pAdic base p must be >= 2");
+        if (input instanceof BaseTensor || options.asTensor) {
+            return this.mwnAdic(input, Number(p), Number(numDigits), { ...options, k_base: 0 });
+        }
+        const mod = p ** BigInt(numDigits);
+
+        // Check if p happens to be a Fibonacci number (e.g. p=2=F_3, p=3=F_4, p=5=F_5, p=13=F_7, p=89=F_11, p=233=F_13)
+        const fibPrimeMap = new Map([[2n, 3n], [3n, 4n], [5n, 5n], [13n, 7n], [89n, 11n], [233n, 13n], [1597n, 17n], [28657n, 23n]]);
+        const fkIdx = fibPrimeMap.get(p) || null;
+
+        let residue = 0n;
+        if (input && typeof input === 'object' && input.num !== undefined && input.den !== undefined) {
+            residue = this._adicDivide(input.num, input.den, p, fkIdx, numDigits);
+        } else {
+            residue = this._evalAdicOperand(input, mod, fkIdx, numDigits);
+        }
+
+        const digits = [];
+        let temp = residue;
+        let trailingZeros = 0;
+        let countingZeros = true;
+        for (let i = 0; i < numDigits; i++) {
+            const d = temp % p;
+            digits.push(d);
+            if (countingZeros) {
+                if (d === 0n) trailingZeros++;
+                else countingZeros = false;
+            }
+            temp /= p;
+        }
+        return { base: p, digits, residue, modulus: mod, trailingZeros };
+    }
+
+    reconstructAdic(digits, base) {
+        const b = BigInt(base);
+        let val = 0n;
+        let pow = 1n;
+        for (const d of digits) {
+            val += BigInt(d) * pow;
+            pow *= b;
+        }
+        return val;
+    }
+
+    /**
+     * Analytical O(1) Trailing-Zero Valuation v_{F_k}(F_N) (Lengyel & Halton-Matijasevic Theorem).
+     * Computes the exact number of trailing zeros of F_N (or a pure Golden Tower [n, 0, 0, ...])
+     * in base F_k WITHOUT computing F_N or any Pisano periods!
+     *   - For k = 3 (F_3 = 2, Binary trailing zeros): uses Lengyel's Theorem:
+     *       v_2(F_N) = 0 (if 3 !| N), 1 (if N === 3 mod 6), or 2 + v_2(N) (if 6 | N).
+     *       For a pure tower of L levels starting at N (with 6 | N): v_2(T_L) = v_2(N) + 2*L.
+     *   - For k >= 4 (Base F_k): uses Halton-Matijasevic Lifting-the-Exponent:
+     *       v_{F_k}(F_N) = 0 (if k !| N), or 1 + v_{F_k}(N / k) (if k | N).
+     */
+    gValuation(nOrTower, k_base_index = 3n) {
+        const k = BigInt(k_base_index);
+        if (k < 3n) throw new Error("gValuation requires k_base_index >= 3");
+
+        // Check if input is a pure tower [n, 0, 0, ...] of L levels
+        if (Array.isArray(nOrTower) && nOrTower.length > 1 && nOrTower.slice(1).every(x => BigInt(x) === 0n)) {
+            const L = nOrTower.length;
+            const n0 = BigInt(nOrTower[0]);
+            if (k === 3n && n0 % 6n === 0n) {
+                let v2 = 0;
+                let temp = n0 < 0n ? -n0 : n0;
+                while (temp > 0n && (temp & 1n) === 0n) {
+                    v2++;
+                    temp >>= 1n;
+                }
+                return v2 + 2 * L;
+            }
+            // For general k: if gcd/period condition holds at level 1, each extra level adds +1
+            const v1 = this.gValuation(n0, k);
+            if (v1 > 0) {
+                const piK = this.pisanoPeriod(k);
+                const fk = this._cpuFib(k);
+                // If F_{n0} is a multiple of k * F_k (i.e. pi(k) | n0 and k | n0), each subsequent F-application adds +1 trailing zero!
+                if (n0 % piK === 0n) {
+                    return v1 + (L - 1);
+                }
+            }
+        }
+
+        const rawN = Array.isArray(nOrTower) ? BigInt(nOrTower[0]) : BigInt(nOrTower);
+        const N = rawN < 0n ? -rawN : rawN;
+        if (N === 0n) return Infinity;
+
+        if (k === 3n) {
+            // Lengyel's Law for F_3 = 2 (Binary trailing zeros)
+            if (N % 3n !== 0n) return 0;
+            if (N % 6n === 3n) return 1;
+            let v2 = 0;
+            let temp = N;
+            while ((temp & 1n) === 0n) {
+                v2++;
+                temp >>= 1n;
+            }
+            return 2 + v2;
+        }
+
+        // Halton-Matijasevic Law for base F_k (k >= 4)
+        if (N % k !== 0n) return 0;
+        const fk = this._cpuFib(k);
+        let q = N / k;
+        let v = 1;
+        while (q > 0n && q % fk === 0n) {
+            v++;
+            q /= fk;
+        }
+        return v;
+    }
+
+    modPow(base, exp, mod) {
+        const m = BigInt(mod);
+        if (m === 1n) return 0n;
+        let b = ((BigInt(base) % m) + m) % m;
+        let e = BigInt(exp);
+        let res = 1n;
+        while (e > 0n) {
+            if ((e & 1n) === 1n) res = (res * b) % m;
+            b = (b * b) % m;
+            e >>= 1n;
+        }
+        return res;
+    }
+
+    /**
+     * Analytically trims ALL v trailing zeros of F_N in base F_k (even if v is millions of zeros!)
+     * using the Golden Binomial Series:
+     *   F_{q*k} / F_k^v = u * sum_{r=1}^D (1/r) * binom(q-1, r-1) * F_{k-1}^{q-r} * F_k^{r-1} * F_r (mod F_k^D)
+     * and returns (or streams) the first `numSignificantDigits` non-zero least significant digits
+     * starting right at digit position `v`!
+     */
+    gTrimAndStream(nIndex, k_base_index = 13n, numSignificantDigits = 4) {
+        const N = BigInt(nIndex);
+        const k = BigInt(k_base_index);
+        const D = Number(numSignificantDigits);
+        const fk = this._cpuFib(k);
+
+        // If k does not divide N, there are 0 trailing zeros -> standard gAdic starting at d_0
+        if (N % k !== 0n) {
+            const adic = this.gAdic([N], k, D);
+            return {
+                trimmedZeros: 0,
+                startDigitIndex: 0,
+                firstNonZeroDigit: adic.digits[0],
+                significantDigits: adic.digits,
+                base: fk
+            };
+        }
+
+        // Factor q = N / k = F_k^(v-1) * u where gcd(u, F_k) = 1
+        let q = N / k;
+        let v = 1;
+        let u = q;
+        while (u > 0n && u % fk === 0n) {
+            v++;
+            u /= fk;
+        }
+
+        const mod = fk ** BigInt(D);
+        const fkMinus1 = this._cpuFib(k - 1n);
+        let sum = 0n;
+
+        for (let r = 1; r <= D; r++) {
+            const rBig = BigInt(r);
+            // Compute binom(q - 1, r - 1) / r = prod_{j=1}^{r-1} (q - j) / r!
+            let numProd = 1n;
+            let denFact = 1n;
+            for (let j = 1n; j < rBig; j++) {
+                numProd = (numProd * (((q - j) % mod + mod) % mod)) % mod;
+                denFact *= j;
+            }
+            denFact *= rBig;
+
+            // Cancel any factors of fk between denFact and fk^(r-1)
+            const g = this._gcdBigInt(denFact, fk ** BigInt(r - 1));
+            const fkPowRed = (fk ** BigInt(r - 1)) / g;
+            const denFactRed = denFact / g;
+            const invDen = this.modInverse(denFactRed % mod, mod);
+
+            const coeff = (((numProd * invDen) % mod) * (fkPowRed % mod)) % mod;
+            const powFkMinus1 = this.modPow(fkMinus1, q - rBig, mod);
+            const fr = this._cpuFib(rBig) % mod;
+
+            const term = (((coeff * powFkMinus1) % mod) * fr) % mod;
+            sum = (sum + term) % mod;
+        }
+
+        const trimmedResidue = ((u % mod) * sum) % mod;
+        const significantDigits = [];
+        let temp = trimmedResidue;
+        for (let i = 0; i < D; i++) {
+            significantDigits.push(temp % fk);
+            temp /= fk;
+        }
+
+        return {
+            trimmedZeros: v,
+            startDigitIndex: v,
+            firstNonZeroDigit: significantDigits[0],
+            significantDigits,
+            trimmedResidue,
+            base: fk
+        };
+    }
+
+    /**
+     * Generator that analytically skips all `v` trailing zeros of F_N in base F_k
+     * and streams the significant digits { position: v + i, digit } one by one!
+     */
+    *gStreamSignificantDigits(nIndex, k_base_index = 13n, maxDigits = 8) {
+        for (let d = 1; d <= maxDigits; d++) {
+            const res = this.gTrimAndStream(nIndex, k_base_index, d);
+            yield {
+                position: res.trimmedZeros + d - 1,
+                trimmedZeros: res.trimmedZeros,
+                digit: res.significantDigits[d - 1]
+            };
+        }
+    }
+
+    /**
+     * Computes the Universal G-adic Signature S_inf in base F_k:
+     *   S_inf = sum_{m=0}^{floor((D-1)/2)} ((2m-1)!!)^2 / (4^m * (2m+1)!) * 5^m * F_k^(2m) (mod F_k^D)
+     * This is the universal asymptotic digit stream right after the trailing zeros as v -> infinity.
+     */
+    gUniversalSignature(k_base_index = 13n, numDigits = 8) {
+        const k = BigInt(k_base_index);
+        const D = Number(numDigits);
+        const fk = this._cpuFib(k);
+        // Evaluate at q = F_k^D where 2*v > D so all D digits are 100% locked into S_inf
+        const res = this.gTrimAndStream(k * (fk ** BigInt(D)), k, D);
+        return {
+            k,
+            base: fk,
+            digits: res.significantDigits,
+            residue: res.trimmedResidue
+        };
+    }
+
+    /**
+     * Analytically maps the 3 G-adic zones of F_N in base F_k (for N = k * u * F_k^(v-1)):
+     *   - Zone 1 [0 .. v-1]      (length = v):   Trailing Zeros
+     *   - Zone 2 [v .. 3v-1]     (length = 2*v): Frozen Universal Signature (u * S_inf)
+     *   - Zone 3 [3v .. infinity]                Post-Signature Innovation Boundary
+     * Also extracts the "Latest Addition to the Signature" (the pair of digits at [3v-2, 3v-1]
+     * newly locked at step v) AND skips both the v zeros and 2v signature digits to compute
+     * the post-signature innovation deviation at 3v in O(1)!
+     */
+    gAnalyzeBoundaries(nIndex, k_base_index = 13n) {
+        const N = BigInt(nIndex);
+        const k = BigInt(k_base_index);
+        const fk = this._cpuFib(k);
+        const v = this.gValuation(N, k);
+        if (v === 0) {
+            return {
+                zeroBoundary: 0,
+                signatureLength: 0,
+                innovationBoundary: 0,
+                latestSignatureAddition: [],
+                postSignatureFirstDiff: null
+            };
+        }
+
+        const q = N / k;
+        const u = q / (fk ** BigInt(v - 1));
+        const signatureLength = 2 * v;
+        const innovationBoundary = 3 * v;
+
+        // Latest addition to the signature at step v is the pair at offset [2v-2, 2v-1] of S_inf
+        // (for small/medium v we can read it directly from S_inf; for huge v we also know the O(1) innovation diff!)
+        let latestSignatureAddition = null;
+        if (signatureLength <= 64) {
+            const sig = this.gUniversalSignature(k, signatureLength).digits;
+            latestSignatureAddition = [sig[signatureLength - 2], sig[signatureLength - 1]];
+        }
+
+        // O(1) Analytical Jump to the Innovation Boundary (index = 3v, skipping v zeros + 2v sig digits!):
+        // From the Vieta-Chebyshev expansion: (S(q) - u * S_inf) / F_k^(2v) === (-1)^((q-1)/2) * (-5/24) * u^3 (mod F_k^2)
+        const mod2 = fk * fk;
+        const signParity = ((q - 1n) / 2n) % 2n === 0n ? 1n : -1n;
+        const uMod = u % mod2;
+        const u3 = (((uMod * uMod) % mod2) * uMod) % mod2;
+        const inv24 = this.modInverse(24n % mod2, mod2);
+        const rawDiff = (signParity * -5n * u3 * inv24) % mod2;
+        const diffResidue = (rawDiff + mod2) % mod2;
+        const postSignatureDeviationDigits = [diffResidue % fk, diffResidue / fk];
+
+        return {
+            zeroBoundary: v,                  // Where trailing zeros end & signature begins (index v)
+            signatureLength,                  // Exact length of frozen signature = 2*v (twice the zero count!)
+            innovationBoundary,               // Where frozen signature ends & new digits begin (index 3*v)
+            latestSignatureAddition,          // The 2 new signature digits locked at [3v-2, 3v-1]
+            postSignatureDeviationDigits      // O(1) deviation (S(q) - S_inf)/F_k^(2v) starting at index 3*v
+        };
     }
 }
 
@@ -1038,6 +1696,34 @@ export class BaseTensor {
     legacyGDiv(other, options = {}) {
         return this.pbaGoldenDiv(other, options);
     }
+
+    mwnAdic(baseVal = 5, numDigits = 8, options = {}) {
+        return this.api.mwnAdic(this, baseVal, numDigits, options);
+    }
+
+    gAdic(kBaseIndex = 5, numDigits = 7, options = {}) {
+        return this.api.gAdic(this, kBaseIndex, numDigits, options);
+    }
+
+    pAdic(pBase = 5, numDigits = 7, options = {}) {
+        return this.api.pAdic(this, pBase, numDigits, options);
+    }
+
+    mwnPisanoMod(mBaseIndex = 5, options = {}) {
+        return this.api.mwnPisanoMod(this, mBaseIndex, options);
+    }
+
+    pisanoMod(mBaseIndex = 5, options = {}) {
+        return this.api.mwnPisanoMod(this, mBaseIndex, options);
+    }
+
+    gMod(mBaseIndex = 5, options = {}) {
+        return this.api.mwnPisanoMod(this, mBaseIndex, options);
+    }
+
+    gmod(mBaseIndex = 5, options = {}) {
+        return this.api.mwnPisanoMod(this, mBaseIndex, options);
+    }
 }
 
 export class IntTensor extends BaseTensor {
@@ -1134,7 +1820,22 @@ export class IntTensor extends BaseTensor {
         return this.api.mwnGoldenDivide(this, other, options);
     }
 
+    async toDigits(numDigits = null, inputs = {}) {
+        const res = await this.compute(inputs);
+        let arr = res;
+        if (res && res.data) arr = res.data;
+        else if (Array.isArray(res) && res.length > 0 && typeof res[0] === 'object') {
+            arr = res[0].results || res[0][Object.keys(res[0])[0]] || res[0];
+        }
+        const count = numDigits !== null ? Number(numDigits) : (this.adicDigits || this.api.builder.options.limbCount || 8);
+        return Array.from(arr.slice(0, count), x => BigInt(x));
+    }
+
     async toBigInt(inputs = {}) {
+        if (this.adicBase) {
+            const digits = await this.toDigits(this.adicDigits, inputs);
+            return this.api.reconstructAdic(digits, this.adicBase);
+        }
         const res = await this.compute(inputs);
         return this.api._extractBigInt(res, false, this.isPBA);
     }

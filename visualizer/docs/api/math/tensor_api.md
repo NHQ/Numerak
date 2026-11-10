@@ -93,3 +93,8 @@ Tensors also support direct method chaining for the standard math API:
 - `tensor.matMul(other)`
 - `tensor.T()` (Transpose)
 - `tensor.round()`, `tensor.floor()`, `tensor.ceil()`
+
+## Analytical & Adic Methods
+
+For modular Fibonacci reductions (`pisanoMod`), $G$-adic and $p$-adic digit expansions (`gAdic`, `pAdic`), Superpower Tower evaluation (`gTowerMod`), analytical trailing-zero valuations (`gValuation`), zero-horizon trimming (`gTrimAndStream`), and structural boundary analysis (`gAnalyzeBoundaries`), see the [Analytical & Adic API](/api/math/analytical_adic).
+

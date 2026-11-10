@@ -1,104 +1,120 @@
-# Numerak GPU Fuzz-Testing & Development Guide
+# Testing & Development Guide
 
-This document outlines the architecture, methodology, and best practices for testing and developing custom WebGPU kernels within the Numerak engine.
-
-## 1. The Core Architecture
-
-Numerak is designed as a **dynamic, just-in-time (JIT) kernel synthesizer**. Instead of hand-writing monolithic WebGPU shaders for every possible mathematical operation, the engine stitches together modular pieces of logic at runtime.
-
-The testing harness relies on four core pillars:
-
-1. **The Engine (`engine_v2.js` & `GraphCompiler.js`)**
-   Orchestrates memory (buffers) and dynamically compiles a unified WGSL kernel based on the requested standard libraries and user-defined compute nodes.
-2. **The Standard Library (`engine/wgsl_libs/`)**
-   A suite of highly optimized, fixed-width arbitrary precision (MWN - Multi-Word Number) mathematical operations (e.g., `mwn_add.wgsl`, `mwn_multiply.wgsl`).
-3. **The Data Generator (`test_data_generator.js`)**
-   A utility that generates large, randomized batches of `MultiWordNumber` objects to serve as fuzz-testing input data.
-4. **The CPU Validator (`multi_word_number.js`)**
-   A JavaScript implementation of arbitrary precision mathematics powered by `BigInt`. This serves as the infallible "ground truth" to validate the GPU's output.
+This guide covers running tests and benchmarks in Numerak, writing high-level API and GPU kernel tests, and working with the WGSL standard library.
 
 ---
 
-## 2. Writing a Robust Fuzz Test
+## 1. Running Tests
 
-The goal of a robust test is to mathematically prove a GPU kernel works by blasting it with thousands of randomized inputs and comparing the results against native CPU calculations.
+Numerak uses a unified WebGPU runtime (`runtime_init.js`) that runs standalone in **Node.js** via native Dawn bindings (`webgpu` npm package) and in the **Browser** via `navigator.gpu`. No background HTTP or WebSocket server is required for standard development and testing.
 
-*(Reference `tests/engine_v2/graph_chain_test.js` for the complete implementation of this pattern.)*
+### Standalone Node.js Execution (Recommended)
 
-### Step 1: Use the NumerakGraph Builder API
-Do **not** write bespoke `Process` wrapper classes inside your test files. Instead, use the high-level Builder API which automatically leverages the Standard Library.
-```javascript
-const { NumerakGraph, Numerak } = await import('../../numerak.js');
-const builder = new NumerakGraph();
+Any test or benchmark script that imports `NumerakMathAPI` (`math_api.js`), `Numerak` (`numerak.js`), or `getOrInitRuntime` (`runtime_init.js`) can be executed directly with `node`:
 
-// Chain nodes together!
-const sum_out = builder.add(builder.input('fuzz_a'), builder.input('fuzz_b'));
-const final_out = builder.fpMultiply(sum_out, builder.input('fuzz_c'));
+```bash
+# Run G-adic, p-adic, Superpower Tower, and boundary analysis test suite
+node tests/repl/test_gadic_vs_padic.js
 
-const graph = builder.nodes;
-const finalOutputId = final_out.id;
+# Run WebGPU MWN Golden Division (gDiv) vs standard MWN division benchmark
+node tests/webgpu/mwn_golden_divide_benchmark_test.js
+
+# Run LMT and Banded Lucas Multiplication test suite
+node tests/repl/test_lmt_and_banded_mul_api.js
+
+# Run Golden Multiplication (gMul) API test suite
+node tests/repl/test_golden_mul_api.js
 ```
 
-### Step 2: Understanding Positional I/O Mapping (Under the Hood)
-When the Builder API constructs the `graph`, it generates JSON objects using a strict positional array syntax. The Engine uses this array order to map external memory buffers (`fuzz_a`) to the Process's internal bindings (`input_0`, `input_1`).
-```javascript
-{
-    id: 'fpMultiply_0',
-    process: 'MWNFPMultiplyProcess',
-    inputs: ['add_0_out', 'fuzz_c'], // Maps 'add_0_out' to input_0, 'fuzz_c' to input_1
-    outputs: 'fpMultiply_0_out'      // Maps internal output_0 to 'fpMultiply_0_out'
-}
+### Interactive CLI REPL
+
+To experiment interactively with tensors, GPU `gMul`/`gDiv`, or `gAdic` methods from the terminal:
+
+```bash
+node repl.js
 ```
-*Note: Always use Arrays for `inputs` and Strings for `outputs`.*
 
-### Step 3: Format the Inputs
-The WebGPU engine expects flat `Uint32Array` buffers. If your data generator gives you an array of `MultiWordNumber` objects, you must flatten them into a single contiguous array where each job's limbs are appended sequentially.
+Example session inside `repl.js`:
+```javascript
+numerak> await N.int(144n).gMul(N.int(233n)).toBigInt()
+33552n
+numerak> N.gAdic([5n, 1n, 0n, 1n], 5n, 7).digits
+[ 1n, 2n, 3n, 1n, 3n, 0n, 1n ]
+```
 
-### Step 4: The Validation Loop
-After the engine returns the result buffer, slice it into individual `LIMB_COUNT` arrays, reconstruct `MultiWordNumber` objects from them, and use `.compareTo()` against your CPU calculated answers.
+### Browser Harness (Optional)
 
-> [!WARNING]  
-> **The Overflow Boundary Rule**  
-> The GPU standard library implements *fixed-width* arithmetic (e.g., if you add two 256-bit numbers and it overflows, it drops the final carry). However, the CPU `MultiWordNumber` class is dynamically sized; it will push an extra limb to preserve the carry. 
-> **To validate correctly, you must truncate the CPU's overflow limb before comparing.**
-> ```javascript
-> if (cpu_result.limbs.length > LIMB_COUNT) {
->     cpu_result.limbs.length = LIMB_COUNT;
-> }
-> cpu_result.normalize();
-> ```
-
----
-
-## 3. How to Run Tests
-
-Numerak supports several testing methodologies ranging from local Node.js REPLs to full browser-based WebGPU VMs.
-
-### Method A: The Node.js REPL
-For testing high-level mathematics, AST synthesis, or purely CPU-bound logic, you can use the Node.js REPL environment. 
-- Example: `node tests/repl/api_new_methods_test.js`
-
-### Method B: The Browser-Based WebGPU VM
-Because WebGPU requires a browser context, Numerak tests are often executed within a live, non-headless browser VM connected to a local WebSocket server.
-
-1. **Start the WebSocket Server:**
-   Run `node socket_server.js` (or your equivalent server script). This spins up a local server on port `8080`.
-2. **Open the VM Environment:**
-   Navigate your actual browser to `http://localhost:8080/webgpu_test.html` (or the respective test HTML). Keep this window open; this is the live VM executing your commands.
-3. **Dispatch the Test Script (Bash Pipeline):**
-   Use `curl` to pipe your test script to the server, which forwards it to the open browser VM. Use `base64` to safely encode the payload. 
-   You can also pipe the output through `grep` to filter for specific logs or success states:
+For profiling shaders in Chrome DevTools or testing inside a browser context:
+1. Start the local static/WebSocket server: `node socket_server.js` (listens on port `8080`).
+2. Open `http://localhost:8080/webgpu_test.html` in a WebGPU-capable browser.
+3. Dispatch a script to the browser session if needed:
    ```bash
-   base64 -i Numerak/tests/engine_v2/robust_mwn_test.js | curl -s -d @- -X POST "http://localhost:8080/run" | grep -E "\[SUCCESS\]|\[ERROR\]"
+   base64 -i tests/webgpu/mwn_golden_divide_benchmark_test.js | curl -s -d @- -X POST http://localhost:8080/run
    ```
-4. **View Results:**
-   The CLI (via the `curl` response) will stream the output directly from the browser VM.
 
 ---
 
-## 4. Development Best Practices & Gotchas
+## 2. Architecture of the Test Harness
 
-*   **WGSL Reserved Keywords:** WGSL is incredibly strict. Do **not** use names like `target`, `matrix`, `vec`, or `color` for your storage buffer bindings. If a script mysteriously fails with `[Invalid ShaderModule]`, check your binding names.
-*   **Struct Dependencies (`GraphCompiler.js`):** If you add a new library function that returns a custom type (like `DoubleMWN`), that `struct` must be explicitly defined globally at the top of the WGSL string inside `GraphCompiler._generateWGSL()`. The standard library files do *not* carry their own struct definitions.
-*   **Dynamic Scaling (`DOUBLE_LIMB_COUNT`):** The Numerak Engine supports dynamic `LIMB_COUNT` sizing at runtime via configuration options (e.g., `new window.NumerakEngineV2(runtime, { limbCount: 16, fpBits: 256 })`). Standard libraries **must never** use hardcoded array bounds (like `array<u32, 16>`). For intermediate double-width calculations, always use the dynamically injected WGSL constant `const DOUBLE_LIMB_COUNT: u32 = LIMB_COUNT * 2u;` to parameterize your array sizes. All complex fixed-point and modular standard libraries (`mwn_fp_multiply`, `mwn_mod_exp`, etc.) have been updated to adhere to this standard.
-*   **Module Caching:** If you update core CPU JS files (like `test_data_generator.js`), the browser environment may aggressively cache the old ES6 module. If you see impossible mathematical discrepancies during development, refresh the browser window connected to the WebSocket server.
+The execution and verification stack consists of four components:
+
+1. **High-Level Math & Analytical API (`math_api.js`)**:
+   Provides chainable `IntTensor` and `FPTensor` operations (`gMul`, `gDiv`, `gmt`, `lmt`, `add`, `mul`) backed by WebGPU dispatches, alongside CPU-based analytical methods (`gAdic`, `pAdic`, `pisanoMod`, `gTowerMod`, `gValuation`, `gTrimAndStream`, `gAnalyzeBoundaries`).
+2. **Engine & JIT Graph Compiler (`engine_v2.js` & `engine/GraphCompiler.js`)**:
+   Manages GPU buffers, caches compiled `GPUComputePipeline` instances across dispatches, and stitches WGSL standard library dependencies into a single compute shader.
+3. **WGSL Standard Library (`engine/wgsl_libs/` & `wgsl/`)**:
+   Contains fixed-width arbitrary-precision (MWN) operations (`mwn_add.wgsl`, `mwn_multiply.wgsl`, `mwn_divide.wgsl`, `mwn_golden_multiply.wgsl`, `mwn_golden_divide.wgsl`, `mwn_gmt.wgsl`, `mwn_lmt.wgsl`).
+4. **Reference Validators (`BigInt` & `multi_word_number.js`)**:
+   Native JavaScript `BigInt` arithmetic and `MultiWordNumber` serve as ground-truth references for verifying GPU outputs and Remainder identities ($Q \times B + R = A$).
+
+---
+
+## 3. Writing Tests
+
+### High-Level `NumerakMathAPI` Tests
+
+For most mathematical and kernel features, write tests against `NumerakMathAPI`:
+
+```javascript
+import { NumerakMathAPI } from '../../math_api.js';
+
+const N = new NumerakMathAPI(null, { limbCount: 16, fpBits: 128 });
+
+const a = (1n << 220n) + 123456789n;
+const b = (1n << 95n) + 98765n;
+
+// Execute Golden Shift Division on the GPU
+const { quotient, remainder } = await N.int(a).gDiv(N.int(b), { withRemainder: true });
+const qVal = await quotient.toBigInt();
+const rVal = await remainder.toBigInt();
+
+console.assert(qVal === a / b, 'Quotient mismatch');
+console.assert(rVal === a % b, 'Remainder mismatch');
+```
+
+### Low-Level `NumerakGraph` Fuzz Tests
+
+When testing raw graph nodes directly via `NumerakGraph`:
+
+```javascript
+import { NumerakGraph } from '../../numerak.js';
+import { getOrInitRuntime } from '../../runtime_init.js';
+
+const runtime = await getOrInitRuntime({ limbCount: 16, fpBits: 128 });
+const builder = new NumerakGraph({ limbCount: 16, fpBits: 128 });
+
+const sumNode = builder.add(builder.input('a'), builder.input('b'));
+const outNode = builder.fpMultiply(sumNode, builder.input('c'));
+```
+
+> [!NOTE]
+> **Fixed-Width Overflow Behavior**
+> GPU MWN kernels operate on a fixed number of 32-bit limbs (`LIMB_COUNT`). When comparing against unbounded CPU `BigInt` or `MultiWordNumber` references on inputs that intentionally overflow `LIMB_COUNT * 32` bits, mask the reference result modulo $2^{32 \cdot \text{LIMB\_COUNT}}$.
+
+---
+
+## 4. WGSL Development Guidelines
+
+- **Reserved Identifiers**: WGSL reserves identifiers such as `target`, `matrix`, `vec`, and `color`. Avoid using them for buffer bindings or local variable names.
+- **Dynamic Limb Sizing (`LIMB_COUNT` & `DOUBLE_LIMB_COUNT`)**: Never hardcode limb array sizes (such as `array<u32, 16>`) inside `engine/wgsl_libs/`. Use the compiler-injected constants `LIMB_COUNT` and `DOUBLE_LIMB_COUNT` so kernels adapt automatically to runtime precision settings.
+- **Pre-Transformed Input Reuse**: Operations like `gMul` and `gDiv` inspect whether inputs already carry pre-computed LMT/GMT metadata (or accept `{ aIsGMT: true, bIsLMT: true }` options) to skip redundant basis transforms across chained dispatches.

@@ -1,20 +1,33 @@
 // Numerak/runtime_init.js
 import { load_wgsl_stdlib } from './engine/wgsl_stdlib.js';
 
-const consoleContainer = document.getElementById('console');
+const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+const consoleContainer = isBrowser ? document.getElementById('console') : null;
 
 function logToConsole(message, type = 'log') {
-    const el = document.createElement('div');
-    el.className = `log-${type}`;
-    el.textContent = `> ${message}`;
-    consoleContainer.appendChild(el);
-    console[type] ? console[type](message) : console.log(message);
+    if (consoleContainer && isBrowser) {
+        const el = document.createElement('div');
+        el.className = `log-${type}`;
+        el.textContent = `> ${message}`;
+        consoleContainer.appendChild(el);
+    }
+    if (type === 'error') {
+        console.error(message);
+    } else if (type === 'warn') {
+        console.warn(message);
+    } else if (!isBrowser && process.env.NUMERAK_VERBOSE) {
+        console.log(message);
+    } else if (isBrowser) {
+        console[type] ? console[type](message) : console.log(message);
+    }
 }
 
 export const runtime = {
     device: null,
     pipelines: {},
     wgsl_libs: {}, // This will be populated by the loader
+    engineCache: {},
+    platform: isBrowser ? 'browser' : 'node',
     log: logToConsole,
     compare: function(a, b) {
         if (a.length !== b.length) return false;
@@ -25,38 +38,95 @@ export const runtime = {
     }
 };
 
-export async function initWebGPU(runtime) {
-    if (runtime.device) return true;
-    logToConsole('Initializing WebGPU...', 'info');
-    try {
-        if (!navigator.gpu) {
-            throw new Error("WebGPU not supported on this browser.");
-        }
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-        if (!adapter) {
-            throw new Error("No appropriate GPUAdapter found.");
-        }
-        
-        runtime.device = await adapter.requestDevice({
-            requiredLimits: {
-                maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize,
-                maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage
-            }
-        });
+let initPromise = null;
 
-        // Load the entire WGSL standard library
-        runtime.wgsl_libs = await load_wgsl_stdlib();
-        
-        logToConsole(`WebGPU device initialized. Max storage buffers per stage: ${runtime.device.limits.maxStorageBuffersPerStage}`, 'success');
+export async function initWebGPU(targetRuntime = runtime, options = {}) {
+    if (targetRuntime.device && Object.keys(targetRuntime.wgsl_libs || {}).length > 0) {
         return true;
-    } catch (e) {
-        logToConsole(`Fatal Error Initializing WebGPU: ${e.message}`, 'error');
-        return false;
     }
+    if (targetRuntime === runtime && initPromise) {
+        return initPromise;
+    }
+
+    const doInit = async () => {
+        logToConsole('Initializing WebGPU...', 'info');
+        try {
+            const platform = options.platform || (isBrowser ? 'browser' : 'node');
+            targetRuntime.platform = platform;
+
+            let gpuProvider = null;
+            if (platform === 'browser' || (typeof navigator !== 'undefined' && navigator.gpu && platform !== 'node')) {
+                if (typeof navigator === 'undefined' || !navigator.gpu) {
+                    throw new Error("WebGPU not supported on this browser.");
+                }
+                gpuProvider = navigator.gpu;
+            } else {
+                const webgpuModule = await import('webgpu');
+                if (webgpuModule.globals) {
+                    Object.assign(globalThis, webgpuModule.globals);
+                }
+                gpuProvider = webgpuModule.create([]);
+            }
+
+            targetRuntime.gpuProvider = gpuProvider;
+            const adapter = await gpuProvider.requestAdapter({ powerPreference: "high-performance" });
+            if (!adapter) {
+                throw new Error("No appropriate GPUAdapter found.");
+            }
+            targetRuntime.adapter = adapter;
+            
+            const requiredLimits = {};
+            if (adapter.limits) {
+                if (adapter.limits.maxComputeWorkgroupStorageSize) {
+                    requiredLimits.maxComputeWorkgroupStorageSize = adapter.limits.maxComputeWorkgroupStorageSize;
+                }
+                if (adapter.limits.maxStorageBuffersPerShaderStage) {
+                    requiredLimits.maxStorageBuffersPerShaderStage = adapter.limits.maxStorageBuffersPerShaderStage;
+                }
+            }
+
+            targetRuntime.device = await adapter.requestDevice({ requiredLimits });
+
+            // Ensure readback helper is attached to any custom runtime object
+            if (typeof targetRuntime.readback !== 'function') {
+                targetRuntime.readback = runtime.readback.bind(targetRuntime);
+            }
+            if (typeof targetRuntime.log !== 'function') {
+                targetRuntime.log = logToConsole;
+            }
+
+            // Load the entire WGSL standard library
+            targetRuntime.wgsl_libs = await load_wgsl_stdlib();
+            
+            logToConsole(`WebGPU device initialized (${platform}).`, 'success');
+            return true;
+        } catch (e) {
+            logToConsole(`Fatal Error Initializing WebGPU: ${e.message}`, 'error');
+            initPromise = null;
+            return false;
+        }
+    };
+
+    if (targetRuntime === runtime) {
+        initPromise = doInit();
+        return initPromise;
+    }
+    return doInit();
+}
+
+export async function getOrInitRuntime(customRuntime = null, options = {}) {
+    const target = customRuntime || runtime;
+    if (!target.device || !target.wgsl_libs || Object.keys(target.wgsl_libs).length === 0) {
+        const ok = await initWebGPU(target, options);
+        if (!ok) {
+            throw new Error("Failed to initialize WebGPU runtime.");
+        }
+    }
+    return target;
 }
 
 runtime.readback = async function(bufferToRead, outputType = Uint32Array) {
-    const { device } = runtime;
+    const { device } = this || runtime;
     if (!device) {
         throw new Error("Device not initialized for readback.");
     }
@@ -69,7 +139,9 @@ runtime.readback = async function(bufferToRead, outputType = Uint32Array) {
 
     commandEncoder.copyBufferToBuffer(bufferToRead, 0, readbackBuffer, 0, bufferToRead.size);
     device.queue.submit([commandEncoder.finish()]);
-    await device.queue.onSubmittedWorkDone();
+    if (typeof device.queue.onSubmittedWorkDone === 'function') {
+        await device.queue.onSubmittedWorkDone();
+    }
 
     await readbackBuffer.mapAsync(GPUMapMode.READ);
     const resultData = readbackBuffer.getMappedRange().slice(0);
@@ -78,3 +150,4 @@ runtime.readback = async function(bufferToRead, outputType = Uint32Array) {
 
     return new outputType(resultData);
 };
+

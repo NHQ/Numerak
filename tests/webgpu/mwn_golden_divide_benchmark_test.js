@@ -1,19 +1,31 @@
 // tests/webgpu/mwn_golden_divide_benchmark_test.js
 // Validates PBA-Free MWN Golden Shift Division (gDiv / gdiv) against BigInt and
 // benchmarks its performance directly against Standard MWN Division (MWNDivideProcess).
+// Can be executed directly via: node tests/webgpu/mwn_golden_divide_benchmark_test.js
 
-test.log("=== MWN Golden Shift Division (gDiv) vs Standard MWN Division Benchmark ===");
+const isNode = typeof window === 'undefined';
+const testObj = (typeof test !== 'undefined') ? test : {
+    log: (msg) => console.log(msg),
+    pass: (msg) => console.log(`[PASS] ${msg}`),
+    fail: (msg) => { console.error(`[FAIL] ${msg}`); process.exitCode = 1; }
+};
+
+testObj.log("=== MWN Golden Shift Division (gDiv) vs Standard MWN Division Benchmark ===");
 
 try {
-    const { NumerakGraph, Numerak } = await import('./numerak.js');
-    const { load_wgsl_stdlib } = await import('./engine/wgsl_stdlib.js?t=' + Date.now());
-    const { MWNGoldenDivideProcess } = await import('./engine/processes/MWNGoldenDivideProcess.js?t=' + Date.now());
-    const { MWNDivideProcess } = await import('./engine/processes/MWNDivideProcess.js?t=' + Date.now());
-    window.processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
-    window.processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
-    window.processRegistry.register('MWNDivideProcess', MWNDivideProcess);
-    runtime.wgsl_libs = await load_wgsl_stdlib();
-    runtime.engineCache = {};
+    const rootPrefix = isNode ? '../../' : './';
+    const { NumerakGraph, Numerak, getOrInitRuntime } = await import(rootPrefix + 'numerak.js');
+    const { processRegistry } = await import(rootPrefix + 'engine/ProcessRegistry.js');
+    const { load_wgsl_stdlib } = await import(rootPrefix + 'engine/wgsl_stdlib.js' + (isNode ? '' : '?t=' + Date.now()));
+    const { MWNGoldenDivideProcess } = await import(rootPrefix + 'engine/processes/MWNGoldenDivideProcess.js' + (isNode ? '' : '?t=' + Date.now()));
+    const { MWNDivideProcess } = await import(rootPrefix + 'engine/processes/MWNDivideProcess.js' + (isNode ? '' : '?t=' + Date.now()));
+    processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
+    processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
+    processRegistry.register('MWNDivideProcess', MWNDivideProcess);
+
+    const activeRuntime = await getOrInitRuntime(typeof runtime !== 'undefined' ? runtime : null);
+    activeRuntime.wgsl_libs = await load_wgsl_stdlib();
+    activeRuntime.engineCache = {};
 
     // Helper: Build Fibonacci lookup table up to maxN in BigInt
     function buildFibTables(maxN) {
@@ -82,7 +94,7 @@ try {
     // -------------------------------------------------------------------------
     // PART 1: Functional Correctness & Edge Cases (Exact & Remainder Divisions)
     // -------------------------------------------------------------------------
-    test.log("\n--- Part 1: Functional Correctness & Remainder Verification ---");
+    testObj.log("\n--- Part 1: Functional Correctness & Remainder Verification ---");
     const unitCases = [
         { name: "Exact Small (286 / 11 = 26)", a: 286n, b: 11n, limbCount: 8, maxBins: 256 },
         { name: "With Remainder (300 / 11 = 27 rem 3)", a: 300n, b: 11n, limbCount: 8, maxBins: 256 },
@@ -105,31 +117,31 @@ try {
         // Mode 0: A (MWN) / B (MWN) -> automatic default when neither input is transformed
         const gQ0 = new NumerakGraph({ limbCount: tc.limbCount, fpBits: 128, maxBins: tc.maxBins });
         const outQ0 = gQ0.gDiv(gQ0.input('a'), gQ0.input('b'), { maxBins: tc.maxBins });
-        const resQ0Buf = await Numerak.compute(runtime, gQ0, { a: inputA, b: inputB }, 1, outQ0.id);
+        const resQ0Buf = await Numerak.compute(activeRuntime, gQ0, { a: inputA, b: inputB }, 1, outQ0.id);
         const actualQ0 = mwnToBigInt(resQ0Buf, outQ0.id, tc.limbCount);
 
         // Mode 2: A (MWN) / B.gmt() (GMT) -> automatic when B is transformed
         const gQ2 = new NumerakGraph({ limbCount: tc.limbCount, fpBits: 128, maxBins: tc.maxBins });
         const outQ2 = gQ2.gDiv(gQ2.input('a'), gQ2.input('b_gmt'), { maxBins: tc.maxBins, isGMTB: true });
-        const resQ2Buf = await Numerak.compute(runtime, gQ2, { a: inputA, b_gmt: inputBGMT }, 1, outQ2.id);
+        const resQ2Buf = await Numerak.compute(activeRuntime, gQ2, { a: inputA, b_gmt: inputBGMT }, 1, outQ2.id);
         const actualQ2 = mwnToBigInt(resQ2Buf, outQ2.id, tc.limbCount);
 
         // Mode 3: A.gmt() (GMT) / B.gmt() (GMT) -> automatic when both A and B are transformed
         const gQ3 = new NumerakGraph({ limbCount: tc.limbCount, fpBits: 128, maxBins: tc.maxBins });
         const outQ3 = gQ3.gDiv(gQ3.input('a_gmt'), gQ3.input('b_gmt'), { maxBins: tc.maxBins, isGMTA: true, isGMTB: true });
-        const resQ3Buf = await Numerak.compute(runtime, gQ3, { a_gmt: inputAGMT, b_gmt: inputBGMT }, 1, outQ3.id);
+        const resQ3Buf = await Numerak.compute(activeRuntime, gQ3, { a_gmt: inputAGMT, b_gmt: inputBGMT }, 1, outQ3.id);
         const actualQ3 = mwnToBigInt(resQ3Buf, outQ3.id, tc.limbCount);
 
         // Remainder via Mode 0 (Direct MWN)
         const gR = new NumerakGraph({ limbCount: tc.limbCount, fpBits: 128, maxBins: tc.maxBins });
         const outR = gR.gDiv(gR.input('a'), gR.input('b'), { maxBins: tc.maxBins, return_remainder: 1 });
-        const resRBuf = await Numerak.compute(runtime, gR, { a: inputA, b: inputB }, 1, outR.id);
+        const resRBuf = await Numerak.compute(activeRuntime, gR, { a: inputA, b: inputB }, 1, outR.id);
         const actualR = mwnToBigInt(resRBuf, outR.id, tc.limbCount);
 
         if (actualQ0 === expectedQ && actualQ2 === expectedQ && actualQ3 === expectedQ && actualR === expectedR) {
-            test.pass(`${tc.name}: Q=${actualQ0} (MWN/MWN, MWN/GMT, GMT/GMT all match), R=${actualR}`);
+            testObj.pass(`${tc.name}: Q=${actualQ0} (MWN/MWN, MWN/GMT, GMT/GMT all match), R=${actualR}`);
         } else {
-            test.fail(`${tc.name}: Expected Q=${expectedQ}, R=${expectedR}, got Q0=${actualQ0}, Q2=${actualQ2}, Q3=${actualQ3}, R=${actualR}`);
+            testObj.fail(`${tc.name}: Expected Q=${expectedQ}, R=${expectedR}, got Q0=${actualQ0}, Q2=${actualQ2}, Q3=${actualQ3}, R=${actualR}`);
         }
     }
 
@@ -163,9 +175,9 @@ try {
     const summaryRows = [];
 
     for (const tier of tiers) {
-        test.log(`\n--------------------------------------------------------------------------------`);
-        test.log(`>>> ${tier.name} (limbCount = ${tier.limbCount})`);
-        test.log(`--------------------------------------------------------------------------------`);
+        testObj.log(`\n--------------------------------------------------------------------------------`);
+        testObj.log(`>>> ${tier.name} (limbCount = ${tier.limbCount})`);
+        testObj.log(`--------------------------------------------------------------------------------`);
 
         // Construct deterministic large Dividend A and Divisor B
         let valA = (1n << BigInt(tier.dividendBits - 1));
@@ -180,9 +192,9 @@ try {
         const expectedQ = valA / valB;
         const bOrds = toFibonacciOrdinals(valB, F);
 
-        test.log(`Dividend A: ${valA.toString(2).length} bits (${valA.toString(10).length} decimal digits)`);
-        test.log(`Divisor B:  ${valB.toString(2).length} bits (${bOrds.length} Fibonacci ordinals)`);
-        test.log(`Quotient Q: ${expectedQ.toString(2).length} bits (${expectedQ.toString(10).length} decimal digits)`);
+        testObj.log(`Dividend A: ${valA.toString(2).length} bits (${valA.toString(10).length} decimal digits)`);
+        testObj.log(`Divisor B:  ${valB.toString(2).length} bits (${bOrds.length} Fibonacci ordinals)`);
+        testObj.log(`Quotient Q: ${expectedQ.toString(2).length} bits (${expectedQ.toString(10).length} decimal digits)`);
 
         const mwnA = bigIntToMWN(valA, tier.limbCount);
         const mwnB = bigIntToMWN(valB, tier.limbCount);
@@ -206,13 +218,13 @@ try {
         });
 
         // Warmup & BigInt Validation
-        const stdWarmup = await Numerak.compute(runtime, stdGraph, { a: mwnA, b: mwnB }, 1, stdOut.id);
+        const stdWarmup = await Numerak.compute(activeRuntime, stdGraph, { a: mwnA, b: mwnB }, 1, stdOut.id);
         const stdQ = mwnToBigInt(stdWarmup, stdOut.id, tier.limbCount);
 
-        const goldWarmup = await Numerak.compute(runtime, goldGraph, { a: mwnA, b: mwnB }, 1, goldOut.id);
+        const goldWarmup = await Numerak.compute(activeRuntime, goldGraph, { a: mwnA, b: mwnB }, 1, goldOut.id);
         const goldQ = mwnToBigInt(goldWarmup, goldOut.id, tier.limbCount);
 
-        const goldGmtWarmup = await Numerak.compute(runtime, goldGmtGraph, { a: mwnA, b_gmt: gmtB }, 1, goldGmtOut.id);
+        const goldGmtWarmup = await Numerak.compute(activeRuntime, goldGmtGraph, { a: mwnA, b_gmt: gmtB }, 1, goldGmtOut.id);
         const goldGmtQ = mwnToBigInt(goldGmtWarmup, goldGmtOut.id, tier.limbCount);
 
         const stdValid = (stdQ === expectedQ);
@@ -220,43 +232,43 @@ try {
         const goldGmtValid = (goldGmtQ === expectedQ);
 
         if (stdValid) {
-            test.pass(`Standard MWN Divide validation: EXACT MATCH with BigInt (${expectedQ.toString(2).length} bits)`);
+            testObj.pass(`Standard MWN Divide validation: EXACT MATCH with BigInt (${expectedQ.toString(2).length} bits)`);
         } else {
-            test.fail(`Standard MWN Divide MISMATCH! Expected ${expectedQ}, got ${stdQ}`);
+            testObj.fail(`Standard MWN Divide MISMATCH! Expected ${expectedQ}, got ${stdQ}`);
         }
 
         if (goldValid && goldGmtValid) {
-            test.pass(`MWN Golden Divide (A.gDiv(B) & A.gDiv(B.gmt())) validation: EXACT MATCH with BigInt (${expectedQ.toString(2).length} bits)`);
+            testObj.pass(`MWN Golden Divide (A.gDiv(B) & A.gDiv(B.gmt())) validation: EXACT MATCH with BigInt (${expectedQ.toString(2).length} bits)`);
         } else {
-            test.fail(`MWN Golden Divide (gDiv) MISMATCH! Expected ${expectedQ}, got MWN=${goldQ}, GMT=${goldGmtQ}`);
+            testObj.fail(`MWN Golden Divide (gDiv) MISMATCH! Expected ${expectedQ}, got MWN=${goldQ}, GMT=${goldGmtQ}`);
         }
 
         // Benchmark over 10 dispatches
         const ITERS = 10;
         const t0Std = performance.now();
         for (let i = 0; i < ITERS; i++) {
-            await Numerak.compute(runtime, stdGraph, { a: mwnA, b: mwnB }, 1, stdOut.id);
+            await Numerak.compute(activeRuntime, stdGraph, { a: mwnA, b: mwnB }, 1, stdOut.id);
         }
         const stdMs = (performance.now() - t0Std) / ITERS;
 
         const t0Gold = performance.now();
         for (let i = 0; i < ITERS; i++) {
-            await Numerak.compute(runtime, goldGraph, { a: mwnA, b: mwnB }, 1, goldOut.id);
+            await Numerak.compute(activeRuntime, goldGraph, { a: mwnA, b: mwnB }, 1, goldOut.id);
         }
         const goldMs = (performance.now() - t0Gold) / ITERS;
 
         const t0GoldGmt = performance.now();
         for (let i = 0; i < ITERS; i++) {
-            await Numerak.compute(runtime, goldGmtGraph, { a: mwnA, b_gmt: gmtB }, 1, goldGmtOut.id);
+            await Numerak.compute(activeRuntime, goldGmtGraph, { a: mwnA, b_gmt: gmtB }, 1, goldGmtOut.id);
         }
         const goldGmtMs = (performance.now() - t0GoldGmt) / ITERS;
 
         const ratio = (stdMs / goldMs).toFixed(2);
-        test.log(`RESULTS for ${tier.name}:`);
-        test.log(`  - Standard MWN Divide (A.div(B)):          ${stdMs.toFixed(3)} ms / dispatch`);
-        test.log(`  - Golden Divide MWN (A.gDiv(B), No Stage1): ${goldMs.toFixed(3)} ms / dispatch`);
-        test.log(`  - Golden Divide GMT (A.gDiv(B.gmt())):      ${goldGmtMs.toFixed(3)} ms / dispatch`);
-        test.log(`  - Relative Speed (Std / Golden MWN):        ${ratio}x`);
+        testObj.log(`RESULTS for ${tier.name}:`);
+        testObj.log(`  - Standard MWN Divide (A.div(B)):          ${stdMs.toFixed(3)} ms / dispatch`);
+        testObj.log(`  - Golden Divide MWN (A.gDiv(B), No Stage1): ${goldMs.toFixed(3)} ms / dispatch`);
+        testObj.log(`  - Golden Divide GMT (A.gDiv(B.gmt())):      ${goldGmtMs.toFixed(3)} ms / dispatch`);
+        testObj.log(`  - Relative Speed (Std / Golden MWN):        ${ratio}x`);
 
         summaryRows.push({
             tier: tier.name.split(':')[0],
@@ -269,16 +281,19 @@ try {
         });
     }
 
-    test.log("\n==============================================================================================");
-    test.log("                   DIVISION BENCHMARK SUMMARY (gDiv vs Standard MWN)                          ");
-    test.log("==============================================================================================");
-    test.log("| Tier   | Dividend/Divisor | Standard MWN Div | gDiv (Direct MWN) | gDiv (B.gmt()) | Ratio | Valid |");
-    test.log("|--------|------------------|------------------|-------------------|----------------|-------|-------|");
+    testObj.log("\n==============================================================================================");
+    testObj.log("                   DIVISION BENCHMARK SUMMARY (gDiv vs Standard MWN)                          ");
+    testObj.log("==============================================================================================");
+    testObj.log("| Tier   | Dividend/Divisor | Standard MWN Div | gDiv (Direct MWN) | gDiv (B.gmt()) | Ratio | Valid |");
+    testObj.log("|--------|------------------|------------------|-------------------|----------------|-------|-------|");
     for (const r of summaryRows) {
-        test.log(`| ${r.tier.padEnd(6)} | ${r.bits.padEnd(16)} | ${r.stdMs.padEnd(16)} | ${r.goldMs.padEnd(17)} | ${r.goldGmtMs.padEnd(14)} | ${r.ratio.padEnd(5)} | ${r.valid.padEnd(5)} |`);
+        testObj.log(`| ${r.tier.padEnd(6)} | ${r.bits.padEnd(16)} | ${r.stdMs.padEnd(16)} | ${r.goldMs.padEnd(17)} | ${r.goldGmtMs.padEnd(14)} | ${r.ratio.padEnd(5)} | ${r.valid.padEnd(5)} |`);
     }
-    test.log("==============================================================================================\n");
-    test.pass("=== MWN Golden Division Benchmark & BigInt Validation Completed ===");
+    testObj.log("==============================================================================================\n");
+    testObj.pass("=== MWN Golden Division Benchmark & BigInt Validation Completed ===");
+    if (isNode) process.exit(process.exitCode || 0);
 } catch (err) {
-    test.fail(`MWN Golden Divide Test Exception: ${err.message}\n${err.stack}`);
+    testObj.fail(`MWN Golden Divide Test Exception: ${err.message}\n${err.stack}`);
+    if (isNode) process.exit(1);
 }
+
