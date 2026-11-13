@@ -1,100 +1,185 @@
-# Tensor Object API
+# NumerakMathAPI & Tensor Reference
 
-The `MathAPI` (`math_api.js`) provides a higher-level wrapper around the raw `NumerakGraph` node definitions. Instead of manually passing NodeIDs to graph methods, the `Tensor` objects allow for method chaining (e.g., `tensor.add(other).gExp()`).
+The `NumerakMathAPI` (`math_api.js`) provides a deferred, object-oriented tensor abstraction over the WebGPU `NumerakGraph` execution engine. Calling an operation on an `IntTensor` or `FPTensor` appends a process node to an internal computation graph; the WebGPU pipeline is compiled and dispatched when `.compute()`, `.toString()`, `.toBigInt()`, or `.toDigits()` is awaited.
 
-## Initialization & Randomization
+```javascript
+import { NumerakMathAPI } from './math_api.js';
 
----
-
-### `fp(data, options = {})`
-Initializes a new fixed-point tensor from javascript arrays or numbers.
-- **Returns**: `FPTensor`
-
----
-
-### `int(data, options = {})`
-Initializes a new integer tensor.
-- **Returns**: `IntTensor`
+const math = new NumerakMathAPI();
+await math.init();
+```
 
 ---
 
-### `fpRandom(intBits = 1, fracBits = null, minNode = null, maxNode = null)`
-Generates a random fixed-point tensor. If `minNode` and `maxNode` are provided, scales the random output to that range.
-- **Returns**: `FPTensor`
+## Context & Tensor Constructors
+
+### `math.init()`
+Initializes the underlying WebGPU adapter, device, and `NumerakGraph` context. Automatically invoked on first `.compute()` if not called explicitly.
+
+### `math.resetGraph()`
+Clears the active `NumerakGraph` nodes and resets the internal Golden Context (`base = 7`). Called automatically after each terminal `.compute()` / `.toString()` / `.toBigInt()` evaluation.
+
+### `math.setGoldenContext(base)`
+Sets the active $G$-Tower base index $k$ (representing $F_k$) for subsequent `gLog`, `gExp`, `gMul`, and `gAdic` operations.
+
+* **Parameters:**
+  * `base` (`number`): Fibonacci base index $k \ge 3$ (default `7`, where $F_7 = 13$).
+* **Returns:** `NumerakMathAPI` (`this`, chainable).
+
+### `math.int(value, size)`
+Allocates a Multi-Word Number (`MWN`) integer tensor backed by $64 \times 32\text{-bit}$ words (`2048 bits` per batch element).
+
+* **Parameters:**
+  * `value` (`number | BigInt | string | Array<number | BigInt | string>`): Scalar value or array of batch elements. Accepts decimal strings (`"12345"`), hex strings (`"0x1a"`), or `BigInt` literals.
+  * `size` (`number`, optional): Explicit batch size. Inferred from `value.length` when an array is passed (default `1`).
+* **Returns:** `IntTensor`
+
+### `math.fp(value, size)`
+Allocates a Q1024.1024 Fixed-Point tensor (`64` words per element, with the binary point fixed at bit `1024`, word `32`).
+
+* **Parameters:**
+  * `value` (`number | BigInt | string | Array`): Scalar float/string or batch array.
+  * `size` (`number`, optional): Batch size (default `1`).
+* **Returns:** `FPTensor`
 
 ---
 
-### `intRandom(options = {})`
-Generates a random integer tensor based on the current MWN precision limits.
-- **Returns**: `IntTensor`
+## Terminal Evaluation Methods (`BaseTensor`)
 
-## Golden Calculus Methods
+All tensor types inherit from `BaseTensor` and expose the following asynchronous evaluation methods:
 
-These methods bridge the gap between Base-2 mathematical space and Golden Calculus (Fibonacci) space. They operate directly on the `Tensor` objects.
-
----
-
-### `gLog()`
-Computes the Golden Logarithm of the tensor. Converts a raw value into a Golden Ordinal representation (`n_ord`).
-- **Concept**: $gLog(V) \approx \log_\phi(V) - C$
-- **Returns**: `FPTensor`
+| Method | Return Type | Description |
+| :--- | :--- | :--- |
+| `await tensor.compute()` | ` Promise<Uint32Array>` | Compiles and executes the accumulated WebGPU graph, returning the raw $64\text{-word}$ (`Uint32Array`) buffer. |
+| `await tensor.toBigInt()` | `Promise<BigInt \| BigInt[]>` | Evaluates the tensor and reconstructs two's-complement 2048-bit signed `BigInt` values (scalar for `size === 1`, array for `size > 1`). |
+| `await tensor.toString()` | `Promise<string>` | Formats `IntTensor` values as signed base-10 integers and `FPTensor` values as base-10 decimals (up to 8 fractional digits). |
+| `await tensor.toDigits(numDigits)` | `Promise<number[] \| number[][]>` | Extracts packed 32-bit `u32` words from the output buffer (used with `.gAdic()` and `.pAdic()`). |
 
 ---
 
-### `gExp()`
-Computes the Golden Exponent of the tensor. Converts a Golden Ordinal (`n_ord`) back into a raw value in the Base-2 space.
-- **Concept**: $gExp(N) \approx \phi^{N+C} / \sqrt{5}$
-- **Returns**: `FPTensor`
+## Golden Logarithm, Exponential & Tower Projections
+
+### `tensor.gLog(base)` / `tensor.lg(base)`
+Projects an `IntTensor` into a Superpower $G$-Tower representation $[k, e_1, e_2, \dots]$ using greedy Fibonacci base-change and residual extraction.
+
+* **Underlying Process:** `GoldenTowerProcess` (`engine/processes/GoldenTowerProcess.js`)
+* **Parameters:**
+  * `base` (`number`, optional): Base Fibonacci index $k$ (defaults to the active `goldenContext.base`).
+* **Returns:** `IntTensor` containing the packed tower `[k, e_1, e_2, ...]`.
+
+### `tensor.gExp()` / `tensor.gxp()`
+Reconstructs a 2048-bit `IntTensor` from its compressed $G$-Tower array `[k, e_1, e_2, ...]`.
+
+* **Underlying Process:** `GoldenTowerExpandProcess` (`engine/processes/GoldenTowerExpandProcess.js`)
+* **Returns:** `IntTensor`
+
+### `math.fib(n)`
+Computes the exact $n$-th Fibonacci number $F_n$ via binary matrix exponentiation inside a Q1024.1024 fixed-point register.
+
+* **Underlying Process:** `FibonacciProcess` (`engine/processes/FibonacciProcess.js`)
+* **Parameters:**
+  * `n` (`IntTensor | number | BigInt`): Target Fibonacci index.
+* **Returns:** `FPTensor`
 
 ---
 
-### `lg()`
-Calculates the discrete logarithmic scaling property, utilized internally for Matrix Grammar alignments.
-- **Returns**: `Tensor`
+## MWN Golden & Lucas-Shift Arithmetic (`IntTensor`)
+
+These methods execute directly on Multi-Word Numbers (`MWN`), utilizing the bipartite Lucas-shift identity ($F_{r+k} + (-1)^k F_{r-k} = F_r L_k$) and downward Clenshaw Fibonacci recurrences.
+
+### `tensor.gMul(other, base)` / `tensor.goldenMul(other, base)` / `tensor.lucasMul(other, base)`
+Multiplies two 2048-bit integers using the MWN Golden Multiplication pipeline. Operands are projected into active Fibonacci (`gmt`) and Lucas (`lmt`) ordinals on the GPU, convolved via the 2-term Lucas butterfly, and materialized directly into a Multi-Word Number via Clenshaw's recurrence.
+
+* **Underlying Process:** `MWNGoldenMultiplyProcess` (`engine/processes/MWNGoldenMultiplyProcess.js`)
+* **Parameters:**
+  * `other` (`IntTensor | number | BigInt | string`): Multiplier operand.
+  * `base` (`number`, optional): Tower base index $k$ (default `7`).
+* **Returns:** `IntTensor`
+
+### `tensor.gDiv(other)` / `tensor.goldenDiv(other)` / `tensor.lucasDiv(other)`
+Divides `this` by `other` ($\lfloor A / B \rfloor$) using leading-bit index estimation, Lucas-shifted divisor subtraction ($D \cdot L_k = D \cdot F_{k+1} + D \cdot F_{k-1}$), and Clenshaw quotient synthesis directly over MWN registers.
+
+* **Underlying Process:** `MWNGoldenDivideProcess` (`engine/processes/MWNGoldenDivideProcess.js`)
+* **Parameters:**
+  * `other` (`IntTensor | number | BigInt | string`): Divisor operand.
+* **Returns:** `IntTensor` (exact integer quotient $Q = \lfloor A / B \rfloor$).
+
+### `tensor.gmt()`
+Applies the **Golden Matrix Transform** (`GoldenMatrixTransformProcess`) to project MWN integers into bit-packed Fibonacci ordinal masks.
+
+* **Underlying Process:** `GoldenMatrixTransformProcess` (`engine/processes/GoldenMatrixTransformProcess.js`)
+* **Returns:** `IntTensor`
+
+### `tensor.lmt()`
+Applies the **Lucas Matrix Transform** (`LucasMatrixTransformProcess`) to project MWN integers into bit-packed Lucas ($L_k$) ordinal masks.
+
+* **Underlying Process:** `LucasMatrixTransformProcess` (`engine/processes/LucasMatrixTransformProcess.js`)
+* **Returns:** `IntTensor`
+
+```javascript
+const a = math.int(12345678901234567890n);
+const b = math.int(9876543210n);
+
+const q = await a.gDiv(b).toBigInt();
+const prod = await q. map ? null : await math.int(q).gMul(b).toBigInt();
+console.log({ q, prod });
+```
 
 ---
 
-### `gxp()`
-The inverse exponentiation pair for the `lg()` scaling logic.
-- **Returns**: `Tensor`
+## Standard Integer & Fixed-Point Operations
+
+### `IntTensor` Methods
+
+| Method | Underlying Process | Description |
+| :--- | :--- | :--- |
+| `a.add(b)` | `AddProcess` | 2048-bit ripple-carry integer addition ($A + B$). |
+| `a.sub(b)` | `SubProcess` | 2048-bit two's-complement integer subtraction ($A - B$). |
+| `a.mul(b)` | `KaratsubaMultiplyProcess` | Hierarchical Karatsuba integer multiplication ($A \times B$). |
+| `a.mod(m)` | `BarrettReductionProcess` | Modular reduction $A \bmod M$. |
+| `a.modPow(e, m)` | `ModularExponentiationProcess` | Binary modular exponentiation $A^E \bmod M$. |
+| `a.bitwiseAnd(b)` | `BitwiseAndProcess` | Word-parallel 2048-bit bitwise AND ($A \mathbin{\&} B$). |
+| `a.shiftLeft(n)` | `ShiftLeftProcess` | Arbitrary-bit left shift ($A \ll n$). |
+| `a.shiftRight(n)` | `ShiftRightProcess` | Arbitrary-bit logical right shift ($A \gg n$). |
+| `a.gAdic(k, d)` | `MWNAdicProcess` | Base-$F_k$ Hensel / $G$-adic expansion to $d$ digits. See [Analytical & Adic API](./analytical_adic.md). |
+| `a.pAdic(p, d)` | `MWNAdicProcess` | Prime base-$p$ expansion to $d$ digits. See [Analytical & Adic API](./analytical_adic.md). |
+| `a.pisanoMod(m)` | `MWNPisanoModProcess` | Closed-form reflection reduction $F_n \bmod F_m$. See [Analytical & Adic API](./analytical_adic.md). |
+
+### `FPTensor` (Q1024.1024 Fixed-Point) Methods
+
+| Method | Underlying Process | Description |
+| :--- | :--- | :--- |
+| `a.add(b)` | `AddProcess` | Q1024.1024 fixed-point addition. |
+| `a.sub(b)` | `SubProcess` | Q1024.1024 fixed-point subtraction. |
+| `a.mul(b)` | `FPMultiplyProcess` | Full 4096-bit intermediate product shifted back to Q1024.1024. |
+| `a.div(b)` | `FPDivideProcess` | Newton-Raphson reciprocal iteration in Q1024.1024 space. |
+| `a.sqrt()` | `FPSqrtProcess` | Coupled Newton-Raphson inverse square root in Q1024.1024. |
+| `a.sin()` / `a.cos()` | `FPSinProcess` / `FPCosProcess` | High-precision CORDIC / Taylor series trigonometric evaluation. |
+| `a.atan()` | `FPAtanProcess` | Fixed-point arctangent evaluation. |
+| `a.ln()` | `FPLnProcess` | Fixed-point natural logarithm ($\ln x$). |
+| `a.pow(b)` | `FPPowProcess` | Fixed-point exponentiation ($A^B$). |
+| `math.pi()` | `FPPiProcess` | Generates $\pi$ to 1024 fractional bits using the Brent-Salamin AGM algorithm. |
+| `math.e()` | `FPEProcess` | Generates Euler's constant $e$ to 1024 fractional bits. |
 
 ---
 
-### `parseCalculus(matrixString)`
-Takes a string representation of Golden Matrix Grammar (e.g., `"M * (A / B)"`) and synthesizes an executable AST attached to the current Tensor state.
-- **Returns**: Executable `GoldenAST` Node
+## Matrix & Linear Algebra (`FPTensor`)
 
----
+### `math.matrix(2dArray)`
+Flattens a 2D JavaScript array of numbers/strings into a row-major `FPTensor` and attaches `.rows` and `.cols` metadata.
 
-### `goldenMul(other, options = {})`
-Performs multiplication using the sublogarithmic Lucas-Shift megakernel (`lucas_multiply_pipeline`) over Zeckendorf Positional Bit Arrays (PBAs).
-- **Aliases**: `lucasMul(other)`, `lucasMultiply(other)`, `gMul(other)`
-- **Behavior**: Operates like a normal multiplication method for any number (BigInts, integers, Tensors, `GoldenDorf`, or `GoldenObject`). Preserves the existing `mul()` method without overriding it.
-- **Concept**: $A \times B = \sum_i c_i (A \otimes L_{k_i})$ using butterfly shift-accumulate convolution.
-- **Returns**: `IntTensor` (or `GoldenObject` / `GoldenDorf` matching receiver)
+* **Parameters:**
+  * `2dArray` (`Array<Array<number | string>>`): 2D matrix with dimensions $M \times K$.
+* **Returns:** `FPTensor` with `rows = M` and `cols = K`.
 
----
+### `matrixA.matMul(matrixB)`
+Executes an exact Q1024.1024 tiled matrix multiplication $C = A \times B$ for $A \in \mathbb{R}^{M \times K}$ and $B \in \mathbb{R}^{K \times N}$.
 
-### `goldenDiv(other, options = {})`
-Performs division using the sublogarithmic Lucas-Shift megakernel (`lucas_divide_pipeline`) over Zeckendorf Positional Bit Arrays (PBAs).
-- **Aliases**: `lucasDiv(other)`, `lucasDivide(other)`, `gDiv(other)`
-- **Behavior**: Operates like a normal division method for any number (BigInts, integers, Tensors, `GoldenDorf`, or `GoldenObject`). Preserves the existing `div()` method without overriding it.
-- **Concept**: $C = \sum_i c_i (A \otimes L_{k_i}) + R$ via Lucas butterfly shift-and-subtract with deterministic MSB shift alignment.
-- **Returns**: `IntTensor` (or `GoldenObject` / `GoldenDorf` matching receiver, supports `{ withRemainder: true }` on Dorf)
+* **Underlying Process:** `TensorMatMulProcess` (`engine/processes/TensorMatMulProcess.js`)
+* **Returns:** `FPTensor` with `rows = A.rows` and `cols = B.cols`.
 
-## Base Arithmetics
+### `tensor.dot(other)`
+Computes the 1D inner product $\sum_{i=0}^{N-1} A_i B_i$ across two equal-length `FPTensor` vectors.
 
-Tensors also support direct method chaining for the standard math API:
-- `tensor.add(other)`
-- `tensor.sub(other)`
-- `tensor.mul(other)`
-- `tensor.div(other)`
-- `tensor.square()`
-- `tensor.matMul(other)`
-- `tensor.T()` (Transpose)
-- `tensor.round()`, `tensor.floor()`, `tensor.ceil()`
-
-## Analytical & Adic Methods
-
-For modular Fibonacci reductions (`pisanoMod`), $G$-adic and $p$-adic digit expansions (`gAdic`, `pAdic`), Superpower Tower evaluation (`gTowerMod`), analytical trailing-zero valuations (`gValuation`), zero-horizon trimming (`gTrimAndStream`), and structural boundary analysis (`gAnalyzeBoundaries`), see the [Analytical & Adic API](/api/math/analytical_adic).
-
+* **Underlying Process:** `VectorDotProductProcess` (`engine/processes/VectorDotProductProcess.js`)
+* **Returns:** `FPTensor` (scalar, `size = 1`).

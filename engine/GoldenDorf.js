@@ -15,8 +15,8 @@ class GoldenDorf {
     }
 
     static subZeckendorf(rootsA, rootsB) {
-        let a = [...rootsA].sort((x,y) => y - x);
-        let b = [...rootsB].sort((x,y) => y - x);
+        let a = rootsA.map(x => x === 1 ? 2 : x).sort((x,y) => y - x);
+        let b = rootsB.map(x => x === 1 ? 2 : x).sort((x,y) => y - x);
         
         let changed = true;
         while(changed) {
@@ -43,8 +43,8 @@ class GoldenDorf {
                 if (a[i] > targetB) {
                     let n = a[i];
                     a.splice(i, 1);
-                    a.push(n - 1);
-                    if (n - 2 > 0) a.push(n - 2);
+                    a.push(n - 1 === 1 ? 2 : n - 1);
+                    if (n - 2 > 0) a.push(n - 2 === 1 ? 2 : n - 2);
                     foundBorrow = true;
                     break;
                 }
@@ -99,7 +99,7 @@ class GoldenDorf {
      * Expands duplicates (F_n + F_n = F_{n+1} + F_{n-2})
      */
     static reduceZeckendorf(indices) {
-        let arr = [...indices].sort((a, b) => b - a);
+        let arr = indices.map(x => x === 1 ? 2 : x).sort((a, b) => b - a);
         let changed = true;
         
         while (changed) {
@@ -112,7 +112,7 @@ class GoldenDorf {
                     let n = arr[i];
                     arr.splice(i, 2); // Remove both duplicates
                     arr.push(n + 1);
-                    if (n - 2 > 0) arr.push(n - 2);
+                    if (n - 2 > 0) arr.push(n - 2 === 1 ? 2 : n - 2);
                     changed = true;
                     break;
                 }

@@ -139,16 +139,17 @@ class AstrolargeFixedPointAdapter {
             this.PHI_FIXED = (this.fromInt(1n) + sqrt5) >> 1n;
         }
         this.LOG2_PHI_FIXED = this.log2(this.PHI_FIXED);
+        this.INV_LOG2_PHI_FIXED = this.div(this.ONE, this.LOG2_PHI_FIXED);
         
         if (gC) {
             const gC_fp = this.fromInt(gC);
             const log2_gC = this.log2(gC_fp);
-            const logPhi_gC = this.div(log2_gC, this.LOG2_PHI_FIXED);
+            const logPhi_gC = this.multiply(log2_gC, this.INV_LOG2_PHI_FIXED);
             this.C_QBITS_OFFSET_FIXED = logPhi_gC & (this.ONE - 1n); // Keep fractional part
         } else {
             const sqrt5 = this.sqrt(this.fromInt(5n));
             const log2_sqrt5 = this.log2(sqrt5);
-            const logPhi_sqrt5 = this.div(log2_sqrt5, this.LOG2_PHI_FIXED);
+            const logPhi_sqrt5 = this.multiply(log2_sqrt5, this.INV_LOG2_PHI_FIXED);
             const c_val = this.fromInt(2n) - logPhi_sqrt5;
             this.C_QBITS_OFFSET_FIXED = c_val & (this.ONE - 1n); // Keep fractional part
         }
@@ -167,7 +168,7 @@ class AstrolargeFixedPointAdapter {
     gLog(value_fp) {
         if (!this.PHI_FIXED) throw new Error("Golden context (Phi) not set.");
         const log2_V = this.log2(value_fp);
-        const logPhi_V = this.div(log2_V, this.LOG2_PHI_FIXED);
+        const logPhi_V = this.multiply(log2_V, this.INV_LOG2_PHI_FIXED);
         return this.subtract(logPhi_V, this.C_QBITS_OFFSET_FIXED);
     }
 

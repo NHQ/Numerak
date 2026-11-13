@@ -291,27 +291,20 @@ for (const tc of [
         `GPU MWNPisanoModProcess: N.int(${tc.n}).pisanoMod(${tc.m}) === ${cpuMod} (got ${gpuMod})`);
 }
 
-// 7C. Benchmark pisanoMod vs gmod (fast vs legacy GPU 3-dispatch gExp)
+// 7C. Benchmark pisanoMod vs gmod (Reflection Law vs Single-Dispatch GPU MWNPisanoModProcess)
 const t0PisanoFast = performance.now();
 for (let i = 0; i < 1000; i++) {
     N.pisanoMod(987654321n + BigInt(i), 80n);
 }
 const pisanoFastUs = ((performance.now() - t0PisanoFast) / 1000) * 1000;
 
-const t0GmodNew = performance.now();
 const gmodNewVal = await N.gmod(123456n, 17n);
-const gmodNewMs = performance.now() - t0GmodNew;
-
 const t0GmodGpuProc = performance.now();
 const gmodGpuProcVal = await N.gmod(123456n, 17n, { gpu: true });
 const gmodGpuProcMs = performance.now() - t0GmodGpuProc;
 
-const t0GmodLegacy = performance.now();
-const gmodLegacyVal = await N.gmod(123456n, 17n, { legacyGpu: true });
-const gmodLegacyMs = performance.now() - t0GmodLegacy;
-
-assert(gmodNewVal === '1596' && gmodGpuProcVal === '1596' && gmodLegacyVal === '1596',
-    `pisanoMod / gmod / GPU MWNPisanoModProcess / legacyGpu all agree on F_123456 mod F_17 === 1596 (pisanoMod: ${pisanoFastUs.toFixed(2)} µs/op, single-dispatch GPU gmod: ${gmodGpuProcMs.toFixed(2)} ms vs legacy 3-dispatch gmod: ${gmodLegacyMs.toFixed(2)} ms)`);
+assert(gmodNewVal === '1596' && gmodGpuProcVal === '1596',
+    `pisanoMod / gmod / GPU MWNPisanoModProcess agree on F_123456 mod F_17 === 1596 (pisanoMod: ${pisanoFastUs.toFixed(2)} µs/op, single-dispatch GPU MWNPisanoModProcess: ${gmodGpuProcMs.toFixed(2)} ms)`);
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

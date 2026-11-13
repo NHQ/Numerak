@@ -9,7 +9,10 @@ cd "$DIR/.."
 
 # Build network-viz
 echo "-> Building network-viz"
-# Base path ensures assets load from /examples/network-viz/ rather than root /
-npx vite build react-apps/network-viz --base=/examples/network-viz/ --outDir ../../docs/public/examples/network-viz --emptyOutDir
+npx vite build react-apps/network-viz --base=/examples/network-viz-app/ --outDir ../../docs/public/examples/network-viz-app --emptyOutDir
+
+# Build adic-viz
+echo "-> Building adic-viz"
+npx vite build react-apps/adic-viz --base=/examples/adic-viz-app/ --outDir ../../docs/public/examples/adic-viz-app --emptyOutDir
 
 echo "Done!"

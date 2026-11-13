@@ -5,13 +5,13 @@ Numerak is a WebGPU compute engine and mathematical library for arbitrary-precis
 ## Core Capabilities
 
 - **Golden & Lucas-Shift Arithmetic (`gMul`, `gDiv`, `gmt`, `lmt`)**:
-  Transforms integers and fixed-point numbers into Fibonacci (GMT) and Lucas (LMT) representations, enabling sub-quadratic bipartite shift-accumulate multiplication (`gMul`) and deterministic shift-and-subtract division (`gDiv`) directly over Multi-Word Numbers (MWN) on the GPU.
+  Transforms integers and fixed-point numbers into Fibonacci (GMT) and Lucas (LMT) representations, enabling bipartite shift-accumulate multiplication (`gMul`) and deterministic shift-and-subtract division (`gDiv`) directly over Multi-Word Numbers (MWN) on the GPU.
 - **$G$-Adic & Analytical Inspection (`gAdic`, `pAdic`, `gTowerMod`, `gTrimAndStream`, `gAnalyzeBoundaries`)**:
-  Evaluates modular $F_k$-adic and $p$-adic digit expansions, multi-level Superpower Towers ($F_{F_{\dots F_n}}$), closed-form $O(1)$ Pisano reductions (`pisanoMod`), analytical trailing-zero valuations (`gValuation`), and $v \to 2v \to 3v$ boundary analysis for numbers too large to materialize in memory.
+  Evaluates modular $F_k$-adic and $p$-adic digit expansions, multi-level Superpower Towers ($F_{F_{\dots F_n}}$), closed-form Pisano reductions (`pisanoMod`), analytical trailing-zero valuations (`gValuation`), and $v \to 2v \to 3v$ boundary analysis for numbers too large to materialize in memory.
 - **Multi-Word Numbers (MWN) & Arbitrary-Precision Fixed-Point**:
   Represents numbers of arbitrary bit-width via configurable 32-bit limb arrays (`limbCount`, `fpBits`), supporting arithmetic, transcendental, and matrix operations in WGSL.
 - **Standalone Node.js & Browser WebGPU Runtime**:
-  Automatically detects its execution environment—binding to native Dawn WebGPU (`webgpu` npm package) in Node.js or `navigator.gpu` in the browser—with compiled pipeline caching and fast buffer reuse.
+  Automatically detects its execution environment—binding to native Dawn WebGPU (`webgpu` npm package) in Node.js or `navigator.gpu` in the browser—with compiled pipeline caching and persistent buffer reuse.
 
 ## Quick Start
 
@@ -42,6 +42,7 @@ node tests/repl/test_gadic_vs_padic.js
 
 ## Documentation Map
 
-- **[Theory Overview](/theory/overview)**: Mathematical foundations including [Lucas-Shift Multiplication & Division](/theory/shift_multiplication) and [G-Adic & Boundary Analysis](/theory/g_adic_analysis).
 - **[API Reference](/api/math/tensor_api)**: High-level [Tensor API](/api/math/tensor_api), [Analytical & Adic API](/api/math/analytical_adic), and low-level [Graph Nodes](/api/graph/core).
-- **[Testing & Development Guide](/guide/testing)**: Running standalone Node WebGPU tests, benchmarks, and writing custom WGSL processes.
+- **[Engine Internals](/engine/runtime)**: [Architecture](/engine/architecture), [Graph Compiler](/engine/compiler), and [Writing WGSL Processes](/engine/processes).
+- **[Interactive Examples](/examples/index)**: [Golden KAN Network Visualizer](/examples/network-viz/) and [Adic & Base-$\varphi$ Pattern Scrubber](/examples/adic-viz/).
+- **[Testing & Development Guide](/guide/testing)**: Running Node.js WebGPU tests, benchmarks, and custom WGSL kernels.

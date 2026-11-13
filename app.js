@@ -13,6 +13,7 @@ import { GoldenMatrixTransformProcess } from './engine/processes/GoldenMatrixTra
 import { LucasMatrixTransformProcess } from './engine/processes/LucasMatrixTransformProcess.js';
 import { BandedLucasMultiplyProcess } from './engine/processes/BandedLucasMultiplyProcess.js';
 import { MWNGoldenMultiplyProcess } from './engine/processes/MWNGoldenMultiplyProcess.js';
+import { GoldenMaterializeProcess } from './engine/processes/GoldenMaterializeProcess.js';
 import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProcess.js';
 import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
 import { Reporter } from './testing/Reporter.js';
@@ -30,6 +31,8 @@ processRegistry.register('banded_lucas_multiply', BandedLucasMultiplyProcess);
 processRegistry.register('BandedLucasMultiplyProcess', BandedLucasMultiplyProcess);
 processRegistry.register('mwn_golden_multiply', MWNGoldenMultiplyProcess);
 processRegistry.register('MWNGoldenMultiplyProcess', MWNGoldenMultiplyProcess);
+processRegistry.register('golden_materialize', GoldenMaterializeProcess);
+processRegistry.register('GoldenMaterializeProcess', GoldenMaterializeProcess);
 processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
 processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
 processRegistry.register('MWNDivideProcess', MWNDivideProcess);
