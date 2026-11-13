@@ -2,7 +2,59 @@ import { GoldenDorf } from '../engine/GoldenDorf.js';
 import { GoldenAST } from '../engine/CalculusParser.js';
 
 export class MixedDomainAnalyzer {
-    
+    /**
+     * Quantizes a continuous floating-point array into signed canonical GoldenDorf objects.
+     * @param {number[]} floatArray - Input continuous samples
+     * @param {number} scaleFactor - Quantization amplitude multiplier
+     * @returns {GoldenDorf[]}
+     */
+    static analogToGolden(floatArray, scaleFactor = 1) {
+        return floatArray.map(v => {
+            const scaled = Math.round(v * scaleFactor);
+            if (scaled === 0) return new GoldenDorf([]);
+            const sign = scaled < 0 ? -1 : 1;
+            const absVal = BigInt(Math.abs(scaled));
+            const roots = GoldenDorf.factorIntegerToZeckendorf(absVal);
+            const nomials = roots.map(r => {
+                const ast = new GoldenAST();
+                ast.set(1, r);
+                return ast;
+            });
+            return new GoldenDorf(nomials, sign);
+        });
+    }
+
+    /**
+     * Reconstructs continuous floating-point values from an array of GoldenDorfs.
+     * @param {GoldenDorf[]} dorfArray - Array of GoldenDorf segments
+     * @param {number} scaleFactor - Normalization divisor (default 1)
+     * @returns {number[]}
+     */
+    static goldenToAnalog(dorfArray, scaleFactor = 1) {
+        return dorfArray.map(d => {
+            if (!d || d.getRoots().length === 0) return 0;
+            // getBigIntValue() already incorporates d.sign
+            return Number(d.getBigIntValue()) / scaleFactor;
+        });
+    }
+
+    /**
+     * Aggregates the frequency of every Fibonacci root index F_k across an array of GoldenDorfs.
+     * @param {GoldenDorf[]} dorfArray - Array of GoldenDorfs
+     * @returns {Object<number, number>}
+     */
+    static extractSpectralDensity(dorfArray) {
+        const density = {};
+        if (!dorfArray) return density;
+        for (const d of dorfArray) {
+            if (!d) continue;
+            for (const r of d.getRoots()) {
+                density[r] = (density[r] || 0) + 1;
+            }
+        }
+        return density;
+    }
+
     /**
      * Generates a scaled Geometric Tanh Target curve entirely in Glog space.
      * Evaluates Math.tanh from -2.5 to +2.5, normalized to [0, 1].

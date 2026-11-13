@@ -3,18 +3,16 @@ import { Process } from './Process.js';
 /**
  * MWNAdicProcess
  *
- * Multi-threaded GPU process for computing D-digit G-adic (base F_k) and p-adic (base p)
- * digital expansions of an input IntTensor (either a Base-2^32 MWN, a sparse ordinal list,
- * or bit-packed GMT/PBA Fibonacci ordinals).
+ * Register-Resident Multi-Threaded GPU Process for computing D-digit G-adic (base F_k)
+ * and p-adic (base p) digital expansions of an input IntTensor:
+ *   - ordinal_mode == 0: Base-2^32 Multi-Word Number (MWN), O(log t) limb projection in registers
+ *   - ordinal_mode == 1: Sparse Fibonacci ordinal list [count, r_0, ...], O(log r) fast-doubling
+ *   - ordinal_mode == 2: Bit-packed Fibonacci ordinals (GMT), O(log s) fast-doubling
+ *   - ordinal_mode == 3: Signed Golden ordinal weight spectrum w_s * F_s, O(log s) fast-doubling
  *
- * Strictly adheres to the PowerControlFlow paradigm without overloading thread 0:
- * - Stage 1 (All 256 threads): Parallel clear of atomic digit accumulators and workgroup carry buffers.
- * - Stage 2 (All 256 threads): Parallel homomorphic projection where each thread t projects its
- *   assigned limb w_t * (2^32)^t (or Fibonacci root F_r) into D base-B digits and atomicAdds
- *   into SCRATCH_BUFFER.
- * - Stage 3 (Uniform loop of 8 passes across threads t < D): Parallel carry propagation across
- *   all D adic digit bins synchronized by uniform workgroupBarrier() calls.
- * - Stage 4 (All limb threads): Parallel write of normalized digits [d_0, ..., d_{D-1}] to HEAP.
+ * Packs base-B digits into super-digits S = B^m <= 65535 inside private registers, applies O(1)
+ * analytical Matijasevic / Lengyel zero-horizon skipping and closed-form Pisano reduction when
+ * k_base >= 3, and shares a single inlined fast-doubling call site across all ordinal modes.
  */
 export class MWNAdicProcess extends Process {
     constructor() {
@@ -23,20 +21,25 @@ export class MWNAdicProcess extends Process {
     }
 
     getResources(options = {}) {
+        const ordinalMode = options.ordinal_mode || 0;
+        const maxBins = options.maxBins || 1024;
+        const limbCount = options.limbCount || Math.max(1, Math.ceil(maxBins / 32));
+        const inputSize = ordinalMode === 3 ? Math.max(1, Math.ceil(maxBins / limbCount)) : 1;
         return {
             libs: ['mwn_adic.wgsl'],
             bindings: [
-                { name: 'input_a', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: 1 },
+                { name: 'input_a', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: inputSize },
                 { name: 'output_mwn', type: 'storage', access: 'read_write', dataType: 'array<u32>', role: 'output', size: 1 }
             ],
             uniforms: [
                 { name: 'base_val', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' },
                 { name: 'num_digits', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' },
                 { name: 'ordinal_mode', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' },
-                { name: 'k_base', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' }
+                { name: 'k_base', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' },
+                { name: 'maxBins', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' }
             ],
             workgroup_vars: [
-                { name: 'wg_adic_carry', type: 'array<u32, 256>' }
+                { name: 'wg_adic_carry', type: 'array<u32, 32>' }
             ]
         };
     }
@@ -47,158 +50,130 @@ export class MWNAdicProcess extends Process {
         const base_val = resource_map.get('base_val');
         const num_digits = resource_map.get('num_digits');
         const ordinal_mode = resource_map.get('ordinal_mode');
+        const k_base = resource_map.get('k_base');
+        const max_bins = resource_map.get('maxBins');
         const scratch_atomic_ptr = resource_map.get('scratch_atomic_ptr');
-        const scratch_heap_ptr = resource_map.get('scratch_heap_ptr');
 
         return `
     let B = max(${base_val}, 2u);
     let D = clamp(${num_digits}, 1u, min(LIMB_COUNT, 32u));
     let MODE = ${ordinal_mode};
+    let K_BASE = ${k_base};
+    let MAX_BINS = max(${max_bins}, LIMB_COUNT * 32u);
     let atomic_digits_ptr = ${scratch_atomic_ptr};
-    let my_digits_ptr = ${scratch_heap_ptr} + thread_idx * 64u;
-    let my_prev_ptr = my_digits_ptr + 32u;
 
-    // STAGE 1: Parallel clear of atomic digit accumulators and workgroup carries across all 256 threads
-    for (var d = thread_idx; d < 256u; d += 256u) {
-        atomicStore(&SCRATCH_BUFFER[atomic_digits_ptr + d], 0u);
-        wg_adic_carry[d] = 0u;
+    // Super-digit radix packing S = B^pack_m <= 65535
+    let sr = adic_compute_super_radix(B, D);
+    let S = sr.x;
+    let pack_m = sr.y;
+    let SD = (D + pack_m - 1u) / pack_m;
+    let mod_s_u32 = adic_pow_fits_u32(S, SD);
+    let pi_fk_u32 = adic_pisano_period_fk_u32(K_BASE, B, D);
+
+    // STAGE 1: Parallel clear of atomic digit accumulators and workgroup carries
+    if (thread_idx < 32u) {
+        atomicStore(&SCRATCH_BUFFER[atomic_digits_ptr + thread_idx], 0u);
+        wg_adic_carry[thread_idx] = 0u;
     }
     workgroupBarrier();
 
-    // STAGE 2: Parallel Homomorphic Projection into Base-B Digits across all 256 threads
+    // STAGE 2: Register-Resident Parallel Homomorphic Projection in Super-Base S
+    var local_acc = adic_zero();
+    var has_contrib = false;
+
     if (MODE == 0u) {
-        // Each thread t projects limb w_t * (2^32)^t mod B^D independently
-        let max_shift = select(1u, 8u, B < 16777216u);
         for (var t = thread_idx; t < LIMB_COUNT; t += 256u) {
             let w_t = HEAP[${input_a} + t];
             if (w_t != 0u) {
-                var v = w_t;
-                for (var d = 0u; d < D; d = d + 1u) {
-                    HEAP[my_digits_ptr + d] = v % B;
-                    v = v / B;
-                }
-                var rem_bits = t * 32u;
-                while (rem_bits > 0u) {
-                    let shift = min(rem_bits, max_shift);
-                    let factor = 1u << shift;
-                    var c = 0u;
-                    for (var d = 0u; d < D; d = d + 1u) {
-                        let prod = HEAP[my_digits_ptr + d] * factor + c;
-                        HEAP[my_digits_ptr + d] = prod % B;
-                        c = prod / B;
-                    }
-                    rem_bits = rem_bits - shift;
-                }
-                for (var d = 0u; d < D; d = d + 1u) {
-                    let dig = HEAP[my_digits_ptr + d];
-                    if (dig > 0u) {
-                        atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr + d], dig);
-                    }
-                }
-            }
-        }
-    } else if (MODE == 1u) {
-        // Sparse ordinal list: each thread projects its assigned Fibonacci root F_r mod B^D
-        let count_roots = HEAP[${input_a}];
-        for (var idx = thread_idx; idx < count_roots; idx += 256u) {
-            let r = HEAP[${input_a} + 1u + idx];
-            if (r == 1u || r == 2u) {
-                let d0 = 1u % B;
-                if (d0 > 0u) {
-                    atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr], d0);
-                }
-            } else if (r >= 3u) {
-                HEAP[my_digits_ptr] = 1u % B;
-                HEAP[my_prev_ptr] = 1u % B;
-                for (var d = 1u; d < D; d = d + 1u) {
-                    HEAP[my_digits_ptr + d] = 0u;
-                    HEAP[my_prev_ptr + d] = 0u;
-                }
-                for (var step = 3u; step <= r; step = step + 1u) {
-                    var c = 0u;
-                    for (var d = 0u; d < D; d = d + 1u) {
-                        let u_d = HEAP[my_digits_ptr + d];
-                        let v_d = HEAP[my_prev_ptr + d];
-                        let s = u_d + v_d + c;
-                        HEAP[my_prev_ptr + d] = u_d;
-                        HEAP[my_digits_ptr + d] = select(s, s - B, s >= B);
-                        c = select(0u, 1u, s >= B);
-                    }
-                }
-                for (var d = 0u; d < D; d = d + 1u) {
-                    let dig = HEAP[my_digits_ptr + d];
-                    if (dig > 0u) {
-                        atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr + d], dig);
-                    }
-                }
+                let term = adic_limb_super_digits(w_t, t, S, SD, mod_s_u32);
+                local_acc = adic_add(local_acc, term, S, SD);
+                has_contrib = true;
             }
         }
     } else {
-        // Bit-packed GMT/PBA ordinals: each thread s checks bit s and projects F_s mod B^D if set
-        let total_bits = LIMB_COUNT * 32u;
-        for (var s = thread_idx; s < total_bits; s += 256u) {
-            if (s >= 1u) {
-                let word = HEAP[${input_a} + (s / 32u)];
-                if (((word >> (s % 32u)) & 1u) == 1u) {
-                    if (s <= 2u) {
-                        let d0 = 1u % B;
-                        if (d0 > 0u) {
-                            atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr], d0);
-                        }
-                    } else {
-                        HEAP[my_digits_ptr] = 1u % B;
-                        HEAP[my_prev_ptr] = 1u % B;
-                        for (var d = 1u; d < D; d = d + 1u) {
-                            HEAP[my_digits_ptr + d] = 0u;
-                            HEAP[my_prev_ptr + d] = 0u;
-                        }
-                        for (var step = 3u; step <= s; step = step + 1u) {
-                            var c = 0u;
-                            for (var d = 0u; d < D; d = d + 1u) {
-                                let u_d = HEAP[my_digits_ptr + d];
-                                let v_d = HEAP[my_prev_ptr + d];
-                                let sum_d = u_d + v_d + c;
-                                HEAP[my_prev_ptr + d] = u_d;
-                                HEAP[my_digits_ptr + d] = select(sum_d, sum_d - B, sum_d >= B);
-                                c = select(0u, 1u, sum_d >= B);
-                            }
-                        }
-                        for (var d = 0u; d < D; d = d + 1u) {
-                            let dig = HEAP[my_digits_ptr + d];
-                            if (dig > 0u) {
-                                atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr + d], dig);
-                            }
-                        }
+        var loop_limit = 0u;
+        if (MODE == 1u) {
+            loop_limit = HEAP[${input_a}];
+        } else if (MODE == 2u) {
+            loop_limit = LIMB_COUNT * 32u;
+        } else {
+            loop_limit = MAX_BINS;
+        }
+
+        for (var iter = thread_idx; iter < loop_limit; iter += 256u) {
+            var ord_r = 0u;
+            var raw_w = 0;
+            if (MODE == 1u) {
+                ord_r = HEAP[${input_a} + 1u + iter];
+                raw_w = select(0, 1, ord_r >= 1u);
+            } else if (MODE == 2u) {
+                if (iter >= 1u) {
+                    let word = HEAP[${input_a} + (iter >> 5u)];
+                    if (((word >> (iter & 31u)) & 1u) == 1u) {
+                        ord_r = iter;
+                        raw_w = 1;
                     }
                 }
+            } else {
+                if (iter >= 1u) {
+                    raw_w = bitcast<i32>(HEAP[${input_a} + iter]);
+                    ord_r = iter;
+                }
+            }
+
+            if (raw_w != 0 && ord_r >= 1u) {
+                if (K_BASE < 3u || adic_fk_valuation_lb(ord_r, K_BASE, B) < D) {
+                    let fib_d = adic_fib_super_digits(ord_r, S, SD, mod_s_u32, pi_fk_u32);
+                    let abs_w = u32(select(-raw_w, raw_w, raw_w > 0));
+                    var term = fib_d;
+                    if (abs_w > 1u) {
+                        term = adic_mul(fib_d, adic_from_u32(abs_w, S, SD), S, SD);
+                    }
+                    if (raw_w < 0) {
+                        term = adic_neg(term, S, SD);
+                    }
+                    local_acc = adic_add(local_acc, term, S, SD);
+                    has_contrib = true;
+                }
+            }
+        }
+    }
+
+    // Unpack super-digits S = B^pack_m into base-B digits and flush once per thread
+    if (has_contrib) {
+        var out_idx = 0u;
+        for (var k = 0u; k < SD; k = k + 1u) {
+            var sv = local_acc.d[k];
+            for (var sub = 0u; sub < pack_m; sub = sub + 1u) {
+                if (out_idx >= D) {
+                    break;
+                }
+                let dig = sv % B;
+                sv = sv / B;
+                if (dig > 0u) {
+                    atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr + out_idx], dig);
+                }
+                out_idx = out_idx + 1u;
             }
         }
     }
     workgroupBarrier();
 
-    // STAGE 3: PowerControlFlow Parallel Carry Wave across threads thread_idx < D
-    for (var wave_idx = 0u; wave_idx < 8u; wave_idx = wave_idx + 1u) {
-        if (thread_idx < D) {
-            let val = atomicLoad(&SCRATCH_BUFFER[atomic_digits_ptr + thread_idx]);
-            let rem = val % B;
-            let c = val / B;
-            atomicStore(&SCRATCH_BUFFER[atomic_digits_ptr + thread_idx], rem);
-            wg_adic_carry[thread_idx] = c;
-        }
-        workgroupBarrier();
-        if (thread_idx < D && thread_idx > 0u) {
-            let incoming = wg_adic_carry[thread_idx - 1u];
-            if (incoming > 0u) {
-                atomicAdd(&SCRATCH_BUFFER[atomic_digits_ptr + thread_idx], incoming);
-            }
-        }
-        workgroupBarrier();
+    // STAGE 3: Single-Pass Overflow-Safe Parallel Prefix Carry Resolution & Output Write
+    if (thread_idx < D) {
+        wg_adic_carry[thread_idx] = atomicLoad(&SCRATCH_BUFFER[atomic_digits_ptr + thread_idx]);
     }
+    workgroupBarrier();
 
-    // STAGE 4: Parallel Output Write across all limb threads
     for (var l = thread_idx; l < LIMB_COUNT; l += 256u) {
         if (l < D) {
-            HEAP[${output_mwn} + l] = atomicLoad(&SCRATCH_BUFFER[atomic_digits_ptr + l]);
+            var c = 0u;
+            for (var k = 0u; k < l; k = k + 1u) {
+                let sum_k = adic_add_u64(vec2<u32>(wg_adic_carry[k], 0u), vec2<u32>(c, 0u));
+                c = adic_divrem_u64_u32(sum_k, B).x;
+            }
+            let sum_l = adic_add_u64(vec2<u32>(wg_adic_carry[l], 0u), vec2<u32>(c, 0u));
+            HEAP[${output_mwn} + l] = adic_divrem_u64_u32(sum_l, B).y;
         } else {
             HEAP[${output_mwn} + l] = 0u;
         }

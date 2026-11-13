@@ -1,13 +1,44 @@
 import { defineConfig } from 'vitepress'
+import path from 'path'
+import { fileURLToPath } from 'url'
+import { mathjaxPlugin, mathjaxStylesheet } from './mathPlugin.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig({
   title: "Numerak",
   description: "High-Performance Arbitrary Precision WebGPU compute",
+  head: [
+    ['style', { id: 'mathjax-svg-styles' }, mathjaxStylesheet]
+  ],
+  markdown: {
+    config: (md) => {
+      md.use(mathjaxPlugin)
+    }
+  },
+  vue: {
+    template: {
+      compilerOptions: {
+        isCustomElement: (tag) => tag.startsWith('mjx-')
+      }
+    }
+  },
+  vite: {
+    resolve: {
+      alias: {
+        webgpu: path.resolve(__dirname, '../../shared/emptyNodeShim.js')
+      }
+    },
+    server: {
+      fs: {
+        allow: [path.resolve(__dirname, '../../..')]
+      }
+    }
+  },
   themeConfig: {
     nav: [
       { text: 'Home', link: '/' },
       { text: 'Guide', link: '/guide/introduction' },
-      { text: 'Theory', link: '/theory/overview' },
       { text: 'API Reference', link: '/api/math/tensor_api' },
       { text: 'Engine Internals', link: '/engine/runtime' },
       { text: 'Examples', link: '/examples/index' }
@@ -17,7 +48,9 @@ export default defineConfig({
         {
           text: 'Interactive Examples',
           items: [
-            { text: 'Overview', link: '/examples/index' }
+            { text: 'Examples Catalog', link: '/examples/index' },
+            { text: 'Golden KAN Visualizer', link: '/examples/network-viz/' },
+            { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/' }
           ]
         }
       ],
@@ -45,8 +78,7 @@ export default defineConfig({
             { text: 'Arithmetics', link: '/api/graph/arithmetics' },
             { text: 'Fixed-Point', link: '/api/graph/fixed_point' },
             { text: 'Tensors', link: '/api/graph/tensors' },
-            { text: 'Modular', link: '/api/graph/modular' },
-            { text: 'Positional Bit Arrays (PBA)', link: '/api/graph/pba' }
+            { text: 'Modular', link: '/api/graph/modular' }
           ]
         },
         {
@@ -79,22 +111,6 @@ export default defineConfig({
             { text: 'Runtime Init', link: '/engine/runtime' },
             { text: 'Execution', link: '/engine/execution' },
             { text: 'Memory', link: '/engine/memory' }
-          ]
-        }
-      ],
-      '/theory/': [
-        {
-          text: 'Theory',
-          items: [
-            { text: 'Overview', link: '/theory/overview' },
-            { text: 'Shift-Reduce-Multiply', link: '/theory/srm_theory' },
-            { text: 'Lucas-Shift Multiplication & Division', link: '/theory/shift_multiplication' },
-            { text: 'G-Adic & Boundary Analysis', link: '/theory/g_adic_analysis' },
-            { text: 'PBA Identity Optimization', link: '/theory/pba_identity_srm_optimization' },
-            { text: 'Book of Log2', link: '/theory/book_of_log2' },
-            { text: 'Oracle Log2', link: '/theory/oracle_log2' },
-            { text: 'Multi-Limb AFP', link: '/theory/multi_limb_afp_pba' },
-            { text: 'Evens and Odds', link: '/theory/evensAndOdds' }
           ]
         }
       ]

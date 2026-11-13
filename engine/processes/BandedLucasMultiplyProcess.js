@@ -2,18 +2,13 @@ import { Process } from './Process.js';
 
 /**
  * BandedLucasMultiplyProcess
- * 
- * Implements Level 2 Banded Multiplication using the Even-K Positive Lucas Butterfly:
- * 1. Takes A (MWN Fibonacci PBA) and B (MWN Lucas Roots Bitmask from LMT).
- * 2. Incurs ZERO serial Lucas division on B (Phase 1 bypassed via LMT).
- * 3. Decomposes any odd Lucas roots via L_{2m+1} = 1 + sum_{j=1}^m L_{2j}, ensuring
- *    ALL non-identity shifts are strictly EVEN Lucas roots.
- * 4. Eliminates ALL negative signs, borrow-splits, and thread-0 sequential loops:
- *    - For r > k: F_r L_k = F_{r+k} + F_{r-k} (Strictly positive)
- *    - For r < k, r odd: F_r L_k = F_{r+k} + F_{k-r} (Strictly positive)
- *    - For r < k, r even: F_r L_k = sum_{j=1}^r F_{k+r-(2j-1)} (Strictly positive telescoping)
- * 5. Uses a dynamically scaled 3-phase metronome carry wave (passes = MAX_BINS * 1.5)
- *    to collapse and pack the accumulated PBA with 100% precision and zero truncation.
+ *
+ * Banded Positive Lucas Butterfly in Ordinal Space (Stages 1 & 2 only):
+ * 1. Takes A (bit-packed Fibonacci ordinals) and B (bit-packed Lucas ordinals).
+ * 2. Decomposes odd Lucas roots via L_{2m+1} = 1 + sum_{j=1}^m L_{2j} into even shifts.
+ * 3. Accumulates non-negative Fibonacci ordinal weights across 1D word bands.
+ * 4. Emits the unsigned ordinal weight spectrum directly (Stage 3 collapse/materialization
+ *    is decoupled into GoldenMaterializeProcess / .materialize()).
  */
 export class BandedLucasMultiplyProcess extends Process {
     constructor() {
@@ -23,12 +18,13 @@ export class BandedLucasMultiplyProcess extends Process {
 
     getResources(options = {}) {
         const maxBins = options.maxBins || 1024;
-        const limbCount = options.limbCount || Math.ceil(maxBins / 32);
+        const limbCount = options.limbCount || Math.max(1, Math.ceil(maxBins / 32));
+        const spectrumSize = Math.max(1, Math.ceil(maxBins / limbCount));
         return {
             bindings: [
-                { name: 'input_a', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: limbCount },
-                { name: 'input_b_lucas', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: limbCount },
-                { name: 'output_acc', type: 'storage', access: 'read_write', dataType: 'array<u32>', role: 'output', size: limbCount }
+                { name: 'input_a', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: 1 },
+                { name: 'input_b_lucas', type: 'storage', access: 'read', dataType: 'array<u32>', role: 'input', size: 1 },
+                { name: 'output_acc', type: 'storage', access: 'read_write', dataType: 'array<u32>', role: 'output', size: spectrumSize }
             ],
             uniforms: [
                 { name: 'maxBins', type: 'uniform', access: 'read', dataType: 'u32', role: 'uniform' },
@@ -77,7 +73,9 @@ export class BandedLucasMultiplyProcess extends Process {
                 for (var b = 0u; b < 32u; b++) {
                     if (((word >> b) & 1u) == 1u) {
                         let k = w * 32u + b;
-                        if (k == 1u) {
+                        if (k == 0u) {
+                            identity_count += 2u;
+                        } else if (k == 1u) {
                             identity_count++;
                         } else if (k % 2u == 0u) {
                             atomicAdd(&SCRATCH_BUFFER[atomic_weights_offset + k], 1u);
@@ -111,8 +109,7 @@ export class BandedLucasMultiplyProcess extends Process {
     let lucas_count = workgroupUniformLoad(&wg_lucas_count);
     let identity_count = workgroupUniformLoad(&wg_identity_count);
 
-    // STAGE 2: 2D Workgroup-Parallel Strictly-Positive Butterfly
-    // A. Add Identity terms (F_r * 1 = F_r) directly in parallel
+    // STAGE 2: 1D Banded Strictly-Positive Butterfly
     if (identity_count > 0u) {
         for (var band_idx = thread_idx; band_idx < NUM_BANDS; band_idx += 256u) {
             let band_anchor = band_idx * BAND_WIDTH;
@@ -136,7 +133,6 @@ export class BandedLucasMultiplyProcess extends Process {
         }
     }
 
-    // B. Add Even Lucas Shifts directly in parallel (Strictly Positive, Zero Borrows)
     for (var d = 0u; d < MAX_BINS; d++) {
         if (d >= lucas_count) { break; }
         let k = HEAP[roots_offset + d];
@@ -149,7 +145,7 @@ export class BandedLucasMultiplyProcess extends Process {
                 let limb_idx = band_idx * WORDS_PER_BAND + w;
                 if (limb_idx >= LIMB_COUNT) { break; }
                 let word_a = HEAP[${input_a} + limb_idx];
-                if (word_a == 0u) { continue; } // Instant skip of empty bands
+                if (word_a == 0u) { continue; }
 
                 let word_anchor = band_anchor + w * 32u;
                 var temp = word_a;
@@ -168,13 +164,11 @@ export class BandedLucasMultiplyProcess extends Process {
                             atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + 2u * k], weight);
                         }
                     } else if (r % 2u != 0u) {
-                        // r is odd (< k): reflection gives positive F_{k-r}
                         if (r + k < MAX_BINS) {
                             atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + r + k], weight);
                         }
                         atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + k - r], weight);
                     } else {
-                        // r is even (< k): positive telescoping replaces both terms!
                         for (var j = 1u; j <= r; j++) {
                             let idx = k + r - (2u * j - 1u);
                             if (idx < MAX_BINS) {
@@ -188,49 +182,9 @@ export class BandedLucasMultiplyProcess extends Process {
     }
     workgroupBarrier();
 
-    // STAGE 3: Dynamic 3-Phase Metronome Parallel Greedy Collapse on Accumulator
-    // Scale metronome passes dynamically (2.5x MAX_BINS) to guarantee full carry propagation
-    let NUM_PASSES = (MAX_BINS * 5u) / 2u;
-    for (var iter_pass = 0u; iter_pass < NUM_PASSES; iter_pass++) {
-        let phase = iter_pass % 3u;
-        for (var i = thread_idx; i < MAX_BINS; i += 256u) {
-            if (i >= 1u && i % 3u == phase) {
-                var v_i = atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + i]);
-                if (v_i >= 2u) {
-                    let pairs = v_i / 2u;
-                    atomicSub(&SCRATCH_BUFFER[atomic_acc_offset + i], pairs * 2u);
-                    if (i == 1u || i == 2u) {
-                        if (3u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + 3u], pairs); }
-                    } else {
-                        if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i + 1u], pairs); }
-                        if (i >= 3u) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i - 2u], pairs); }
-                    }
-                    v_i -= pairs * 2u;
-                }
-                let v_im1 = atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + i - 1u]);
-                if (v_i >= 1u && v_im1 >= 1u) {
-                    let add_pairs = min(v_i, v_im1);
-                    atomicSub(&SCRATCH_BUFFER[atomic_acc_offset + i], add_pairs);
-                    atomicSub(&SCRATCH_BUFFER[atomic_acc_offset + i - 1u], add_pairs);
-                    if (i + 1u < MAX_BINS) { atomicAdd(&SCRATCH_BUFFER[atomic_acc_offset + i + 1u], add_pairs); }
-                }
-            }
-        }
-        workgroupBarrier();
-    }
-
-    // Parallel Pack Accumulator to output_acc
-    for (var w = thread_idx; w < LIMB_COUNT; w += 256u) {
-        var packed_word = 0u;
-        for (var b = 0u; b < 32u; b++) {
-            let bin_idx = w * 32u + b;
-            if (bin_idx < MAX_BINS) {
-                if (atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + bin_idx]) >= 1u) {
-                    packed_word |= (1u << b);
-                }
-            }
-        }
-        HEAP[${output_acc} + w] = packed_word;
+    // Parallel emit of unsigned ordinal weight spectrum (Stage 3 decoupled)
+    for (var s = thread_idx; s < MAX_BINS; s += 256u) {
+        HEAP[${output_acc} + s] = atomicLoad(&SCRATCH_BUFFER[atomic_acc_offset + s]);
     }
     workgroupBarrier();
 `;

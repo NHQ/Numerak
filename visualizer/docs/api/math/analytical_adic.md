@@ -55,7 +55,7 @@ Reconstructs the integer residue $\sum_{i=0}^{D-1} d_i \cdot \text{base}^i$ from
 ## Modular Fibonacci & Tower Evaluation
 
 ### `pisanoMod(n, m)`
-Computes $F_n \bmod F_m$ in $O(1)$ arithmetic operations with zero multiplications using the Pisano period $\pi(F_m) \in \{2m, 4m\}$ and index reflection identities ($F_{m+r} \equiv (-1)^{m+1} F_{m-r} \pmod{F_m}$).
+Computes $F_n \bmod F_m$ with zero multiplications using the Pisano period $\pi(F_m) \in \{2m, 4m\}$ and index reflection identities ($F_{m+r} \equiv (-1)^{m+1} F_{m-r} \pmod{F_m}$).
 
 - **Parameters**:
   - `n` (`BigInt | number`): Target Fibonacci index (supports negative indices).
@@ -65,14 +65,14 @@ Computes $F_n \bmod F_m$ in $O(1)$ arithmetic operations with zero multiplicatio
 ---
 
 ### `pisanoPeriod(m, fkBaseIndex = null, numDigits = 1)`
-Returns the Pisano period $\pi(m)$. When `fkBaseIndex` ($k$) and `numDigits` ($D$) are provided for $m = F_k^D$, evaluates $\pi(F_k^D) = \pi(F_k) \cdot F_k^{D-1}$ in $O(1)$ via Matijasevič's lemma without searching.
+Returns the Pisano period $\pi(m)$. When `fkBaseIndex` ($k$) and `numDigits` ($D$) are provided for $m = F_k^D$, evaluates $\pi(F_k^D) = \pi(F_k) \cdot F_k^{D-1}$ directly via Matijasevič's lemma without searching.
 
 - **Returns**: `BigInt`
 
 ---
 
 ### `fibMod(n, m, fkBaseIndex = null)`
-Computes $F_n \bmod m$ for an arbitrary modulus $m$ in $O(\log n)$ steps via $2 \times 2$ modular matrix exponentiation, delegating to `pisanoMod` when $m = F_k$.
+Computes $F_n \bmod m$ for an arbitrary modulus $m$ via $2 \times 2$ modular matrix exponentiation, delegating to `pisanoMod` when $m = F_k$.
 
 - **Returns**: `BigInt`
 
@@ -88,7 +88,7 @@ Evaluates a multi-level Superpower Tower $[a, x, y, z, \dots] = F_{F_{F_{F_a + x
 ## Valuation, Zero-Trimming & Boundary Analysis
 
 ### `gValuation(nOrTower, k_base_index = 3n)`
-Computes the exact number of trailing zeros $v_{F_k}(F_N)$ of $F_N$ (or a pure tower $[n_0, 0, \dots, 0]$) in base $F_k$ analytically in $O(1)$ without evaluating $F_N$.
+Computes the exact number of trailing zeros $v_{F_k}(F_N)$ of $F_N$ (or a pure tower $[n_0, 0, \dots, 0]$) in base $F_k$ analytically from the index without evaluating $F_N$.
 
 - For $k = 3$ ($F_3 = 2$, binary trailing zeros): Applies Lengyel's theorem ($v_2(F_N) = 2 + v_2(N)$ when $6 \mid N$, and $v_2(T_L) = v_2(n_0) + 2L$ for an $L$-level tower).
 - For $k \ge 4$ (base $F_k$): Applies the Halton–Matijasevič law $v_{F_k}(F_N) = 1 + v_{F_k}(N/k)$ when $k \mid N$.
@@ -97,7 +97,7 @@ Computes the exact number of trailing zeros $v_{F_k}(F_N)$ of $F_N$ (or a pure t
 ---
 
 ### `gTrimAndStream(nIndex, k_base_index = 13n, numSignificantDigits = 4)`
-Analytically cancels all $v$ trailing zeros of $F_N$ in base $F_k$ using the Golden Binomial Series for $F_{qk} / F_k^v \pmod{F_k^D}$ and returns the first `numSignificantDigits` non-zero least-significant digits starting at digit index $v$. Execution time depends only on `numSignificantDigits`, even when $v$ is thousands or millions of trailing zeros.
+Analytically cancels all $v$ trailing zeros of $F_N$ in base $F_k$ using the Golden Binomial Series for $F_{qk} / F_k^v \pmod{F_k^D}$ and returns the first `numSignificantDigits` non-zero least-significant digits starting at digit index $v$. Only `numSignificantDigits` series terms are evaluated, regardless of how many trailing zeros $v$ precede them.
 
 - **Parameters**:
   - `nIndex` (`BigInt | number`): Fibonacci index $N$.
@@ -139,7 +139,7 @@ Maps the three $G$-adic structural zones of $F_N$ (for $N = k \cdot u \cdot F_k^
 2. **Signature Length (`2 * v`)**: Exact number of digits locked to the universal signature $u \cdot S_\infty$ across `[v .. 3v-1]`.
 3. **Innovation Boundary (`3 * v`)**: First digit index where $F_N$ deviates from the universal signature.
 
-Also returns the newly locked signature digit pair `[d_{3v-2}, d_{3v-1}]` added at step $v$, and computes the $O(1)$ post-signature deviation $(-1)^{(q-1)/2} (-5/24) u^3 \bmod F_k^2$ at index $3v$ without evaluating the intermediate $2v$ signature digits.
+Also returns the newly locked signature digit pair `[d_{3v-2}, d_{3v-1}]` added at step $v$, and computes the closed-form post-signature deviation $(-1)^{(q-1)/2} (-5/24) u^3 \bmod F_k^2$ at index $3v$ without evaluating the intermediate $2v$ signature digits.
 
 - **Returns**:
   - `zeroBoundary` (`number`): $v$
@@ -159,7 +159,7 @@ When passed an `IntTensor` (or chained directly on a tensor), `gAdic`, `pAdic`, 
 Dispatches `MWNAdicProcess` (`engine/processes/MWNAdicProcess.js`) on the GPU:
 - **Stage 1**: All 256 threads clear atomic digit accumulators and workgroup carry buffers in parallel.
 - **Stage 2**: Each thread $t$ independently projects its assigned MWN limb $w_t \cdot (2^{32})^t \bmod B^D$ (or Fibonacci ordinal $F_r \bmod B^D$ when `ordinal_mode` is `1` or `2`) into $D$ base-$B$ digits and atomically accumulates into `SCRATCH_BUFFER`.
-- **Stage 3**: A uniform 8-pass PowerControlFlow carry wave normalizes all $D$ digits in parallel across threads $t < D$.
+- **Stage 3**: A uniform 8-pass parallel carry wave normalizes all $D$ digits across threads $t < D$.
 - **Stage 4**: Threads $l < \text{LIMB\_COUNT}$ write the normalized digits $[d_0, \dots, d_{D-1}]$ to `HEAP`.
 
 ```javascript

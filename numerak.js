@@ -45,11 +45,12 @@ import { GoldenMatrixTransformProcess } from './engine/processes/GoldenMatrixTra
 import { LucasMatrixTransformProcess } from './engine/processes/LucasMatrixTransformProcess.js';
 import { BandedLucasMultiplyProcess } from './engine/processes/BandedLucasMultiplyProcess.js';
 import { MWNGoldenMultiplyProcess } from './engine/processes/MWNGoldenMultiplyProcess.js';
+import { GoldenMaterializeProcess } from './engine/processes/GoldenMaterializeProcess.js';
 import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProcess.js';
 import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
 import { MWNAdicProcess } from './engine/processes/MWNAdicProcess.js';
 import { MWNPisanoModProcess } from './engine/processes/MWNPisanoModProcess.js';
-import { deriveGoldenDiscriminant } from './afp.js';
+import AstrolargeFixedPointAdapter, { deriveGoldenDiscriminant } from './afp.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
@@ -64,6 +65,8 @@ processRegistry.register('banded_lucas_multiply', BandedLucasMultiplyProcess);
 processRegistry.register('BandedLucasMultiplyProcess', BandedLucasMultiplyProcess);
 processRegistry.register('mwn_golden_multiply', MWNGoldenMultiplyProcess);
 processRegistry.register('MWNGoldenMultiplyProcess', MWNGoldenMultiplyProcess);
+processRegistry.register('golden_materialize', GoldenMaterializeProcess);
+processRegistry.register('GoldenMaterializeProcess', GoldenMaterializeProcess);
 processRegistry.register('mwn_golden_divide', MWNGoldenDivideProcess);
 processRegistry.register('MWNGoldenDivideProcess', MWNGoldenDivideProcess);
 processRegistry.register('MWNDivideProcess', MWNDivideProcess);
@@ -365,11 +368,15 @@ export class NumerakGraph {
     mwnAdic(tensorInput, baseVal, numDigits = 8, options = {}) {
         const nodeId = this._generateNodeId('mwnAdic');
         const idInput = this._resolveId(tensorInput);
-        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA)) || options.isGMT);
-        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const isGoldenSpectrum = Boolean((tensorInput && tensorInput.isGoldenSpectrum) || options.isGoldenSpectrum);
+        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA) && !isGoldenSpectrum) || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined
+            ? Number(options.ordinal_mode)
+            : (isGoldenSpectrum ? 3 : (isTransformed ? 2 : 0));
         const kBase = options.k_base !== undefined ? Number(options.k_base) : 0;
         const maxDigits = this.options.limbCount || 8;
         const clampedDigits = Math.max(1, Math.min(Number(numDigits), maxDigits));
+        const maxBins = options.maxBins || (tensorInput && tensorInput.maxBins) || (maxDigits * 32) || 1024;
 
         this.nodes.push({
             id: nodeId,
@@ -381,6 +388,7 @@ export class NumerakGraph {
                 num_digits: clampedDigits,
                 ordinal_mode: ordinalMode,
                 k_base: kBase,
+                maxBins,
                 ...options
             }
         });
@@ -393,14 +401,21 @@ export class NumerakGraph {
     }
 
     pAdic(tensorInput, pBase = 5, numDigits = 8, options = {}) {
-        return this.mwnAdic(tensorInput, Number(pBase), numDigits, { ...options, k_base: 0 });
+        const kBase = options.k_base !== undefined ? Number(options.k_base) : 0;
+        return this.mwnAdic(tensorInput, Number(pBase), numDigits, { ...options, k_base: kBase });
     }
 
     mwnPisanoMod(tensorInput, mBaseIndex = 5, options = {}) {
         const nodeId = this._generateNodeId('mwnPisanoMod');
         const idInput = this._resolveId(tensorInput);
-        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA)) || options.isGMT);
-        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const isGoldenSpectrum = Boolean((tensorInput && tensorInput.isGoldenSpectrum) || options.isGoldenSpectrum);
+        const isTransformed = Boolean((tensorInput && (tensorInput.isGMT || tensorInput.isPBA) && !isGoldenSpectrum) || options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined
+            ? Number(options.ordinal_mode)
+            : (isGoldenSpectrum ? 3 : (isTransformed ? 2 : 0));
+        const limbCount = this.options.limbCount || 8;
+        const defaultBins = Math.max((limbCount * 32) || 1024, Number(mBaseIndex) + 2);
+        const maxBins = options.maxBins || (tensorInput && tensorInput.maxBins ? Math.max(tensorInput.maxBins, defaultBins) : defaultBins);
 
         this.nodes.push({
             id: nodeId,
@@ -410,10 +425,14 @@ export class NumerakGraph {
             params: {
                 m_base: Number(mBaseIndex),
                 ordinal_mode: ordinalMode,
+                maxBins,
                 ...options
             }
         });
-        return new TensorRef(`${nodeId}_out`);
+        const outRef = new TensorRef(`${nodeId}_out`);
+        outRef.isGoldenSpectrum = true;
+        outRef.maxBins = maxBins;
+        return outRef;
     }
 
     pisanoMod(tensorInput, mBaseIndex = 5, options = {}) {
@@ -436,6 +455,7 @@ export class NumerakGraph {
             this.options.goldenContext = {
                 phi: adapter.PHI_FIXED,
                 log2Phi: adapter.LOG2_PHI_FIXED,
+                invLog2Phi: adapter.INV_LOG2_PHI_FIXED,
                 c: adapter.C_QBITS_OFFSET_FIXED,
                 delta: adapter.DELTA_FIXED
             };
@@ -469,12 +489,13 @@ export class NumerakGraph {
             const idShift = this._resolveId(this.tensor(shiftVal));
             const idInputFP = this.mul(idInput, idShift);
 
-            const idLog2Phi = this._resolveId(this.tensor(gc.log2Phi));
             const idC = this._resolveId(this.tensor(gc.c));
             const idDummy = this._resolveId(this.tensor(0n));
 
             const idLog2 = this.fpLog2(idInputFP, idDummy);
-            const idLogPhi = this.fpDivide(idLog2, idLog2Phi);
+            const idLogPhi = gc.invLog2Phi
+                ? this.fpMultiply(idLog2, this._resolveId(this.tensor(gc.invLog2Phi)))
+                : this.fpDivide(idLog2, this._resolveId(this.tensor(gc.log2Phi)));
             idGLog = this.sub(idLogPhi, idC);
         }
 
@@ -534,12 +555,13 @@ export class NumerakGraph {
             const idShift = this._resolveId(this.tensor(shiftVal));
             const idInputFP = this.mul(idInput, idShift);
 
-            const idLog2Phi = this._resolveId(this.tensor(gc.log2Phi));
             const idC = this._resolveId(this.tensor(gc.c));
             const idDummy = this._resolveId(this.tensor(0n));
 
             const idLog2 = this.fpLog2(idInputFP, idDummy);
-            const idLogPhi = this.fpDivide(idLog2, idLog2Phi);
+            const idLogPhi = gc.invLog2Phi
+                ? this.fpMultiply(idLog2, this._resolveId(this.tensor(gc.invLog2Phi)))
+                : this.fpDivide(idLog2, this._resolveId(this.tensor(gc.log2Phi)));
             idGLog = this.sub(idLogPhi, idC);
         }
 
@@ -628,6 +650,35 @@ export class NumerakGraph {
 
     goldenMulMWN(tensorA, tensorB, options = {}) {
         return this.mwnGoldenMultiply(tensorA, tensorB, options);
+    }
+
+    goldenMaterialize(tensorSpectrum, options = {}) {
+        const nodeId = this._generateNodeId('goldenMaterialize');
+        const idSpectrum = this._resolveId(tensorSpectrum);
+        const maxBins = options.maxBins || (this.options.limbCount * 32) || 1024;
+        const isBitpacked = Boolean((tensorSpectrum && (tensorSpectrum.isGMT || tensorSpectrum.isPBA) && !tensorSpectrum.isGoldenSpectrum) || options.isBitpacked);
+        const inputMode = options.input_mode !== undefined ? Number(options.input_mode) : (isBitpacked ? 1 : 0);
+
+        this.nodes.push({
+            id: nodeId,
+            process: 'golden_materialize',
+            inputs: [idSpectrum],
+            outputs: `${nodeId}_out`,
+            params: { maxBins, input_mode: inputMode, ...options }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    gMaterialize(tensorSpectrum, options = {}) {
+        return this.goldenMaterialize(tensorSpectrum, options);
+    }
+
+    materialize(tensorSpectrum, options = {}) {
+        return this.goldenMaterialize(tensorSpectrum, options);
+    }
+
+    toMWN(tensorSpectrum, options = {}) {
+        return this.goldenMaterialize(tensorSpectrum, options);
     }
 
     fpRound(tensorA) {

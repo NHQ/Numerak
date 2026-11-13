@@ -10,18 +10,21 @@ hero:
       text: Get Started
       link: /guide/introduction
     - theme: alt
-      text: Theory
-      link: /theory/overview
-    - theme: alt
       text: API Reference
       link: /api/math/tensor_api
     - theme: alt
+      text: Examples
+      link: /examples/index
+    - theme: alt
       text: Network Visualizer
-      link: /examples/network-viz/index.html
+      link: /examples/network-viz/
+    - theme: alt
+      text: Adic Scrubber
+      link: /examples/adic-viz/
 
 features:
   - title: Golden & Lucas-Shift Arithmetic
-    details: Sub-quadratic multiplication and division (gMul, gDiv) over Multi-Word Numbers alongside Golden and Lucas Matrix Transforms (GMT, LMT).
+    details: Bipartite Lucas-shift multiplication and division (gMul, gDiv) over Multi-Word Numbers alongside Golden and Lucas Matrix Transforms (GMT, LMT).
   - title: G-Adic & Analytical Inspection
     details: Closed-form Pisano reductions, Superpower Tower evaluation, analytical zero-horizon trimming, and 3-zone boundary analysis for practically uncomputable numbers.
   - title: Standalone WebGPU Runtime

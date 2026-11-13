@@ -62,7 +62,7 @@ const b3 = N3.int(55n);
 
 const mulRes = N3.bandedLucasMultiply(a3, b3);
 assert(mulRes !== undefined, "N3.bandedLucasMultiply returns a tensor");
-assert(mulRes.isPBA === true, "Result tensor is flagged as PBA");
+assert(mulRes.isGoldenSpectrum === true, "Result tensor is flagged as Golden Spectrum");
 
 const mulNode = N3.builder.nodes.find(n => n.process === 'banded_lucas_multiply');
 assert(mulNode !== undefined, "Graph contains 'banded_lucas_multiply' node");
@@ -89,10 +89,12 @@ assert(mulNode4 !== undefined, "Graph contains custom banded multiply node");
 assert(mulNode4.params.words_per_band === 2, "words_per_band correctly configured as 2 (64 bins/band)");
 assert(mulNode4.params.maxBins === 512, `maxBins correctly set to 512 (got ${mulNode4.params.maxBins})`);
 
-// 6. PBA-Free MWN Golden Multiply Registration & Graph Building
-console.log("\n--- Test 6: PBA-Free MWN Golden Multiply (mwn_golden_multiply) ---");
+// 6. Pure Golden Multiply Registration & Graph Building
+console.log("\n--- Test 6: Pure Golden Multiply (mwn_golden_multiply) & Standalone Materialize ---");
 assert(processRegistry.get('mwn_golden_multiply') !== undefined, "mwn_golden_multiply is registered");
 assert(processRegistry.get('MWNGoldenMultiplyProcess') !== undefined, "MWNGoldenMultiplyProcess is registered");
+assert(processRegistry.get('golden_materialize') !== undefined, "golden_materialize is registered");
+assert(processRegistry.get('GoldenMaterializeProcess') !== undefined, "GoldenMaterializeProcess is registered");
 
 const N5 = new NumerakMathAPI(null, { limbCount: 16, fpBits: 128 });
 const a5 = N5.int(233n);
@@ -100,15 +102,22 @@ const b5 = N5.int(144n);
 
 assert(typeof a5.mwnGoldenMultiply === 'function', "a5.mwnGoldenMultiply is defined");
 assert(typeof a5.goldenMulMWN === 'function', "a5.goldenMulMWN is defined");
+assert(typeof a5.materialize === 'function', "a5.materialize is defined");
 
 const mgRes = a5.goldenMulMWN(b5, { ordinal_mode: 1 });
-assert(mgRes.isPBA === false, "Result tensor is MWN (isPBA === false)");
+assert(mgRes.isPBA === false && mgRes.isGoldenSpectrum === true, "Result tensor is Golden Spectrum (isPBA === false, isGoldenSpectrum === true)");
 const mgNode = N5.builder.nodes.find(n => n.process === 'mwn_golden_multiply');
 assert(mgNode !== undefined, "Graph contains 'mwn_golden_multiply' node");
 assert(mgNode.params.ordinal_mode === 1, "ordinal_mode correctly configured as 1");
 assert(mgNode.params.maxBins === 512, `maxBins correctly set to 512 (got ${mgNode.params.maxBins})`);
 
-// 7. Composable API: A.gmt().gMul(B.fmt()) and A.gmt().gmul(B.lmt()), plus legacy pbaGoldenMul
+const matRes = mgRes.materialize();
+assert(matRes.isGoldenSpectrum === false && matRes.isPBA === false, "materialize() returns Base-2^32 MWN tensor");
+const matNode = N5.builder.nodes.find(n => n.process === 'golden_materialize');
+assert(matNode !== undefined, "Graph contains standalone 'golden_materialize' node");
+assert(matNode.inputs[0] === mgNode.outputs, "golden_materialize connects directly to mwn_golden_multiply output");
+
+// 7. Composable API: A.gmt().gMul(B.fmt()) and A.gmt().gMul(B.fmt()).materialize()
 console.log("\n--- Test 7: Composable A.gmt().gMul(B.fmt()) & Legacy PBA Aliases ---");
 const N6 = new NumerakMathAPI(null, { limbCount: 8, fpBits: 128 });
 const A6 = N6.int(144n);
@@ -123,7 +132,7 @@ assert(typeof A6.legacyGMul === 'function', "A6.legacyGMul is defined");
 const gmtA = A6.gmt();
 const fmtB = B6.fmt();
 const composedRes = gmtA.gMul(fmtB);
-assert(composedRes.isPBA === false, "A.gmt().gMul(B.fmt()) returns MWN tensor (isPBA === false)");
+assert(composedRes.isPBA === false && composedRes.isGoldenSpectrum === true, "A.gmt().gMul(B.fmt()) returns Golden Spectrum tensor");
 
 const mwnMulNode = N6.builder.nodes.find(n => n.process === 'mwn_golden_multiply');
 const gmtNode = N6.builder.nodes.find(n => n.process === 'golden_matrix_transform');
@@ -203,11 +212,11 @@ assert(gDivDirectVal === 26n, `Standalone WebGPU a8.gDiv(b8).toBigInt() === 26n 
 const x8 = N8.int(5n);
 const y8 = N8.int(5n);
 const gMulVal = await x8.gmt().gMul(y8.fmt()).toBigInt();
-assert(gMulVal === 24n, `Standalone WebGPU x8.gmt().gMul(y8.fmt()).toBigInt() === 24n (got ${gMulVal})`);
+assert(gMulVal === 25n, `Standalone WebGPU x8.gmt().gMul(y8.fmt()).toBigInt() === 25n (got ${gMulVal})`);
 
 const z8 = N8.int(36n);
 const gDivGmtVal = await z8.gDiv(x8.gmt()).toBigInt();
-assert(gDivGmtVal === 6n, `Standalone WebGPU z8.gDiv(x8.gmt()).toBigInt() === 6n (got ${gDivGmtVal})`);
+assert(gDivGmtVal === 7n, `Standalone WebGPU z8.gDiv(x8.gmt()).toBigInt() === 7n (got ${gDivGmtVal})`);
 
 console.log(`\n========================================`);
 console.log(`Summary: ${passed} passed, ${failed} failed`);

@@ -45,6 +45,7 @@ export class NumerakMathAPI {
             this.setGoldenContext(precisionOrLog2Phi);
         } else if (precisionOrLog2Phi && cFp) {
             this.goldenLog2Phi = precisionOrLog2Phi instanceof BaseTensor ? precisionOrLog2Phi : this.fp(precisionOrLog2Phi);
+            this.goldenInvLog2Phi = null;
             this.goldenC = cFp instanceof BaseTensor ? cFp : this.fp(cFp);
         }
     }
@@ -67,6 +68,7 @@ export class NumerakMathAPI {
         adapter.setGoldenContext(gLarge, gSmall, gC);
 
         this.goldenLog2Phi = this.fp(adapter.LOG2_PHI_FIXED, { raw: true });
+        this.goldenInvLog2Phi = this.fp(adapter.INV_LOG2_PHI_FIXED, { raw: true });
         this.goldenC = this.fp(adapter.C_QBITS_OFFSET_FIXED, { raw: true });
         this.goldenPhi = this.fp(adapter.PHI_FIXED, { raw: true });
         this._goldenDiscriminant = this.fp(adapter.DELTA_FIXED, { raw: true });
@@ -76,6 +78,7 @@ export class NumerakMathAPI {
         this.builder.options.goldenContext = {
             phi: adapter.PHI_FIXED,
             log2Phi: adapter.LOG2_PHI_FIXED,
+            invLog2Phi: adapter.INV_LOG2_PHI_FIXED,
             c: adapter.C_QBITS_OFFSET_FIXED,
             delta: adapter.DELTA_FIXED
         };
@@ -309,6 +312,34 @@ export class NumerakMathAPI {
             val >>= BigInt(this.builder.options.fpBits);
         }
         return val;
+    }
+
+    decodeGoldenSpectrum(buffer) {
+        if (typeof buffer === 'bigint') return buffer;
+        let arr = buffer;
+        if (buffer && buffer.data) arr = buffer.data;
+        else if (Array.isArray(buffer) && buffer.length > 0 && typeof buffer[0] === 'object') {
+            arr = buffer[0].results || buffer[0][Object.keys(buffer[0])[0]] || buffer[0];
+        }
+        if (typeof arr === 'bigint') return arr;
+        const n = arr.length;
+        let maxS = 0;
+        for (let s = n - 1; s >= 1; s--) {
+            if ((arr[s] | 0) !== 0) {
+                maxS = s;
+                break;
+            }
+        }
+        if (maxS === 0) return 0n;
+        let u = 0n;
+        let v = 0n;
+        for (let s = maxS; s >= 1; s--) {
+            const w = BigInt(arr[s] | 0);
+            const nextU = u + v + w;
+            v = u;
+            u = nextU;
+        }
+        return u;
     }
 
     toString(bufferOrTensor, base = 10, precisionBits = 0, isPBA = false) {
@@ -679,8 +710,10 @@ export class NumerakMathAPI {
         });
 
         const resTensor = new IntTensor(this, outRef, [1]);
-        resTensor.isPBA = true;
+        resTensor.isPBA = false;
+        resTensor.isGoldenSpectrum = true;
         resTensor.maxBins = maxBins;
+        resTensor.defaultInputs = { ...(pbaA.defaultInputs || {}), ...(lucasB.defaultInputs || {}) };
         return resTensor;
     }
 
@@ -708,9 +741,6 @@ export class NumerakMathAPI {
         let tensorA = a instanceof BaseTensor ? a : this.int(a);
         let tensorB = b instanceof BaseTensor ? b : this.int(b);
 
-        // If user calls A.gMul(B) without transforming, or only transformed one operand,
-        // auto-transform only if options.autoTransform is true; otherwise keep GMT/FMT separate
-        // when already transformed (`tensorA.isGMT`, `tensorB.isLucas`).
         if (options.autoTransform) {
             if (!tensorA.isGMT && !tensorA.isPBA && ordinalMode === 0) {
                 tensorA = this.goldenMatrixTransform(tensorA, { maxBins, ...options });
@@ -729,6 +759,7 @@ export class NumerakMathAPI {
 
         const resTensor = new IntTensor(this, outRef, [1]);
         resTensor.isPBA = false;
+        resTensor.isGoldenSpectrum = true;
         resTensor.maxBins = maxBins;
         resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}), ...(tensorB.defaultInputs || {}) };
         return resTensor;
@@ -736,6 +767,38 @@ export class NumerakMathAPI {
 
     goldenMulMWN(a, b, options = {}) {
         return this.mwnGoldenMultiply(a, b, options);
+    }
+
+    goldenMaterialize(a, options = {}) {
+        const tensorA = a instanceof BaseTensor ? a : this.int(a);
+        const maxBins = options.maxBins || tensorA.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const isBitpacked = Boolean((tensorA.isGMT || tensorA.isPBA) && !tensorA.isGoldenSpectrum) || Boolean(options.isBitpacked);
+        const inputMode = options.input_mode !== undefined ? Number(options.input_mode) : (isBitpacked ? 1 : 0);
+
+        const outRef = this.builder.goldenMaterialize(tensorA.ref, {
+            maxBins,
+            input_mode: inputMode,
+            ...options
+        });
+
+        const resTensor = new IntTensor(this, outRef, [1]);
+        resTensor.isPBA = false;
+        resTensor.isGoldenSpectrum = false;
+        resTensor.maxBins = maxBins;
+        resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}) };
+        return resTensor;
+    }
+
+    gMaterialize(a, options = {}) {
+        return this.goldenMaterialize(a, options);
+    }
+
+    materialize(a, options = {}) {
+        return this.goldenMaterialize(a, options);
+    }
+
+    toMWN(a, options = {}) {
+        return this.goldenMaterialize(a, options);
     }
 
     mwnGoldenDivide(a, b, options = {}) {
@@ -883,26 +946,40 @@ export class NumerakMathAPI {
 
     mwnPisanoMod(nInput, mBaseIndex = 5, options = {}) {
         const tensorN = nInput instanceof BaseTensor ? nInput : this.int(nInput);
-        const isTransformed = Boolean(tensorN.isGMT || tensorN.isPBA || options.isGMT);
-        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const isGoldenSpectrum = Boolean(tensorN.isGoldenSpectrum || options.isGoldenSpectrum);
+        const isTransformed = Boolean((tensorN.isGMT || tensorN.isPBA) && !isGoldenSpectrum) || Boolean(options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined
+            ? Number(options.ordinal_mode)
+            : (isGoldenSpectrum ? 3 : (isTransformed ? 2 : 0));
+        const limbCount = this.builder.options.limbCount || 8;
+        const defaultBins = Math.max((limbCount * 32) || 1024, Number(mBaseIndex) + 2);
+        const maxBins = options.maxBins || (tensorN.maxBins ? Math.max(tensorN.maxBins, defaultBins) : defaultBins);
         const outRef = this.builder.mwnPisanoMod(tensorN.ref, Number(mBaseIndex), {
             ordinal_mode: ordinalMode,
+            maxBins,
             ...options
         });
         const resTensor = new IntTensor(this, outRef, [1]);
         resTensor.isPBA = false;
+        resTensor.isGoldenSpectrum = true;
+        resTensor.maxBins = maxBins;
         resTensor.defaultInputs = { ...(tensorN.defaultInputs || {}) };
         return resTensor;
     }
 
     mwnAdic(xInput, baseVal = 5, numDigits = 8, options = {}) {
         const tensorX = xInput instanceof BaseTensor ? xInput : this.int(xInput);
-        const isTransformed = Boolean(tensorX.isGMT || tensorX.isPBA || options.isGMT);
-        const ordinalMode = options.ordinal_mode !== undefined ? Number(options.ordinal_mode) : (isTransformed ? 2 : 0);
+        const isGoldenSpectrum = Boolean(tensorX.isGoldenSpectrum || options.isGoldenSpectrum);
+        const isTransformed = Boolean((tensorX.isGMT || tensorX.isPBA) && !isGoldenSpectrum) || Boolean(options.isGMT);
+        const ordinalMode = options.ordinal_mode !== undefined
+            ? Number(options.ordinal_mode)
+            : (isGoldenSpectrum ? 3 : (isTransformed ? 2 : 0));
         const maxDigits = this.builder.options.limbCount || 8;
         const clampedDigits = Math.max(1, Math.min(Number(numDigits), maxDigits));
+        const maxBins = options.maxBins || tensorX.maxBins || (maxDigits * 32) || 1024;
         const outRef = this.builder.mwnAdic(tensorX.ref, Number(baseVal), clampedDigits, {
             ordinal_mode: ordinalMode,
+            maxBins,
             ...options
         });
         const resTensor = new IntTensor(this, outRef, [1]);
@@ -974,71 +1051,244 @@ export class NumerakMathAPI {
             const val = await this.mwnPisanoMod(this.int(n_index), m_base_index, options).toBigInt();
             return val.toString();
         }
-        if (!options.legacyGpu) {
-            return this.pisanoMod(n_index, m_base_index).toString();
-        }
-        // Legacy multi-dispatch gExp path (retained when options.legacyGpu is true)
-        let n = typeof n_index === 'bigint' ? n_index : BigInt(n_index);
-        let m = typeof m_base_index === 'bigint' ? m_base_index : BigInt(m_base_index);
-
-        if (m <= 2n) {
-            let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
-            if (fibM === 1n) return 0n;
-            throw new Error("Base index for gmod must be >= 3");
-        }
-
-        if (n < 0n) {
-            let absN = -n;
-            let modulus = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
-            if (modulus === 1n) return "0";
-
-            let fAbsNModFmStr = await this.gmod(absN, m, options);
-            let fAbsNModFm = BigInt(fAbsNModFmStr);
-            return ((absN % 2n === 1n) ? fAbsNModFm : (modulus - fAbsNModFm + modulus) % modulus).toString();
-        }
-
-        let is_m_odd = m % 2n === 1n;
-        let c = is_m_odd ? 4n : 2n;
-        let p = m * c;
-
-        let effective_n = n % p;
-        let rank = effective_n / m;
-        let i = effective_n % m;
-
-        if (i === 0n) return "0";
-
-        let fibM = await this.fib(this.int(m)).compute().then(r => this._extractBigInt(r, true));
-        let fibI = await this.fib(this.int(i)).compute().then(r => this._extractBigInt(r, true));
-
-        if (is_m_odd) {
-            let fibM1 = await this.fib(this.int(m + 1n)).compute().then(r => this._extractBigInt(r, true));
-            let F_m_plus_1_mod_F_m = fibM1 % fibM;
-
-            let multiplier = 1n;
-            if (rank === 1n) multiplier = F_m_plus_1_mod_F_m;
-            else if (rank === 2n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
-            else if (rank === 3n) multiplier = (F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m * F_m_plus_1_mod_F_m) % fibM;
-
-            return ((multiplier * fibI) % fibM).toString();
-        } else {
-            if (rank === 0n) return fibI.toString();
-            else {
-                let fibM_minus_1 = await this.fib(this.int(m - 1n)).compute().then(r => this._extractBigInt(r, true));
-                return ((fibM_minus_1 * fibI) % fibM).toString();
-            }
-        }
+        return this.pisanoMod(n_index, m_base_index).toString();
     }
 
-    // Closed-form Pisano period for F_k^D (Matijasevic's Lemma: pi(F_k^D) = pi(F_k) * F_k^(D-1))
-    // and general fallback for arbitrary modulus m
-    pisanoPeriod(m, fkBaseIndex = null, numDigits = 1) {
+    // Fast bit-length helper for BigInt
+    _bitLengthBigInt(n) {
+        const x = n < 0n ? -n : n;
+        if (x === 0n) return 0;
+        return x.toString(2).length;
+    }
+
+    // Detects in O(log k) whether val === F_k for some k >= 3; returns BigInt k or null
+    _detectFibonacciIndex(val) {
+        const target = BigInt(val);
+        if (target < 2n) return null;
+        if (target === 2n) return 3n;
+        if (target === 3n) return 4n;
+        if (target === 5n) return 5n;
+
+        const bits = this._bitLengthBigInt(target);
+        // log2(F_k) = k * log2(phi) - log2(sqrt(5)) ≈ 0.6942419136 * k - 1.160964
+        let lo = BigInt(Math.max(6, Math.floor((bits - 1) / 0.6943)));
+        let hi = BigInt(Math.ceil((bits + 3) / 0.6942));
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1n;
+            const fm = this._cpuFib(mid);
+            if (fm === target) return mid;
+            if (fm < target) lo = mid + 1n;
+            else hi = mid - 1n;
+        }
+        return null;
+    }
+
+    // Deterministic / strong Miller-Rabin primality test for BigInt
+    _isProbablePrime(n) {
+        const num = BigInt(n);
+        if (num < 2n) return false;
+        const smallPrimes = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n];
+        for (const p of smallPrimes) {
+            if (num === p) return true;
+            if (num % p === 0n) return false;
+        }
+        let d = num - 1n;
+        let s = 0n;
+        while ((d & 1n) === 0n) {
+            d >>= 1n;
+            s++;
+        }
+        for (const a of smallPrimes) {
+            if (a >= num) break;
+            let x = this.modPow(a, d, num);
+            if (x === 1n || x === num - 1n) continue;
+            let composite = true;
+            for (let r = 1n; r < s; r++) {
+                x = (x * x) % num;
+                if (x === num - 1n) {
+                    composite = false;
+                    break;
+                }
+            }
+            if (composite) return false;
+        }
+        return true;
+    }
+
+    // Brent's cycle-finding Pollard-rho factorizer with bounded step budget
+    _pollardRhoBrent(n, maxSteps = 500000) {
+        if ((n & 1n) === 0n) return 2n;
+        if (this._isProbablePrime(n)) return n;
+
+        let totalSteps = 0;
+        for (let c = 1n; c < 64n; c++) {
+            let y = 2n;
+            let r = 1n;
+            let q = 1n;
+            let g = 1n;
+            let ys = 2n;
+            let x = 2n;
+            const m = 128n;
+
+            while (g === 1n) {
+                x = y;
+                for (let i = 0n; i < r; i++) {
+                    y = (y * y + c) % n;
+                }
+                let k = 0n;
+                while (k < r && g === 1n) {
+                    ys = y;
+                    const lim = m < (r - k) ? m : (r - k);
+                    for (let i = 0n; i < lim; i++) {
+                        y = (y * y + c) % n;
+                        const diff = x > y ? x - y : y - x;
+                        q = (q * diff) % n;
+                        totalSteps++;
+                        if (totalSteps >= maxSteps) return null;
+                    }
+                    g = this._gcdBigInt(q, n);
+                    k += m;
+                }
+                r <<= 1n;
+            }
+            if (g === n) {
+                do {
+                    ys = (ys * ys + c) % n;
+                    const diff = x > ys ? x - ys : ys - x;
+                    g = this._gcdBigInt(diff, n);
+                    totalSteps++;
+                    if (totalSteps >= maxSteps) return null;
+                } while (g === 1n);
+            }
+            if (g > 1n && g < n) return g;
+        }
+        return null;
+    }
+
+    // Prime factorization of BigInt n -> Map<prime, exponent>
+    _factorBigInt(n, maxRhoSteps = 500000) {
+        let rem = BigInt(n);
+        const factors = new Map();
+        const addFactor = (p, e = 1n) => factors.set(p, (factors.get(p) || 0n) + e);
+
+        if (rem <= 1n) return factors;
+
+        let z = 0n;
+        while ((rem & 1n) === 0n) {
+            rem >>= 1n;
+            z++;
+        }
+        if (z > 0n) addFactor(2n, z);
+
+        for (let d = 3n; d <= 10000n && d * d <= rem; d += 2n) {
+            if (rem % d === 0n) {
+                let e = 0n;
+                while (rem % d === 0n) {
+                    rem /= d;
+                    e++;
+                }
+                addFactor(d, e);
+            }
+        }
+        if (rem === 1n) return factors;
+
+        const stack = [rem];
+        while (stack.length > 0) {
+            const cur = stack.pop();
+            if (cur === 1n) continue;
+            if (this._isProbablePrime(cur)) {
+                addFactor(cur, 1n);
+                continue;
+            }
+            // Check exact square root before Pollard-rho
+            const f = this._pollardRhoBrent(cur, maxRhoSteps);
+            if (!f || f === cur) {
+                throw new Error(`pisanoPeriod: integer factorization exceeded Pollard-rho step budget (${maxRhoSteps}) on ${this._bitLengthBigInt(cur)}-bit composite cofactor`);
+            }
+            stack.push(f);
+            stack.push(cur / f);
+        }
+        return factors;
+    }
+
+    // Fast 3-multiply binary Fibonacci doubling: returns [F_n mod m, F_{n+1} mod m] for n >= 0
+    _fibPairMod(n, m) {
+        const mod = BigInt(m);
+        if (mod === 1n) return [0n, 0n];
+        const idx = BigInt(n);
+        if (idx === 0n) return [0n, 1n % mod];
+
+        let topBit = 0n;
+        let temp = idx;
+        while (temp > 1n) {
+            temp >>= 1n;
+            topBit += 1n;
+        }
+        let a = 0n;
+        let b = 1n;
+        for (let bit = topBit; bit >= 0n; bit--) {
+            const twoBMinusA = ((b << 1n) - a % mod + mod) % mod;
+            const c = (a * twoBMinusA) % mod;
+            const d = (a * a + b * b) % mod;
+            if (((idx >> bit) & 1n) === 0n) {
+                a = c;
+                b = d;
+            } else {
+                a = d;
+                b = (c + d) % mod;
+            }
+        }
+        return [a, b];
+    }
+
+    // Algebraic phi-Frobenius period multiple for prime p:
+    // Rooted in Z[phi]/(p): Legendre(5/p) = +1 => phi in F_p^* => pi(p) | (p - 1);
+    // Legendre(5/p) = -1 => phi in F_{p^2}^* with norm -1 => pi(p) | 2*(p + 1).
+    _phiFrobeniusExponent(p) {
+        if (p === 2n) return 3n;
+        if (p === 3n) return 8n;
+        if (p === 5n) return 20n;
+        const r5 = p % 5n;
+        return (r5 === 1n || r5 === 4n) ? (p - 1n) : (2n * (p + 1n));
+    }
+
+    // Exact minimal Pisano period pi(p) for prime p via phi-group order reduction
+    _pisanoPeriodPrime(p, maxRhoSteps = 500000) {
+        if (p === 2n) return 3n;
+        if (p === 3n) return 8n;
+        if (p === 5n) return 20n;
+        if (!this._pisanoCache) this._pisanoCache = new Map();
+        if (this._pisanoCache.has(p)) return this._pisanoCache.get(p);
+
+        let order = this._phiFrobeniusExponent(p);
+        const candFactors = this._factorBigInt(order, maxRhoSteps);
+        for (const [q] of candFactors.entries()) {
+            while (order % q === 0n) {
+                const testOrder = order / q;
+                const [f0, f1] = this._fibPairMod(testOrder, p);
+                if (f0 === 0n && f1 === 1n) {
+                    order = testOrder;
+                } else {
+                    break;
+                }
+            }
+        }
+        this._pisanoCache.set(p, order);
+        return order;
+    }
+
+    // Exact Pisano period pi(m):
+    // 1. Closed-form O(1) Matijasevic law when m = F_k^D (pi(F_k^D) = pi(F_k) * F_k^(D-1)).
+    // 2. Dynamic O(log k) Fibonacci detection if m itself is a Fibonacci number F_k.
+    // 3. Algebraic phi-rooted Legendre/Frobenius order reduction + Pollard-rho + Wall prime-power lifting.
+    pisanoPeriod(m, fkBaseIndex = null, numDigits = 1, options = {}) {
         if (fkBaseIndex !== null) {
             const k = BigInt(fkBaseIndex);
             const D = BigInt(numDigits);
             if (k <= 2n) return 1n;
             const fk = this._cpuFib(k);
-            // Note: For k >= 4, pi(F_k) = 2k (even k) or 4k (odd k) gives a valid period multiple
-            // (and for F_3=2 -> 3, F_5=5 -> 20 = 4*5).
+            // Exact minimal Pisano period for all k >= 3 (Fulton-Morris / Wall):
+            // k = 3 -> 3; even k >= 4 -> 2k; odd k >= 5 -> 4k.
             const piFk = k === 3n ? 3n : ((k & 1n) === 0n ? 2n * k : 4n * k);
             return piFk * (fk ** (D - 1n));
         }
@@ -1048,54 +1298,75 @@ export class NumerakMathAPI {
         if (!this._pisanoCache) this._pisanoCache = new Map();
         if (this._pisanoCache.has(mod)) return this._pisanoCache.get(mod);
 
-        let a = 0n, b = 1n, period = 0n;
-        do {
-            const next = (a + b) % mod;
-            a = b;
-            b = next;
-            period++;
-        } while (a !== 0n || b !== 1n);
+        // Check if mod happens to be a Fibonacci number F_k
+        const detectedFk = this._detectFibonacciIndex(mod);
+        if (detectedFk !== null) {
+            const period = detectedFk === 3n ? 3n : ((detectedFk & 1n) === 0n ? 2n * detectedFk : 4n * detectedFk);
+            this._pisanoCache.set(mod, period);
+            return period;
+        }
 
-        this._pisanoCache.set(mod, period);
-        return period;
+        const maxRhoSteps = options.maxRhoSteps || 500000;
+        const knownPrimeBase = options.knownPrimeBase ? BigInt(options.knownPrimeBase) : null;
+
+        let rem = mod;
+        let factorMap;
+        if (knownPrimeBase !== null && knownPrimeBase > 1n && rem % knownPrimeBase === 0n && this._isProbablePrime(knownPrimeBase)) {
+            let exp = 0n;
+            while (rem % knownPrimeBase === 0n) {
+                rem /= knownPrimeBase;
+                exp++;
+            }
+            factorMap = rem > 1n ? this._factorBigInt(rem, maxRhoSteps) : new Map();
+            factorMap.set(knownPrimeBase, (factorMap.get(knownPrimeBase) || 0n) + exp);
+        } else {
+            factorMap = this._factorBigInt(rem, maxRhoSteps);
+        }
+
+        let lcmPeriod = 1n;
+        for (const [p, exp] of factorMap.entries()) {
+            const piP = this._pisanoPeriodPrime(p, maxRhoSteps);
+            let piPE = piP;
+            if (exp > 1n) {
+                // Wall's prime-power lifting with explicit Wall-Sun-Sun verification
+                let pk = p;
+                for (let level = 2n; level <= exp; level++) {
+                    pk *= p;
+                    const [f0, f1] = this._fibPairMod(piPE, pk);
+                    if (f0 !== 0n || f1 !== 1n) {
+                        piPE *= p;
+                    }
+                }
+            }
+            lcmPeriod = (lcmPeriod / this._gcdBigInt(lcmPeriod, piPE)) * piPE;
+        }
+
+        this._pisanoCache.set(mod, lcmPeriod);
+        return lcmPeriod;
     }
 
-    // Fast O(log n) modular Fibonacci F_n mod m via 2x2 matrix exponentiation (with closed-form shortcut if m = F_k)
+    // Fast O(log n) modular Fibonacci F_n mod m via 3-multiply binary fast doubling (with closed-form pisanoMod shortcut if m = F_k)
     fibMod(n, m, fkBaseIndex = null) {
         const mod = BigInt(m);
         if (mod === 1n) return 0n;
-        let idx = BigInt(n);
+        const idx = BigInt(n);
         if (fkBaseIndex !== null && mod === this._cpuFib(BigInt(fkBaseIndex))) {
             return this.pisanoMod(idx, BigInt(fkBaseIndex));
         }
         if (idx === 0n) return 0n;
         if (idx < 0n) {
             const absN = -idx;
-            const r = this.fibMod(absN, mod);
+            const [r] = this._fibPairMod(absN, mod);
             return (absN & 1n) === 1n ? r : (mod - r) % mod;
         }
         if (idx === 1n || idx === 2n) return 1n % mod;
-
-        const matMul = (A, B) => [
-            [(A[0][0] * B[0][0] + A[0][1] * B[1][0]) % mod, (A[0][0] * B[0][1] + A[0][1] * B[1][1]) % mod],
-            [(A[1][0] * B[0][0] + A[1][1] * B[1][0]) % mod, (A[1][0] * B[0][1] + A[1][1] * B[1][1]) % mod]
-        ];
-
-        let res = [[1n, 0n], [0n, 1n]];
-        let base = [[1n, 1n], [1n, 0n]];
-        let k = idx;
-        while (k > 0n) {
-            if ((k & 1n) === 1n) res = matMul(res, base);
-            base = matMul(base, base);
-            k >>= 1n;
-        }
-        return res[0][1];
+        return this._fibPairMod(idx, mod)[0];
     }
 
     // Evaluates a Superpower G-Tower [a, x, y, z, ...] = F_{F_{F_{F_a + x} + y} + z} modulo M
     // (or [a] = F_a modulo M when length === 1).
-    // If fkBaseIndex & numDigits are given (so M = F_k^D), uses Matijasevic's Lemma for the top-level Pisano period!
-    gTowerMod(indices, m, fkBaseIndex = null, numDigits = 1) {
+    // Uses Matijasevic's Lemma when M = F_k^D, and phi-rooted Pisano reduction when M = p^D.
+    gTowerMod(indices, m, fkBaseIndex = null, numDigits = 1, options = {}) {
         const mod = BigInt(m);
         if (mod === 1n) return 0n;
         if (!indices || indices.length === 0) throw new Error("gTowerMod requires non-empty indices array");
@@ -1105,25 +1376,43 @@ export class NumerakMathAPI {
             return this.fibMod(BigInt(indices[0]), mod, isSingleFk ? fkBaseIndex : null);
         }
 
+        const knownPrimeBase = options.knownPrimeBase ? BigInt(options.knownPrimeBase) : null;
+
+        // Algebraic fast-path for 2-level towers [a, x] = F_{F_a + x} mod p^D on arbitrary primes p (even 2048+ bits):
+        // T(p) * p^(D-1) is an exact period multiple in Z[phi]/(p^D) without needing to factor (p - 1) or 2*(p + 1)!
+        if (
+            indices.length === 2 &&
+            fkBaseIndex === null &&
+            knownPrimeBase !== null &&
+            mod === (knownPrimeBase ** BigInt(numDigits)) &&
+            this._isProbablePrime(knownPrimeBase)
+        ) {
+            const levelMod = this._phiFrobeniusExponent(knownPrimeBase) * (knownPrimeBase ** (BigInt(numDigits) - 1n));
+            let expVal = this.fibMod(BigInt(indices[0]), levelMod);
+            const offset = BigInt(indices[1]);
+            expVal = ((expVal + offset) % levelMod + levelMod) % levelMod;
+            return this.fibMod(expVal, mod);
+        }
+
         const pChain = [mod];
         let curMod = mod;
         const fkVal = fkBaseIndex !== null ? this._cpuFib(BigInt(fkBaseIndex)) : null;
         for (let i = 0; i < indices.length - 1; i++) {
             if (i === 0 && fkBaseIndex !== null) {
-                curMod = this.pisanoPeriod(curMod, fkBaseIndex, numDigits);
+                curMod = this.pisanoPeriod(curMod, fkBaseIndex, numDigits, options);
             } else if (fkVal !== null && fkVal > 1n && curMod % fkVal === 0n) {
-                // Factor curMod = coeff * fkVal^exp so we use Matijasevic's Lemma at every tower level!
+                // Factor curMod = coeff * fkVal^exp so we use Matijasevic's Lemma at every tower level
                 let exp = 0n;
                 let rem = curMod;
                 while (rem % fkVal === 0n) {
                     rem /= fkVal;
                     exp++;
                 }
-                const piFkPow = this.pisanoPeriod(fkVal ** exp, fkBaseIndex, exp);
-                const piRem = this.pisanoPeriod(rem);
-                curMod = (piRem * piFkPow) / this._gcdBigInt(piRem, piFkPow);
+                const piFkPow = this.pisanoPeriod(fkVal ** exp, fkBaseIndex, exp, options);
+                const piRem = this.pisanoPeriod(rem, null, 1, options);
+                curMod = (piRem / this._gcdBigInt(piRem, piFkPow)) * piFkPow;
             } else {
-                curMod = this.pisanoPeriod(curMod);
+                curMod = this.pisanoPeriod(curMod, null, 1, options);
             }
             pChain.push(curMod);
             if (curMod === 1n) break;
@@ -1174,30 +1463,85 @@ export class NumerakMathAPI {
         return x;
     }
 
-    _evalAdicOperand(op, mod, fkIdx, numDigits) {
+    _evalAdicOperand(op, mod, fkIdx, numDigits, options = {}) {
         if (Array.isArray(op)) {
-            return this.gTowerMod(op, mod, fkIdx, numDigits);
+            return this.gTowerMod(op, mod, fkIdx, numDigits, options);
         } else if (op && typeof op === 'object' && op.tower) {
-            return this.gTowerMod(op.tower, mod, fkIdx, numDigits);
+            return this.gTowerMod(op.tower, mod, fkIdx, numDigits, options);
         } else if (op && typeof op === 'object' && Array.isArray(op.zeckendorf)) {
             const isSingleFk = fkIdx !== null && BigInt(numDigits) === 1n;
+            const dNum = Number(numDigits);
+            const hasFkLaw = fkIdx !== null && BigInt(fkIdx) >= 3n;
+            const piPeriod = (!isSingleFk && hasFkLaw)
+                ? this.pisanoPeriod(mod, fkIdx, numDigits, options)
+                : 0n;
+
             let sum = 0n;
+            const posScalars = [];
+
             for (const item of op.zeckendorf) {
-                const term = Array.isArray(item)
-                    ? this.gTowerMod(item, mod, fkIdx, numDigits)
-                    : this.fibMod(BigInt(item), mod, isSingleFk ? fkIdx : null);
-                sum = (sum + term) % mod;
+                if (Array.isArray(item)) {
+                    sum = (sum + this.gTowerMod(item, mod, fkIdx, numDigits, options)) % mod;
+                    continue;
+                }
+                const rawR = BigInt(item);
+                if (rawR === 0n) continue;
+                if (hasFkLaw && this.gValuation(rawR, fkIdx) >= dNum) {
+                    continue;
+                }
+                if (isSingleFk) {
+                    sum = (sum + this.pisanoMod(rawR, fkIdx)) % mod;
+                    continue;
+                }
+                if (rawR < 0n) {
+                    sum = (sum + this.fibMod(rawR, mod, null)) % mod;
+                    continue;
+                }
+                const rRed = piPeriod > 0n ? (rawR % piPeriod) : rawR;
+                if (rRed > 0n) {
+                    posScalars.push(rRed);
+                }
+            }
+
+            if (posScalars.length > 0) {
+                posScalars.sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+                let curIdx = 0n;
+                let f0 = 0n;
+                let f1 = 1n % mod;
+                for (let i = 0; i < posScalars.length; i++) {
+                    const target = posScalars[i];
+                    const delta = target - curIdx;
+                    if (delta > 0n) {
+                        if (delta <= 16n) {
+                            const steps = Number(delta);
+                            for (let s = 0; s < steps; s++) {
+                                const f2 = (f0 + f1) % mod;
+                                f0 = f1;
+                                f1 = f2;
+                            }
+                        } else {
+                            const [d0, d1] = this._fibPairMod(delta, mod);
+                            const dm1 = (d1 - d0 + mod) % mod;
+                            const nextF0 = (f0 * dm1 + f1 * d0) % mod;
+                            const nextF1 = (f0 * d0 + f1 * d1) % mod;
+                            f0 = nextF0;
+                            f1 = nextF1;
+                        }
+                        curIdx = target;
+                    }
+                    sum = (sum + f0) % mod;
+                }
             }
             return sum;
         }
         return ((BigInt(op) % mod) + mod) % mod;
     }
 
-    _adicDivide(numInput, denInput, base, fkIdx, numDigits) {
+    _adicDivide(numInput, denInput, base, fkIdx, numDigits, options = {}) {
         const mod = base ** BigInt(numDigits);
-        const denRes = this._evalAdicOperand(denInput, mod, fkIdx, numDigits);
+        const denRes = this._evalAdicOperand(denInput, mod, fkIdx, numDigits, options);
         if (this._gcdBigInt(denRes, mod) === 1n) {
-            const numRes = this._evalAdicOperand(numInput, mod, fkIdx, numDigits);
+            const numRes = this._evalAdicOperand(numInput, mod, fkIdx, numDigits, options);
             return (numRes * this.modInverse(denRes, mod)) % mod;
         }
 
@@ -1206,8 +1550,8 @@ export class NumerakMathAPI {
         // lift precision to base^(numDigits + liftExtra), cancel gcd(den, liftedMod), and invert!
         const liftDigits = numDigits + 4;
         const liftedMod = base ** BigInt(liftDigits);
-        const numLifted = this._evalAdicOperand(numInput, liftedMod, fkIdx, liftDigits);
-        const denLifted = this._evalAdicOperand(denInput, liftedMod, fkIdx, liftDigits);
+        const numLifted = this._evalAdicOperand(numInput, liftedMod, fkIdx, liftDigits, options);
+        const denLifted = this._evalAdicOperand(denInput, liftedMod, fkIdx, liftDigits, options);
         const g = this._gcdBigInt(denLifted, liftedMod);
         if (g === liftedMod || numLifted % g !== 0n) {
             throw new Error(`Adic division failed: denominator valuation g=${g} does not divide numerator (${numLifted % g})`);
@@ -1238,9 +1582,9 @@ export class NumerakMathAPI {
 
         let residue = 0n;
         if (input && typeof input === 'object' && input.num !== undefined && input.den !== undefined) {
-            residue = this._adicDivide(input.num, input.den, baseFk, k, numDigits);
+            residue = this._adicDivide(input.num, input.den, baseFk, k, numDigits, options);
         } else {
-            residue = this._evalAdicOperand(input, mod, k, numDigits);
+            residue = this._evalAdicOperand(input, mod, k, numDigits, options);
         }
 
         const digits = [];
@@ -1270,20 +1614,20 @@ export class NumerakMathAPI {
     pAdic(input, p_base = 5n, numDigits = 7, options = {}) {
         const p = BigInt(p_base);
         if (p <= 1n) throw new Error("pAdic base p must be >= 2");
+        const fkIdx = options.fkIdx !== undefined ? options.fkIdx : this._detectFibonacciIndex(p);
         if (input instanceof BaseTensor || options.asTensor) {
-            return this.mwnAdic(input, Number(p), Number(numDigits), { ...options, k_base: 0 });
+            const kBase = options.k_base !== undefined ? Number(options.k_base) : (fkIdx !== null ? Number(fkIdx) : 0);
+            return this.mwnAdic(input, Number(p), Number(numDigits), { ...options, k_base: kBase });
         }
         const mod = p ** BigInt(numDigits);
 
-        // Check if p happens to be a Fibonacci number (e.g. p=2=F_3, p=3=F_4, p=5=F_5, p=13=F_7, p=89=F_11, p=233=F_13)
-        const fibPrimeMap = new Map([[2n, 3n], [3n, 4n], [5n, 5n], [13n, 7n], [89n, 11n], [233n, 13n], [1597n, 17n], [28657n, 23n]]);
-        const fkIdx = fibPrimeMap.get(p) || null;
+        const evalOpts = fkIdx === null ? { ...options, knownPrimeBase: p } : options;
 
         let residue = 0n;
         if (input && typeof input === 'object' && input.num !== undefined && input.den !== undefined) {
-            residue = this._adicDivide(input.num, input.den, p, fkIdx, numDigits);
+            residue = this._adicDivide(input.num, input.den, p, fkIdx, numDigits, evalOpts);
         } else {
-            residue = this._evalAdicOperand(input, mod, fkIdx, numDigits);
+            residue = this._evalAdicOperand(input, mod, fkIdx, numDigits, evalOpts);
         }
 
         const digits = [];
@@ -1724,6 +2068,22 @@ export class BaseTensor {
     gmod(mBaseIndex = 5, options = {}) {
         return this.api.mwnPisanoMod(this, mBaseIndex, options);
     }
+
+    goldenMaterialize(options = {}) {
+        return this.api.goldenMaterialize(this, options);
+    }
+
+    gMaterialize(options = {}) {
+        return this.api.goldenMaterialize(this, options);
+    }
+
+    materialize(options = {}) {
+        return this.api.goldenMaterialize(this, options);
+    }
+
+    toMWN(options = {}) {
+        return this.api.goldenMaterialize(this, options);
+    }
 }
 
 export class IntTensor extends BaseTensor {
@@ -1837,6 +2197,9 @@ export class IntTensor extends BaseTensor {
             return this.api.reconstructAdic(digits, this.adicBase);
         }
         const res = await this.compute(inputs);
+        if (this.isGoldenSpectrum) {
+            return this.api.decodeGoldenSpectrum(res);
+        }
         return this.api._extractBigInt(res, false, this.isPBA);
     }
 
@@ -1970,7 +2333,9 @@ export class FPTensor extends BaseTensor {
     lg() {
         this.api._ensureGoldenConstants();
         const log2_V = this.log2(this.api.fp(0n)); // ln2 is ignored now!
-        const logPhi_V = log2_V.div(this.api.goldenLog2Phi);
+        const logPhi_V = this.api.goldenInvLog2Phi
+            ? log2_V.mul(this.api.goldenInvLog2Phi)
+            : log2_V.div(this.api.goldenLog2Phi);
         return logPhi_V.sub(this.api.goldenC);
     }
 
