@@ -445,11 +445,18 @@ export function analyzeAdicExpansion(probe, baseVal, fkIndex = null, numDigits =
     };
   }
 
-  // Case 2: Rational / Integer / Fibonacci / Lucas probe (u / d with v = 0)
-  const isPureFib = probe.mode === 'fibonacci' && probe.d === 1n && probe.fibIndex !== null && probe.fibIndex >= 0;
+  // Case 2: Rational / Integer / Fibonacci / Golden Ladder / Lucas probe (u / d with v = 0)
+  const isPureFib =
+    (probe.mode === 'fibonacci' || probe.mode === 'golden_ladder') &&
+    probe.d === 1n &&
+    ((probe.fibIndex !== null && probe.fibIndex >= 0) || Boolean(probe.isSymbolicFib));
+  const fibNBig = probe.fibIndexBig !== undefined && probe.fibIndexBig !== null
+    ? BigInt(probe.fibIndexBig)
+    : (probe.fibIndex !== null && probe.fibIndex !== undefined ? BigInt(probe.fibIndex) : null);
+
   const decomp = isPureFib
     ? {
-        numReduced: probe.fibIndex === 0 ? 0n : probe.u,
+        numReduced: fibNBig === 0n ? 0n : (probe.isSymbolicFib ? 1n : probe.u),
         denReduced: 1n,
         bParallel: 1n,
         bPerp: 1n,
@@ -459,21 +466,38 @@ export function analyzeAdicExpansion(probe, baseVal, fkIndex = null, numDigits =
     : factorDenominatorAgainstBase(probe.u, probe.d, B);
   const { numReduced, bParallel, bPerp, pureBasePoleExp, isPartialZeroDivisor } = decomp;
 
+  const adicWindow = evalOpts.adicWindow || 'raw';
   let apiResult;
+  let zoneInfo = null;
+
   if (numReduced === 0n) {
     apiResult = {
       digits: new Array(D).fill(0n),
       residue: 0n,
       trailingZeros: D
     };
+  } else if (fkIndex !== null && isPureFib) {
+    const specArg = probe.ladderSpec ? probe.ladderSpec : fibNBig;
+    const zw = sharedMathAPI.gZoneWindow(specArg, BigInt(fkIndex), D, adicWindow);
+    apiResult = {
+      digits: zw.digits,
+      residue: 0n,
+      trailingZeros: zw.zeroBoundary
+    };
+    zoneInfo = {
+      mode: zw.zoneMode,
+      startDigitIndex: zw.startDigitIndex,
+      zeroBoundary: zw.zeroBoundary,
+      signatureLength: zw.signatureLength,
+      innovationBoundary: zw.innovationBoundary,
+      isAsymptoticDelta: zw.isAsymptoticDelta
+    };
   } else if (fkIndex !== null) {
-    const inputArg = isPureFib
-      ? { zeckendorf: [probe.fibIndex] }
-      : (bPerp === 1n ? numReduced : { num: numReduced, den: bPerp });
+    const inputArg = bPerp === 1n ? numReduced : { num: numReduced, den: bPerp };
     apiResult = sharedMathAPI.gAdic(inputArg, BigInt(fkIndex), D);
   } else {
     const inputArg = isPureFib
-      ? { zeckendorf: [probe.fibIndex] }
+      ? { zeckendorf: [fibNBig] }
       : (bPerp === 1n ? numReduced : { num: numReduced, den: bPerp });
     apiResult = sharedMathAPI.pAdic(inputArg, B, D, evalOpts);
   }
@@ -483,6 +507,8 @@ export function analyzeAdicExpansion(probe, baseVal, fkIndex = null, numDigits =
   let cycle;
   if (numReduced === 0n) {
     cycle = { terminates: true, prePeriod: 0, periodLength: 0, cycleDigits: [] };
+  } else if (probe.isSymbolicFib) {
+    cycle = { terminates: false, prePeriod: null, periodLength: null, exceededScan: true, cycleDigits: [] };
   } else if (bPerp === 1n && numReduced > 0n) {
     let tmp = numReduced;
     let steps = 0;
@@ -513,6 +539,8 @@ export function analyzeAdicExpansion(probe, baseVal, fkIndex = null, numDigits =
     base: Number(B),
     fkIndex,
     digits,
+    startDigitIndex: zoneInfo ? zoneInfo.startDigitIndex : 0,
+    zoneInfo,
     residue: apiResult.residue,
     valuation: posVal,
     netValuationLabel,
@@ -549,6 +577,28 @@ function qPhiGteInt(u, v, d, rhsInt) {
  * Tracks exact algebraic remainders (u_e, v_e) in Q(sqrt(5)) for zero-rounding cycle detection.
  */
 export function analyzeBasePhi(probe, maxFracDigits = 28) {
+  // Symbolic closed-form Bergman expansion for astrolarge F_N (N > 240):
+  // By Binet/Bergman symmetry, F_N = sum_{j>=0} phi^(N - 2 - 4j) + tail = 100010001000..._phi (exact finite!)
+  if (probe.isSymbolicFib && probe.fibIndexBig !== null && probe.fibIndexBig !== undefined) {
+    const N = BigInt(probe.fibIndexBig);
+    const intDigits = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const isOddN = (N % 2n) === 1n;
+    const fracDigits = isOddN ? [0, 0, 1, 0, 0, 0, 1, 0, 0, 1] : [0, 0, 0, 1, 0, 0, 0, 1];
+    const nDisp = N.toString().length > 12 ? `${N.toString().slice(0, 9)}…` : N.toString();
+    return {
+      sign: 1,
+      maxExp: null,
+      maxExpLabel: `N−2 (${nDisp})`,
+      intDigits,
+      fracDigits,
+      terminates: true,
+      isSymbolicFinite: true,
+      fracPrePeriod: 0,
+      periodLength: 0,
+      formatted: `100010001…(span 2·${nDisp}−3)…${isOddN ? '1001' : '10001'}_φ`
+    };
+  }
+
   let u = BigInt(probe.u);
   let v = BigInt(probe.v);
   let d = BigInt(probe.d);
@@ -691,7 +741,21 @@ export function analyzeBasePhi(probe, maxFracDigits = 28) {
  * Extracts canonical Zeckendorf (base ordinal sequence) roots for an integer,
  * and marks which ordinals vanish modulo F_k (i.e., pisanoMod(r, k) === 0).
  */
-export function analyzeZeckendorfOrdinals(bigVal, fkIndex = 7) {
+export function analyzeZeckendorfOrdinals(bigVal, fkIndex = 7, probe = null) {
+  if (probe && probe.isSymbolicFib && probe.fibIndexBig !== null && probe.fibIndexBig !== undefined) {
+    const N = BigInt(probe.fibIndexBig);
+    const kBig = BigInt(fkIndex);
+    const vanishes = (N % kBig) === 0n;
+    const rLabel = N.toString().length > 18 ? `${N.toString().slice(0, 14)}…` : N.toString();
+    return {
+      sign: 1,
+      roots: [rLabel],
+      vanishingInFk: vanishes ? [rLabel] : [],
+      activeInFk: vanishes ? [] : [rLabel],
+      formatted: `F_{${rLabel}}`
+    };
+  }
+
   const val = BigInt(bigVal);
   if (val === 0n) {
     return {
@@ -734,8 +798,46 @@ export function analyzeZeckendorfOrdinals(bigVal, fkIndex = 7) {
 }
 
 /**
+ * Returns the n-th positive integer (1-indexed) coprime to `baseBig`.
+ */
+export function nthCoprimeToBase(nIndex, baseBig) {
+  const target = Math.max(1, Number(nIndex));
+  const B = BigInt(baseBig);
+  let count = 0;
+  let cand = 0n;
+  while (count < target) {
+    cand += 1n;
+    if (gcdBig(cand, B) === 1n) {
+      count++;
+    }
+  }
+  return cand;
+}
+
+function formatAstrolargeFibApprox(NBig) {
+  const LOG10_PHI = Math.log10((1 + Math.sqrt(5)) / 2);
+  const LOG10_SQRT5 = 0.5 * Math.log10(5);
+  const nStr = NBig.toString();
+  if (nStr.length <= 15) {
+    const nNum = Number(NBig);
+    const log10Val = nNum * LOG10_PHI - LOG10_SQRT5;
+    if (log10Val < 300) {
+      return `≈ ${Math.pow(10, log10Val).toPrecision(6)}`;
+    }
+    const expInt = Math.floor(log10Val);
+    const mant = Math.pow(10, log10Val - expInt);
+    return `≈ ${mant.toFixed(4)} × 10^${expInt.toLocaleString('en-US')}`;
+  }
+  const lead = Number(nStr.slice(0, 12));
+  const scalePow10 = nStr.length - 12;
+  const approxDigitsLead = lead * LOG10_PHI;
+  return `≈ 10^(${approxDigitsLead.toExponential(3)} × 10^${scalePow10}) (Symbolic AST)`;
+}
+
+/**
  * Constructs a mathematical probe for a given scrub mode and step index.
- * Every probe is represented uniformly as (u + v*phi) / d in Q(sqrt(5)).
+ * Every probe is represented uniformly as (u + v*phi) / d in Q(sqrt(5)),
+ * or symbolically via `isSymbolicFib` + `ladderSpec` for astrolarge Golden numbers.
  */
 export function buildProbe(mode, stepVal, params = {}) {
   const s = Number(stepVal);
@@ -744,6 +846,60 @@ export function buildProbe(mode, stepVal, params = {}) {
   const fixedDen = BigInt(params.fixedDen ?? 3);
   const ratioAxis = params.ratioAxis || 'den'; // 'den' | 'num' | 'farey'
   const algPreset = params.algPreset || 'phi_powers';
+  const fkIndex = Number(params.fkIndex ?? 7);
+  const ladderAxis = params.ladderAxis || 'v'; // 'v' | 'u'
+  const ladderU = Number(params.ladderU ?? 1);
+  const ladderV = Number(params.ladderV ?? 18);
+
+  if (mode === 'golden_ladder') {
+    const fk = fibBig(fkIndex);
+    const vDepth = ladderAxis === 'v' ? Math.max(1, s) : Math.max(1, ladderV);
+    const uCoprime = ladderAxis === 'u'
+      ? nthCoprimeToBase(Math.max(1, s), fk)
+      : nthCoprimeToBase(Math.max(1, ladderU), fk);
+    const NBig = BigInt(fkIndex) * uCoprime * (fk ** BigInt(vDepth - 1));
+    const formulaIdx = vDepth === 1
+      ? `${fkIndex}·${uCoprime}`
+      : `${fkIndex}·${uCoprime}·${fk}^(${vDepth - 1})`;
+
+    if (NBig <= 240n) {
+      const nSmall = Number(NBig);
+      const fn = fibBig(nSmall);
+      return {
+        step: s,
+        mode,
+        label: `F_{${formulaIdx}} = F_${nSmall}`,
+        shortLabel: ladderAxis === 'v' ? `v=${vDepth}` : `u=${uCoprime}`,
+        u: fn,
+        v: 0n,
+        d: 1n,
+        fibIndex: nSmall,
+        fibIndexBig: NBig,
+        isSymbolicFib: false,
+        ladderSpec: { u: uCoprime, v: vDepth },
+        approxReal: Number(fn),
+        approxText: null
+      };
+    }
+
+    return {
+      step: s,
+      mode,
+      label: NBig.toString().length <= 10
+        ? `F_{${formulaIdx}} = F_${NBig}`
+        : `F_{${formulaIdx}}`,
+      shortLabel: ladderAxis === 'v' ? `v=${vDepth}` : `u=${uCoprime}`,
+      u: 1n,
+      v: 0n,
+      d: 1n,
+      fibIndex: null,
+      fibIndexBig: NBig,
+      isSymbolicFib: true,
+      ladderSpec: { u: uCoprime, v: vDepth },
+      approxReal: Infinity,
+      approxText: formatAstrolargeFibApprox(NBig)
+    };
+  }
 
   if (mode === 'integer') {
     const x = BigInt(s) * BigInt(stride);
@@ -762,6 +918,23 @@ export function buildProbe(mode, stepVal, params = {}) {
 
   if (mode === 'fibonacci') {
     const n = Math.max(0, s * stride);
+    if (n > 240) {
+      const NBig = BigInt(n);
+      return {
+        step: s,
+        mode,
+        label: `F_${n} (Symbolic)`,
+        shortLabel: `F_${n}`,
+        u: 1n,
+        v: 0n,
+        d: 1n,
+        fibIndex: n,
+        fibIndexBig: NBig,
+        isSymbolicFib: true,
+        approxReal: Infinity,
+        approxText: formatAstrolargeFibApprox(NBig)
+      };
+    }
     const fn = fibBig(n);
     return {
       step: s,
@@ -772,6 +945,7 @@ export function buildProbe(mode, stepVal, params = {}) {
       v: 0n,
       d: 1n,
       fibIndex: n,
+      fibIndexBig: BigInt(n),
       approxReal: Number(fn)
     };
   }
@@ -921,6 +1095,10 @@ export function computeScrubDataset(config) {
     fixedDen = 3,
     ratioAxis = 'den',
     algPreset = 'phi_ratios',
+    adicWindow = 'raw',
+    ladderAxis = 'v',
+    ladderU = 1,
+    ladderV = 18,
     includeMatrix = false,
     matrixMax = 16
   } = config;
@@ -928,13 +1106,27 @@ export function computeScrubDataset(config) {
   const pMeta = describePrimeBase(pBase);
   const fkMeta = describeFkBase(fkIndex);
   const pEvalOpts = { fkIdx: pMeta.fibIndex !== null ? BigInt(pMeta.fibIndex) : null };
+  const fEvalOpts = { adicWindow };
 
   const minStep = (mode === 'ratio' && ratioAxis === 'den') ||
+                  mode === 'golden_ladder' ||
                   mode === 'convergent_phi' ||
                   mode === 'convergent_sqrt5' ||
                   (mode === 'algebraic' && algPreset !== 'phi_powers')
     ? 1
     : 0;
+
+  const probeParams = {
+    stride,
+    fixedNum,
+    fixedDen,
+    ratioAxis,
+    algPreset,
+    fkIndex,
+    ladderAxis,
+    ladderU,
+    ladderV
+  };
 
   const clampedCursor = Math.max(minStep, cursor);
   const half = Math.floor(windowSize / 2);
@@ -944,9 +1136,9 @@ export function computeScrubDataset(config) {
   const rows = [];
   let cursorRow = null;
   for (let st = startStep; st <= endStep; st++) {
-    const probe = buildProbe(mode, st, { stride, fixedNum, fixedDen, ratioAxis, algPreset });
+    const probe = buildProbe(mode, st, probeParams);
     const pAdic = analyzeAdicExpansion(probe, pMeta.baseBig, null, numDigits, pEvalOpts);
-    const fAdic = analyzeAdicExpansion(probe, fkMeta.baseBig, fkIndex, numDigits);
+    const fAdic = analyzeAdicExpansion(probe, fkMeta.baseBig, fkIndex, numDigits, fEvalOpts);
     const rowObj = {
       step: st,
       isCursor: st === clampedCursor,
@@ -960,16 +1152,16 @@ export function computeScrubDataset(config) {
 
   const activeProbe = cursorRow
     ? cursorRow.probe
-    : buildProbe(mode, clampedCursor, { stride, fixedNum, fixedDen, ratioAxis, algPreset });
+    : buildProbe(mode, clampedCursor, probeParams);
   const activePAdic = cursorRow
     ? cursorRow.pAdic
     : analyzeAdicExpansion(activeProbe, pMeta.baseBig, null, numDigits, pEvalOpts);
   const activeFAdic = cursorRow
     ? cursorRow.fAdic
-    : analyzeAdicExpansion(activeProbe, fkMeta.baseBig, fkIndex, numDigits);
+    : analyzeAdicExpansion(activeProbe, fkMeta.baseBig, fkIndex, numDigits, fEvalOpts);
   const activeBasePhi = analyzeBasePhi(activeProbe, Math.max(24, numDigits + 8));
 
-  const numOrdinals = analyzeZeckendorfOrdinals(activeProbe.u, fkIndex);
+  const numOrdinals = analyzeZeckendorfOrdinals(activeProbe.u, fkIndex, activeProbe);
   const denOrdinals = activeProbe.d > 1n ? analyzeZeckendorfOrdinals(activeProbe.d, fkIndex) : null;
   const phiCoeffOrdinals = activeProbe.v !== 0n ? analyzeZeckendorfOrdinals(activeProbe.v, fkIndex) : null;
 
@@ -1032,6 +1224,7 @@ export function computeScrubDataset(config) {
     computeMs: Number((t1 - t0).toFixed(2)),
     pMeta,
     fkMeta,
+    adicWindow,
     startStep,
     endStep,
     rows,

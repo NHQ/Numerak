@@ -2,44 +2,45 @@
 
 ## Σ_State
 
-This document provides the necessary context for an agent to understand and contribute to the `Numerak` project. The current state of the art is a set of highly optimized WebGPU kernels for performing arbitrary-precision arithmetic using a Positional Bit Array (PBA) representation.
+This document provides the necessary context for an agent to understand and contribute to the `Numerak` project. The project strictly operates on **Multi-Word Number (MWN)** representations (`LIMB_COUNT` × `u32` integer and fixed-point limbs stored on a flat GPU `HEAP`) compiled into WebGPU megakernels.
 
 ## Π_Ultima
 
-The project's ultimate goal is to develop a complete, GPU-accelerated, opcode-driven virtual machine capable of generative, astrolarge-number mathematics.
+The project's ultimate goal is to develop a complete, GPU-accelerated, opcode-driven virtual machine capable of generative, astrolarge-number and Golden-numerological mathematics over MWN buffers.
 
-## Φ_Praxis: The PowerControlFlow
+## Φ_Praxis: MWN Opcode Megakernel Architecture
 
-The core architectural paradigm of this project is the **PowerControlFlow**. This is a design pattern for massively parallel computation that adheres to the following principles:
+The core execution architecture of `Numerak` centers on MWN processes compiled by `engine/GraphCompiler.js`:
 
-1.  **Monolithic Kernels:** Complex, multi-stage algorithms are encapsulated within a single, monolithic WGSL shader.
-2.  **Single Dispatch:** The CPU's role is to dispatch this kernel *once* to perform the entire operation.
-3.  **Uniform Internal Loop:** The kernel contains a `for` loop with a fixed number of iterations (a "metronome"). This loop is **uniform**; all threads execute it the same number of times.
-4.  **Brittle, Powerful Synchronization:** A `workgroupBarrier()` at the end of the uniform loop provides a legal and powerful mechanism to serialize the parallel passes of the algorithm (e.g., the layers of a reduction tree or the propagation of a carry wave).
+1.  **Strict MWN Limb Storage:** All operands, intermediates, and outputs reside in contiguous `u32` limb slices (`LIMB_COUNT` words per value, plus fixed-point fractional precision `fpBits`) inside a unified storage `HEAP`.
+2.  **Modular MWN Processes (`engine/processes/MWN*.js`):** Arithmetic, Golden/Lucas transforms, modular arithmetic, and matrix operations are encapsulated as `Process` subclasses backed by `engine/wgsl_libs/mwn_*.wgsl`.
+3.  **Instruction-Driven Megakernel:** `GraphCompiler.generateMegakernel()` emits a single WGSL shader driven by an `INSTRUCTIONS` buffer (`workgroupUniformLoad(&wg_current_opcode)` dispatching a `switch (opcode)` across registered MWN processes with `workgroupBarrier()` synchronization between instructions).
 
-## ✓_Canon: The Victorious Artifacts
+## ✓_Canon: Core MWN Artifacts
 
-The following shaders represent the current, correct, and canonical implementation of the core PBA logic.
+The following modules and WGSL libraries represent the canonical MWN implementation:
 
-1.  **`Numerak/wgsl/pba_orchestrator_v2.wgsl`**: The `REDUCE_PBA` Opcode.
-    *   **Purpose:** Takes a list of up to 3072 32-bit integers and reduces them into a single, normalized 256-bin Positional Bit Array.
-    *   **Architecture:** A monolithic kernel implementing the PowerControlFlow with a uniform loop of 263 passes to guarantee convergence.
-    *   **Testing Praxis:** Verified by `Numerak/tests/webgpu/pba_orchestrator_v2_test.js`.
+1.  **`engine/GraphCompiler.js` & `engine/ProcessRegistry.js`**:
+    *   **Purpose:** Compiles computation graphs into `INSTRUCTIONS` and `HEAP` layouts for the WebGPU Opcode VM megakernel.
+    *   **Testing Praxis:** Verified by `tests/webgpu/opcode_megakernel_test.js`.
 
-2.  **`Numerak/wgsl/pba_log2_subduction.wgsl`**: The `ANALYZE_PBA` Opcode.
-    *   **Purpose:** Takes a normalized (but potentially "dirty") PBA and calculates its true `log2` value, correctly identifying the most significant bit of the astrolarge number it represents.
-    *   **Architecture:** A monolithic kernel implementing the iterative subduction algorithm, driven by a uniform loop.
-    *   **Testing Praxis:** Verified by `Numerak/tests/webgpu/pba_log2_subduction_test.js`.
+2.  **`engine/wgsl_libs/mwn_*.wgsl` & `engine/processes/MWN*.js`**:
+    *   **Purpose:** Canonical Multi-Word Number integer, fixed-point (`mwn_fp_*`), matrix (`MWNMatMulProcess`), and Golden/Lucas (`MWNGoldenMultiplyProcess`, `MWNGoldenDivideProcess`) WebGPU kernels.
+    *   **Testing Praxis:** Verified by `tests/webgpu/mwn_golden_multiply_gpu_test.js`, `tests/webgpu/mwn_golden_divide_benchmark_test.js`, and `tests/webgpu/test_mwn_matmul_validation.js`.
 
 ## ∴_Testing Praxis
 
-To run any test and verify the correctness of the system, use the following command, replacing the test file name as needed:
+To run WebGPU tests via the local runner and verify correctness, use the following command, replacing the test file name as needed:
 
-`base64 -i Numerak/tests/webgpu/pba_orchestrator_v2_test.js | curl -d @- -X POST http://localhost:8080/run`
+`base64 -i tests/webgpu/mwn_golden_multiply_gpu_test.js | curl -d @- -X POST http://localhost:8080/run`
+
+For Node/CPU REPL and mathematical verification suites:
+
+`node tests/repl/<test_file>.js`
 
 ## Λ_Level_2_Objectives
 
-The Numerak Graph Engine is currently migrating to a "Level 2" architecture capable of sustaining high-performance orchestration. The primary goals are:
-1.  **Persistent Kernels & Continuous Data Injection:** Implement pipeline caching and reuse `device.queue.writeBuffer` to dispatch new inputs without recompiling the monolithic WGSL kernel.
-2.  **On-the-Fly Optimizations & Cross-GPU Clustering:** Introduce a Graph Optimizer middleware to execute AST-style optimizations (constant folding, redundancy elimination) on the serialized JSON graph prior to compilation, and enable splitting the graph for distributed compute.
-3.  **Megakernel Branching (Opcode-driven Virtual Machine):** Transition the `GraphCompiler` from generating sequential pipelines to a true Opcode VM where a massive `switch(opcode)` evaluates branch logic within a single persistent Megakernel.
+The Numerak Graph Engine is advancing its "Level 2" MWN orchestration capabilities:
+1.  **Persistent Kernels & Continuous Data Injection:** Implement pipeline caching and reuse `device.queue.writeBuffer` to dispatch new MWN inputs without recompiling the WGSL megakernel.
+2.  **On-the-Fly Optimizations & Cross-GPU Clustering:** Execute AST-style graph optimizations (constant folding, redundancy elimination) on serialized graphs prior to MWN compilation, and support splitting graphs across devices.
+3.  **Full Opcode VM Control Flow:** Expand the `GraphCompiler` `switch (opcode)` megakernel with dynamic branching and iterative loop opcodes directly over MWN registers.

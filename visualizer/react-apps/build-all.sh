@@ -15,4 +15,12 @@ npx vite build react-apps/network-viz --base=/examples/network-viz-app/ --outDir
 echo "-> Building adic-viz"
 npx vite build react-apps/adic-viz --base=/examples/adic-viz-app/ --outDir ../../docs/public/examples/adic-viz-app --emptyOutDir
 
+# Build tower-viz
+echo "-> Building tower-viz"
+npx vite build react-apps/tower-viz --base=/examples/tower-viz-app/ --outDir ../../docs/public/examples/tower-viz-app --emptyOutDir
+
+# Build boltzmann-viz
+echo "-> Building boltzmann-viz"
+npx vite build react-apps/boltzmann-viz --base=/examples/boltzmann-viz-app/ --outDir ../../docs/public/examples/boltzmann-viz-app --emptyOutDir
+
 echo "Done!"

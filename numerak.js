@@ -7,6 +7,53 @@ import { processRegistry } from './engine/ProcessRegistry.js';
 import { getOrInitRuntime, runtime as defaultRuntime } from './runtime_init.js';
 export { NumerakMathAPI } from './math_api.js';
 export { getOrInitRuntime, initWebGPU, runtime } from './runtime_init.js';
+export {
+    FIB_I32,
+    GoldenIntRNG,
+    goldenSigmoidFraction,
+    goldenSigmoidSample,
+    GoldenBoltzmann
+} from './deep_learning/GoldenBoltzmann.js';
+export {
+    fwhtInt32,
+    fwhtFibonacciInt32,
+    encodeHadamardSignature,
+    encodeFibonacciHadamardWaveform,
+    decodeHadamardSignature,
+    packHadamardVisible,
+    inferUnifiedHadamard,
+    buildMultiScaleReceptiveFields,
+    inferMultiReceptiveHadamard
+} from './deep_learning/GoldenHadamard.js';
+export {
+    GOLDEN_KAN_KNOTS_X,
+    GOLDEN_KAN_KNOTS_Y,
+    OCTAVE_KAN_SPLINES_Y,
+    evalGoldenKanSpline,
+    goldenWindowSoftmax,
+    peelZeckendorfKanStack,
+    GoldenKanCurve
+} from './deep_learning/GoldenKAN.js';
+export {
+    GOLAY_CODE_LENGTH,
+    GOLAY_MESSAGE_BITS,
+    encodeGolay24Word,
+    computeGolay24Syndrome,
+    createGolayClassCodebook,
+    settleSensoryPixels,
+    trainHadamardEccSpecialist,
+    inferHadamardEccBrain,
+    trainResidualHadamardEccSpecialist,
+    inferResidual2Brain
+} from './deep_learning/GoldenECC.js';
+export {
+    TORUS_COS_28,
+    TORUS_SIN_28,
+    SELF_ATTENTION_ACTIVATIONS,
+    computeWeightlessSelfAttention,
+    trainCurvatureHadamardEccSpecialist,
+    inferCurvatureHadamardEccBrain
+} from './deep_learning/GoldenSelfAttention.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';

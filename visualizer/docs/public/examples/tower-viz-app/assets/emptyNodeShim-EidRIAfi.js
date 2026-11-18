@@ -1,0 +1,1 @@
+var e={};function t(){return null}async function n(){return``}function r(e){return String(e||``)}function i(){return``}function a(...e){return e.join(`/`)}var o={globals:e,create:t,readFile:n,fileURLToPath:r,dirname:i,resolve:a};export{t as create,o as default,i as dirname,r as fileURLToPath,e as globals,n as readFile,a as resolve};

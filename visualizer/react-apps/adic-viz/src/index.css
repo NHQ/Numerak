@@ -453,3 +453,46 @@ body {
   border-style: dashed;
   text-decoration: line-through;
 }
+
+.zone-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  background: #0b0f17;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.zone-seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #8b949e;
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 5px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.zone-seg-btn:hover {
+  color: #e6edf3;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.zone-seg-btn.active {
+  background: rgba(210, 168, 255, 0.18);
+  color: #f0f6fc;
+  border-color: rgba(210, 168, 255, 0.48);
+}
+
+.digit-chip.zone-z2 {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.digit-chip.zone-z3 {
+  border-color: rgba(242, 204, 96, 0.58);
+  background: rgba(242, 204, 96, 0.09);
+}

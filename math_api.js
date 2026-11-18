@@ -3,6 +3,38 @@ import AstrolargeFixedPointAdapter from './afp.js';
 import { CalculusParser } from './engine/CalculusParser.js';
 import { GoldenDorf } from './engine/GoldenDorf.js';
 import { GoldenObject } from './engine/GoldenObject.js';
+import {
+    FIB_I32,
+    goldenSigmoidFraction,
+    GoldenBoltzmann
+} from './deep_learning/GoldenBoltzmann.js';
+import {
+    fwhtInt32,
+    fwhtFibonacciInt32,
+    encodeHadamardSignature,
+    encodeFibonacciHadamardWaveform,
+    decodeHadamardSignature,
+    buildMultiScaleReceptiveFields,
+    inferUnifiedHadamard,
+    inferMultiReceptiveHadamard
+} from './deep_learning/GoldenHadamard.js';
+import {
+    GOLDEN_KAN_KNOTS_X,
+    GOLDEN_KAN_KNOTS_Y,
+    OCTAVE_KAN_SPLINES_Y,
+    evalGoldenKanSpline,
+    goldenWindowSoftmax,
+    peelZeckendorfKanStack,
+    GoldenKanCurve
+} from './deep_learning/GoldenKAN.js';
+import {
+    encodeGolay24Word,
+    computeGolay24Syndrome,
+    createGolayClassCodebook
+} from './deep_learning/GoldenECC.js';
+import {
+    computeWeightlessSelfAttention
+} from './deep_learning/GoldenSelfAttention.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -1746,63 +1778,111 @@ export class NumerakMathAPI {
      * and returns (or streams) the first `numSignificantDigits` non-zero least significant digits
      * starting right at digit position `v`!
      */
-    gTrimAndStream(nIndex, k_base_index = 13n, numSignificantDigits = 4) {
-        const N = BigInt(nIndex);
-        const k = BigInt(k_base_index);
-        const D = Number(numSignificantDigits);
-        const fk = this._cpuFib(k);
-
-        // If k does not divide N, there are 0 trailing zeros -> standard gAdic starting at d_0
-        if (N % k !== 0n) {
-            const adic = this.gAdic([N], k, D);
-            return {
-                trimmedZeros: 0,
-                startDigitIndex: 0,
-                firstNonZeroDigit: adic.digits[0],
-                significantDigits: adic.digits,
-                base: fk
-            };
+    /**
+     * Parses either a concrete Fibonacci index `N` or a symbolic Golden Ladder descriptor `{ u, v }`
+     * representing N = k * u * F_k^(v - 1) without materializing F_k^(v - 1).
+     */
+    _parseGoldenLadderSpec(nIndexOrSpec, k, fk) {
+        if (nIndexOrSpec && typeof nIndexOrSpec === 'object' && nIndexOrSpec.v !== undefined) {
+            let u = BigInt(nIndexOrSpec.u ?? 1n);
+            let v = Number(nIndexOrSpec.v);
+            if (u === 0n) return { isZero: true };
+            if (u < 0n) u = -u;
+            if (v <= 0) {
+                return { isZero: false, divisibleByK: false, N: u };
+            }
+            while (u > 0n && u % fk === 0n) {
+                v++;
+                u /= fk;
+            }
+            return { isZero: false, divisibleByK: true, u, v };
         }
-
-        // Factor q = N / k = F_k^(v-1) * u where gcd(u, F_k) = 1
-        let q = N / k;
+        const N = BigInt(nIndexOrSpec);
+        if (N === 0n) return { isZero: true };
+        const absN = N < 0n ? -N : N;
+        if (absN % k !== 0n) {
+            return { isZero: false, divisibleByK: false, N: absN };
+        }
+        let q = absN / k;
         let v = 1;
         let u = q;
         while (u > 0n && u % fk === 0n) {
             v++;
             u /= fk;
         }
+        return { isZero: false, divisibleByK: true, u, v };
+    }
 
-        const mod = fk ** BigInt(D);
+    /**
+     * Core O(D) Golden Binomial Series evaluator for F_{k * u * F_k^(v-1)} / F_k^(actualZeros) (mod F_k^D).
+     * Works across ALL Fibonacci bases k >= 3 (prime or composite, including F_3=2 and F_4=3)
+     * and arbitrarily large v (e.g. v = 10^6) without materializing F_k^v or F_N.
+     */
+    _gTrimUV(k, fk, u, v, D) {
+        // For k = 3 (F_3 = 2), Lengyel's law gives an extra binary zero when q = u * 2^(v-1) is even (v >= 2):
+        const extraShift = (k === 3n && v >= 2) ? 1 : 0;
+        const actualZeros = v + extraShift;
+        if (D <= 0) {
+            return {
+                trimmedZeros: actualZeros,
+                startDigitIndex: actualZeros,
+                firstNonZeroDigit: 0n,
+                significantDigits: [],
+                trimmedResidue: 0n,
+                base: fk
+            };
+        }
+
+        const workD = D + extraShift;
+        const mod = fk ** BigInt(workD);
         const fkMinus1 = this._cpuFib(k - 1n);
+
+        // Ensure (r - 1) - floor(log2(r)) >= workD so higher binomial terms vanish mod fk^workD:
+        const R = workD + Math.max(10, Math.ceil(Math.log2(workD + 4)) + 4);
+        const eulerPeriod = 4n * mod;
+
+        let factR = 1n;
+        for (let i = 1n; i <= BigInt(R); i++) factR *= i;
+        const modFact = mod * factR;
+
+        const powFkV = v >= 1 ? this.modPow(fk, BigInt(v - 1), modFact) : 1n;
+        const qModFact = ((u % modFact) * powFkV) % modFact;
+        const qExpMod = ((u % eulerPeriod) * this.modPow(fk, BigInt(v - 1), eulerPeriod)) % eulerPeriod;
+
         let sum = 0n;
-
-        for (let r = 1; r <= D; r++) {
+        let factPrev = 1n; // (r - 1)!
+        for (let r = 1; r <= R; r++) {
             const rBig = BigInt(r);
-            // Compute binom(q - 1, r - 1) / r = prod_{j=1}^{r-1} (q - j) / r!
-            let numProd = 1n;
-            let denFact = 1n;
+            if (r > 1) factPrev *= (rBig - 1n);
+
+            // Exact integer binomial binom(qModFact - 1, r - 1) = prod_{j=1}^{r-1} (qModFact - j) / (r - 1)!
+            let prod = 1n;
             for (let j = 1n; j < rBig; j++) {
-                numProd = (numProd * (((q - j) % mod + mod) % mod)) % mod;
-                denFact *= j;
+                prod *= (qModFact - j);
             }
-            denFact *= rBig;
+            const binomMod = (((prod / factPrev) % mod) + mod) % mod;
 
-            // Cancel any factors of fk between denFact and fk^(r-1)
-            const g = this._gcdBigInt(denFact, fk ** BigInt(r - 1));
-            const fkPowRed = (fk ** BigInt(r - 1)) / g;
-            const denFactRed = denFact / g;
-            const invDen = this.modInverse(denFactRed % mod, mod);
+            // Cancel gcd(r, fk^(r-1)): since v_p(r) <= log2(r) <= r - 1 for all primes p >= 2 and r >= 1,
+            // rRed = r / gcd(r, fk^(r-1)) is guaranteed coprime to fk!
+            const fkPow = fk ** BigInt(r - 1);
+            const g = this._gcdBigInt(rBig, fkPow);
+            const fkPowRed = (fkPow / g) % mod;
+            const rRed = rBig / g;
+            const invRRed = this.modInverse(rRed % mod, mod);
 
-            const coeff = (((numProd * invDen) % mod) * (fkPowRed % mod)) % mod;
-            const powFkMinus1 = this.modPow(fkMinus1, q - rBig, mod);
+            const exp = ((qExpMod - rBig) % eulerPeriod + eulerPeriod) % eulerPeriod;
+            const powFkMinus1 = this.modPow(fkMinus1, exp, mod);
             const fr = this._cpuFib(rBig) % mod;
 
-            const term = (((coeff * powFkMinus1) % mod) * fr) % mod;
+            const term = (((((((((u % mod) * binomMod) % mod) * fkPowRed) % mod) * invRRed) % mod) * powFkMinus1) % mod * fr) % mod;
             sum = (sum + term) % mod;
         }
 
-        const trimmedResidue = ((u % mod) * sum) % mod;
+        if (extraShift > 0) {
+            sum /= (fk ** BigInt(extraShift));
+        }
+        const outMod = fk ** BigInt(D);
+        const trimmedResidue = sum % outMod;
         const significantDigits = [];
         let temp = trimmedResidue;
         for (let i = 0; i < D; i++) {
@@ -1811,9 +1891,9 @@ export class NumerakMathAPI {
         }
 
         return {
-            trimmedZeros: v,
-            startDigitIndex: v,
-            firstNonZeroDigit: significantDigits[0],
+            trimmedZeros: actualZeros,
+            startDigitIndex: actualZeros,
+            firstNonZeroDigit: significantDigits[0] ?? 0n,
             significantDigits,
             trimmedResidue,
             base: fk
@@ -1821,16 +1901,69 @@ export class NumerakMathAPI {
     }
 
     /**
-     * Generator that analytically skips all `v` trailing zeros of F_N in base F_k
-     * and streams the significant digits { position: v + i, digit } one by one!
+     * Exact analytical signature length (Zone 2 width) for F_{k * u * F_k^(v-1)} in base F_k:
+     *   - Generic gcd(F_k, 30) = 1 (e.g. k = 7, 11, 13, 17): 2*v
+     *   - k = 5 (F_5 = 5, numerator factor 5 in -5/24):      2*v + 1
+     *   - k = 3, or 3 | F_k, or 8 | F_k (24 cancels 1 digit): 2*v - 1 (for v >= 2; 1 for v = 1)
+     */
+    _gSignatureLength(k, fk, v) {
+        if (v <= 0) return 0;
+        if (k === 3n || fk % 3n === 0n || fk % 8n === 0n) {
+            return Math.max(1, 2 * v - 1);
+        }
+        if (k === 5n) {
+            return 2 * v + 1;
+        }
+        if (fk % 2n === 0n && v <= 2) {
+            return v === 1 ? 1 : 2;
+        }
+        return 2 * v;
+    }
+
+    gTrimAndStream(nIndex, k_base_index = 13n, numSignificantDigits = 4) {
+        const k = BigInt(k_base_index);
+        const D = Number(numSignificantDigits);
+        const fk = this._cpuFib(k);
+        const parsed = this._parseGoldenLadderSpec(nIndex, k, fk);
+
+        if (parsed.isZero) {
+            return {
+                trimmedZeros: D,
+                startDigitIndex: 0,
+                firstNonZeroDigit: 0n,
+                significantDigits: new Array(D).fill(0n),
+                trimmedResidue: 0n,
+                base: fk
+            };
+        }
+
+        // If k does not divide N, there are 0 trailing zeros -> standard gAdic starting at d_0
+        if (!parsed.divisibleByK) {
+            const adic = this.gAdic({ zeckendorf: [parsed.N] }, k, D);
+            return {
+                trimmedZeros: 0,
+                startDigitIndex: 0,
+                firstNonZeroDigit: adic.digits[0],
+                significantDigits: adic.digits,
+                trimmedResidue: adic.residue,
+                base: fk
+            };
+        }
+
+        return this._gTrimUV(k, fk, parsed.u, parsed.v, D);
+    }
+
+    /**
+     * Generator that analytically skips all trailing zeros of F_N in base F_k
+     * and streams the significant digits { position: trimmedZeros + i, digit }!
      */
     *gStreamSignificantDigits(nIndex, k_base_index = 13n, maxDigits = 8) {
-        for (let d = 1; d <= maxDigits; d++) {
-            const res = this.gTrimAndStream(nIndex, k_base_index, d);
+        const res = this.gTrimAndStream(nIndex, k_base_index, maxDigits);
+        for (let i = 0; i < maxDigits; i++) {
             yield {
-                position: res.trimmedZeros + d - 1,
+                position: res.trimmedZeros + i,
                 trimmedZeros: res.trimmedZeros,
-                digit: res.significantDigits[d - 1]
+                digit: res.significantDigits[i]
             };
         }
     }
@@ -1844,8 +1977,9 @@ export class NumerakMathAPI {
         const k = BigInt(k_base_index);
         const D = Number(numDigits);
         const fk = this._cpuFib(k);
-        // Evaluate at q = F_k^D where 2*v > D so all D digits are 100% locked into S_inf
-        const res = this.gTrimAndStream(k * (fk ** BigInt(D)), k, D);
+        // Evaluate symbolically at v = 2 * D + 6 (even v-1 so fk^(v-1) === 1 mod 4 for all odd fk!)
+        const vInf = 2 * Math.max(4, D) + 5;
+        const res = this._gTrimUV(k, fk, 1n, vInf, D);
         return {
             k,
             base: fk,
@@ -1856,58 +1990,908 @@ export class NumerakMathAPI {
 
     /**
      * Analytically maps the 3 G-adic zones of F_N in base F_k (for N = k * u * F_k^(v-1)):
-     *   - Zone 1 [0 .. v-1]      (length = v):   Trailing Zeros
-     *   - Zone 2 [v .. 3v-1]     (length = 2*v): Frozen Universal Signature (u * S_inf)
-     *   - Zone 3 [3v .. infinity]                Post-Signature Innovation Boundary
-     * Also extracts the "Latest Addition to the Signature" (the pair of digits at [3v-2, 3v-1]
-     * newly locked at step v) AND skips both the v zeros and 2v signature digits to compute
-     * the post-signature innovation deviation at 3v in O(1)!
+     *   - Zone 1 [0 .. z1 - 1]         (length = z1):     Trailing Zeros
+     *   - Zone 2 [z1 .. z1+sigLen - 1] (length = sigLen): Frozen Universal Signature
+     *   - Zone 3 [z1+sigLen .. inf)                       Post-Signature Innovation Boundary
      */
     gAnalyzeBoundaries(nIndex, k_base_index = 13n) {
-        const N = BigInt(nIndex);
         const k = BigInt(k_base_index);
         const fk = this._cpuFib(k);
-        const v = this.gValuation(N, k);
-        if (v === 0) {
+        const parsed = this._parseGoldenLadderSpec(nIndex, k, fk);
+        if (parsed.isZero || !parsed.divisibleByK) {
             return {
                 zeroBoundary: 0,
                 signatureLength: 0,
                 innovationBoundary: 0,
                 latestSignatureAddition: [],
-                postSignatureFirstDiff: null
+                postSignatureFirstDiff: null,
+                postSignatureDeviationDigits: []
             };
         }
 
-        const q = N / k;
-        const u = q / (fk ** BigInt(v - 1));
-        const signatureLength = 2 * v;
-        const innovationBoundary = 3 * v;
+        const { u, v } = parsed;
+        const extraShift = (k === 3n && v >= 2) ? 1 : 0;
+        const zeroBoundary = v + extraShift;
+        const signatureLength = this._gSignatureLength(k, fk, v);
+        const innovationBoundary = zeroBoundary + signatureLength;
 
-        // Latest addition to the signature at step v is the pair at offset [2v-2, 2v-1] of S_inf
-        // (for small/medium v we can read it directly from S_inf; for huge v we also know the O(1) innovation diff!)
         let latestSignatureAddition = null;
-        if (signatureLength <= 64) {
-            const sig = this.gUniversalSignature(k, signatureLength).digits;
+        if (signatureLength >= 2 && signatureLength <= 64) {
+            const sig = this._gTrimUV(k, fk, u, v + 200, signatureLength).significantDigits;
             latestSignatureAddition = [sig[signatureLength - 2], sig[signatureLength - 1]];
+        } else if (signatureLength === 1) {
+            const sig = this._gTrimUV(k, fk, u, v + 200, 1).significantDigits;
+            latestSignatureAddition = [sig[0]];
         }
 
-        // O(1) Analytical Jump to the Innovation Boundary (index = 3v, skipping v zeros + 2v sig digits!):
-        // From the Vieta-Chebyshev expansion: (S(q) - u * S_inf) / F_k^(2v) === (-1)^((q-1)/2) * (-5/24) * u^3 (mod F_k^2)
-        const mod2 = fk * fk;
-        const signParity = ((q - 1n) / 2n) % 2n === 0n ? 1n : -1n;
-        const uMod = u % mod2;
-        const u3 = (((uMod * uMod) % mod2) * uMod) % mod2;
-        const inv24 = this.modInverse(24n % mod2, mod2);
-        const rawDiff = (signParity * -5n * u3 * inv24) % mod2;
-        const diffResidue = (rawDiff + mod2) % mod2;
-        const postSignatureDeviationDigits = [diffResidue % fk, diffResidue / fk];
+        // Fast closed-form Vieta-Chebyshev O(1) jump when gcd(fk, 6) = 1 and k & u are odd;
+        // universal exact asymptotic difference for all k, u (including k=3,4,6,8 and even u):
+        let postSignatureDeviationDigits;
+        if (this._gcdBigInt(fk, 6n) === 1n && (k % 2n === 1n) && (u % 2n === 1n) && k !== 5n) {
+            const mod2 = fk * fk;
+            // Parity of (q - 1) / 2 where q = u * fk^(v - 1) mod 4:
+            const fkPowMod4 = ((v - 1) % 2 === 0) ? 1n : (fk % 4n);
+            const qMod4 = ((u % 4n) * fkPowMod4) % 4n;
+            const signParity = qMod4 === 1n ? 1n : -1n;
+            const uMod = u % mod2;
+            const u3 = (((uMod * uMod) % mod2) * uMod) % mod2;
+            const inv24 = this.modInverse(24n % mod2, mod2);
+            const rawDiff = (signParity * -5n * u3 * inv24) % mod2;
+            const diffResidue = (rawDiff + mod2) % mod2;
+            postSignatureDeviationDigits = [diffResidue % fk, diffResidue / fk];
+        } else if (signatureLength <= 96) {
+            const span = signatureLength + 2;
+            const modSpan = fk ** BigInt(span);
+            const curRes = this._gTrimUV(k, fk, u, v, span).trimmedResidue;
+            const infRes = this._gTrimUV(k, fk, u, v + 200, span).trimmedResidue;
+            const mod2 = fk * fk;
+            const shiftedDiff = (((curRes - infRes + modSpan) % modSpan) / (fk ** BigInt(signatureLength))) % mod2;
+            postSignatureDeviationDigits = [shiftedDiff % fk, shiftedDiff / fk];
+        } else {
+            postSignatureDeviationDigits = [0n, 0n];
+        }
 
         return {
-            zeroBoundary: v,                  // Where trailing zeros end & signature begins (index v)
-            signatureLength,                  // Exact length of frozen signature = 2*v (twice the zero count!)
-            innovationBoundary,               // Where frozen signature ends & new digits begin (index 3*v)
-            latestSignatureAddition,          // The 2 new signature digits locked at [3v-2, 3v-1]
-            postSignatureDeviationDigits      // O(1) deviation (S(q) - S_inf)/F_k^(2v) starting at index 3*v
+            zeroBoundary,
+            signatureLength,
+            innovationBoundary,
+            latestSignatureAddition,
+            postSignatureDeviationDigits
+        };
+    }
+
+    /**
+     * Extracts a D-digit G-adic window of F_N in base F_k aligned to one of the 3 canonical zones:
+     *   - 'raw'   (Zone 1 start, index 0):                    [d_0 .. d_{D-1}]
+     *   - 'zone2' (Bypass Zone 1 zeros -> index z1):          [d_{z1} .. d_{z1 + D - 1}]
+     *   - 'zone3' (Bypass Zone 1 + Zone 2 -> index z1+sig):   [d_{z3} .. d_{z3 + D - 1}]
+     */
+    gZoneWindow(nIndexOrSpec, k_base_index = 7n, numDigits = 16, zoneMode = 'raw') {
+        const k = BigInt(k_base_index);
+        const D = Number(numDigits);
+        const fk = this._cpuFib(k);
+        const parsed = this._parseGoldenLadderSpec(nIndexOrSpec, k, fk);
+
+        if (parsed.isZero) {
+            return {
+                base: fk,
+                k,
+                digits: new Array(D).fill(0n),
+                startDigitIndex: 0,
+                zeroBoundary: D,
+                signatureLength: 0,
+                innovationBoundary: D,
+                zoneMode,
+                isAsymptoticDelta: false
+            };
+        }
+
+        if (!parsed.divisibleByK) {
+            const adic = this.gAdic({ zeckendorf: [parsed.N] }, k, D);
+            return {
+                base: fk,
+                k,
+                digits: adic.digits,
+                startDigitIndex: 0,
+                zeroBoundary: 0,
+                signatureLength: 0,
+                innovationBoundary: 0,
+                zoneMode: 'raw',
+                isAsymptoticDelta: false
+            };
+        }
+
+        const { u, v } = parsed;
+        const extraShift = (k === 3n && v >= 2) ? 1 : 0;
+        const zeroBoundary = v + extraShift;
+        const signatureLength = this._gSignatureLength(k, fk, v);
+        const innovationBoundary = zeroBoundary + signatureLength;
+
+        if (zoneMode === 'raw') {
+            if (zeroBoundary >= D) {
+                return {
+                    base: fk,
+                    k,
+                    digits: new Array(D).fill(0n),
+                    startDigitIndex: 0,
+                    zeroBoundary,
+                    signatureLength,
+                    innovationBoundary,
+                    zoneMode,
+                    isAsymptoticDelta: false
+                };
+            }
+            const rem = D - zeroBoundary;
+            const trimmed = this._gTrimUV(k, fk, u, v, rem);
+            const digits = [
+                ...new Array(zeroBoundary).fill(0n),
+                ...trimmed.significantDigits
+            ];
+            return {
+                base: fk,
+                k,
+                digits,
+                startDigitIndex: 0,
+                zeroBoundary,
+                signatureLength,
+                innovationBoundary,
+                zoneMode,
+                isAsymptoticDelta: false
+            };
+        }
+
+        if (zoneMode === 'zone2') {
+            const trimmed = this._gTrimUV(k, fk, u, v, D);
+            return {
+                base: fk,
+                k,
+                digits: trimmed.significantDigits,
+                startDigitIndex: zeroBoundary,
+                zeroBoundary,
+                signatureLength,
+                innovationBoundary,
+                zoneMode,
+                isAsymptoticDelta: false
+            };
+        }
+
+        // zoneMode === 'zone3': Jump past both zeroBoundary (Zone 1) and signatureLength (Zone 2)!
+        if (signatureLength <= 72) {
+            const trimmed = this._gTrimUV(k, fk, u, v, signatureLength + D);
+            return {
+                base: fk,
+                k,
+                digits: trimmed.significantDigits.slice(signatureLength, signatureLength + D),
+                startDigitIndex: innovationBoundary,
+                zeroBoundary,
+                signatureLength,
+                innovationBoundary,
+                zoneMode,
+                isAsymptoticDelta: false
+            };
+        }
+
+        // For extreme v > 36 (where F_N exceeds 10^(10^40) digits!), compute closed-form Vieta-Chebyshev
+        // post-signature deviation stream modulo fk^D directly without evaluating signatureLength intermediate digits:
+        const modD = fk ** BigInt(D);
+        const fkPowMod4 = ((v - 1) % 2 === 0) ? 1n : (fk % 4n);
+        const qMod4 = ((u % 4n) * fkPowMod4) % 4n;
+        const signParity = qMod4 === 1n ? 1n : -1n;
+        const uMod = u % modD;
+        const u3 = (((uMod * uMod) % modD) * uMod) % modD;
+        let g24 = this._gcdBigInt(24n, fk ** 4n);
+        const denRed = 24n / g24;
+        const liftMod = modD * g24;
+        const invDen = this.modInverse(denRed % liftMod, liftMod);
+        const rawDelta = (((signParity * -5n * (((u % liftMod) ** 3n) % liftMod)) % liftMod) * invDen) % liftMod;
+        const posDelta = ((rawDelta + liftMod) % liftMod) % modD;
+        const digits = [];
+        let temp = posDelta;
+        for (let i = 0; i < D; i++) {
+            digits.push(temp % fk);
+            temp /= fk;
+        }
+        return {
+            base: fk,
+            k,
+            digits,
+            startDigitIndex: innovationBoundary,
+            zeroBoundary,
+            signatureLength,
+            innovationBoundary,
+            zoneMode,
+            isAsymptoticDelta: true
+        };
+    }
+
+    // =========================================================================
+    // Pure-Integer Deep Learning, Hadamard, KAN, Q=K=V & Golay ECC API
+    // =========================================================================
+
+    _resolveDLBackend(options = {}, opName = 'DeepLearning') {
+        const backend = options?.backend ?? 'cpu';
+        if (backend !== 'cpu') {
+            throw new Error(
+                `${opName}: backend '${backend}' is reserved for upcoming MWN WebGPU kernels; use backend: 'cpu'.`
+            );
+        }
+        return backend;
+    }
+
+    /**
+     * Instantiates a pure-integer `GoldenBoltzmann` associative memory (`Int32Array` synapses,
+     * hard-core Zeckendorf `h[j]*h[j+1]=0` lateral inhibition).
+     */
+    goldenBoltzmann(inputSize = 784, hiddenSize = 3136, options = {}) {
+        const backend = this._resolveDLBackend(options, 'goldenBoltzmann');
+        return new GoldenBoltzmann(inputSize, hiddenSize, { ...options, backend });
+    }
+
+    boltzmann(inputSize = 784, hiddenSize = 3136, options = {}) {
+        return this.goldenBoltzmann(inputSize, hiddenSize, options);
+    }
+
+    /**
+     * Merges an array of `GoldenBoltzmann` specialist brains into a single `[V, H]` master brain.
+     * Defaults to `deconflicted = true` (`GoldenBoltzmann.superposeDeconflicted` — Even Weyl Relocation +
+     * Rival-Class Odd Packing + Quantum-Conserved Prototype Coalescing); pass `deconflicted: false` for
+     * raw elementwise `GoldenBoltzmann.superpose`.
+     */
+    boltzmannSuperpose(brains, options = {}) {
+        this._resolveDLBackend(options, 'boltzmannSuperpose');
+        const { deconflicted = true, trackGains = null, ...rest } = options;
+        if (!deconflicted) {
+            return GoldenBoltzmann.superpose(brains, trackGains);
+        }
+        return GoldenBoltzmann.superposeDeconflicted(brains, { trackGains, ...rest });
+    }
+
+    /**
+     * Pure-integer Fibonacci rational sigmoid `sigma_phi(k) = F_{20+k} / (F_20 + F_{20+k})`.
+     */
+    goldenSigmoid(actInt, scaleDiv = FIB_I32[13], options = {}) {
+        this._resolveDLBackend(options, 'goldenSigmoid');
+        return goldenSigmoidFraction(actInt, scaleDiv);
+    }
+
+    /**
+     * Pure-integer Fast Walsh–Hadamard (`order = 1`, `[1, 1; 1, -1]`) or exact integer
+     * Fibonacci–Hadamard (`order = k >= 2`, `[F_{k+1}, F_k; F_k, -F_{k+1}]`).
+     * Returns a new `Int32Array` unless `options.inPlace === true`.
+     */
+    fwht(vec, options = {}) {
+        this._resolveDLBackend(options, 'fwht');
+        const { order = 1, inPlace = false } = options;
+        const buf = (inPlace && vec instanceof Int32Array) ? vec : Int32Array.from(vec);
+        return order <= 1 ? fwhtInt32(buf) : fwhtFibonacciInt32(buf, order);
+    }
+
+    fibonacciHadamard(vec, order = 2, options = {}) {
+        return this.fwht(vec, { ...options, order });
+    }
+
+    /**
+     * Generates a Hadamard or Fibonacci–Hadamard class code of power-of-2 `length`.
+     * When `order === 1` (and `waveform !== true`), returns binary `{0, 1}` `Uint8Array`;
+     * when `order >= 2` (or `waveform === true`), returns multi-level bipolar `Int32Array`.
+     */
+    encodeHadamard(slotIndex, length = 16, options = {}) {
+        this._resolveDLBackend(options, 'encodeHadamard');
+        const { order = 1, waveform = false } = options;
+        if (order <= 1 && !waveform) {
+            return encodeHadamardSignature(slotIndex, length);
+        }
+        return encodeFibonacciHadamardWaveform(slotIndex, length, Math.max(1, order));
+    }
+
+    /**
+     * Decodes a reconstructed Hadamard vector via fast butterfly correlation.
+     */
+    decodeHadamard(reconstructed, options = {}) {
+        this._resolveDLBackend(options, 'decodeHadamard');
+        const { order = 1, numClasses = 10, slotOffset = 1, ternary = false } = options;
+        if (order <= 1) {
+            return decodeHadamardSignature(reconstructed, { numClasses, slotOffset, ternary });
+        }
+        const spec = Int32Array.from(reconstructed);
+        fwhtFibonacciInt32(spec, order);
+        const scores = new Int32Array(numClasses);
+        let predictedClass = 0;
+        let peakScore = -2147483648;
+        for (let c = 0; c < numClasses; c++) {
+            const s = spec[c + slotOffset];
+            scores[c] = s;
+            if (s > peakScore) {
+                peakScore = s;
+                predictedClass = c;
+            }
+        }
+        return { predictedClass, peakScore, scores, spectrum: spec };
+    }
+
+    /**
+     * Builds the 4 multi-scale 2D spatial receptive-field index arrays (`Horizontal`, `Vertical`,
+     * `Center Fovea`, `Outer Periphery`) for a `dim x dim` grid.
+     */
+    multiScaleReceptiveFields(dim = 28, options = {}) {
+        this._resolveDLBackend(options, 'multiScaleReceptiveFields');
+        return buildMultiScaleReceptiveFields(dim);
+    }
+
+    /**
+     * Evaluates the pure-integer 1D Fibonacci-knot Kolmogorov–Arnold spline `Phi_KAN(u)`
+     * on either a scalar integer or an array / `Int32Array`.
+     */
+    goldenKanSpline(u, knotsX = GOLDEN_KAN_KNOTS_X, knotsY = GOLDEN_KAN_KNOTS_Y, options = {}) {
+        this._resolveDLBackend(options, 'goldenKanSpline');
+        if (typeof u === 'number') {
+            return evalGoldenKanSpline(u, knotsX, knotsY);
+        }
+        const out = new Int32Array(u.length);
+        for (let i = 0; i < u.length; i++) {
+            out[i] = evalGoldenKanSpline(u[i], knotsX, knotsY);
+        }
+        return out;
+    }
+
+    kanSpline(u, knotsX = GOLDEN_KAN_KNOTS_X, knotsY = GOLDEN_KAN_KNOTS_Y, options = {}) {
+        return this.goldenKanSpline(u, knotsX, knotsY, options);
+    }
+
+    /**
+     * Creates a stateful 1D `GoldenKanCurve` (`curve.eval(u)`, `curve.evalVector(vec)`).
+     */
+    goldenKanCurve(knotsX = GOLDEN_KAN_KNOTS_X, knotsY = GOLDEN_KAN_KNOTS_Y, options = {}) {
+        this._resolveDLBackend(options, 'goldenKanCurve');
+        return new GoldenKanCurve(knotsX, knotsY);
+    }
+
+    /**
+     * Pure-integer Fibonacci rank-gap softmax (`F_9 / F_7 / F_5 / F_3`) over window magnitudes.
+     */
+    goldenWindowSoftmax(mags, options = {}) {
+        this._resolveDLBackend(options, 'goldenWindowSoftmax');
+        return goldenWindowSoftmax(mags, options.gapScale);
+    }
+
+    /**
+     * Multi-pass disjoint Zeckendorf chord peeling (`peelZeckendorfKanStack`) from a single
+     * `GoldenBoltzmann` matrix across `OCTAVE_KAN_SPLINES_Y`.
+     */
+    peelKanChords(unifiedBM, primaryInput, options = {}) {
+        this._resolveDLBackend(options, 'peelKanChords');
+        return peelZeckendorfKanStack(unifiedBM, primaryInput, options);
+    }
+
+    /**
+     * Runs parameter-free 4D integer torus self-attention (`Q = K = V = X`), isolating exact
+     * 2nd-derivative stroke curvature (`dxMap`, `dyMap`, `magMap`, `biharmonicMap`, `featureBits`).
+     */
+    weightlessSelfAttention(image, options = {}) {
+        this._resolveDLBackend(options, 'weightlessSelfAttention');
+        return computeWeightlessSelfAttention(image, options);
+    }
+
+    qkvCurvature(image, options = {}) {
+        return this.weightlessSelfAttention(image, options);
+    }
+
+    /**
+     * Constructs a balanced 24-bit Dodecahedral Extended Binary Golay `(24, 12, d=8)` codebook
+     * with deterministic `<= 3`-bit error repair (`4,096`-entry syndrome LUT).
+     */
+    golayCodebook(numClasses = 10, options = {}) {
+        this._resolveDLBackend(options, 'golayCodebook');
+        return createGolayClassCodebook(numClasses);
+    }
+
+    golayEncode(msg12, options = {}) {
+        this._resolveDLBackend(options, 'golayEncode');
+        return encodeGolay24Word(msg12);
+    }
+
+    golaySyndrome(word24, options = {}) {
+        this._resolveDLBackend(options, 'golaySyndrome');
+        return computeGolay24Syndrome(word24);
+    }
+
+    _extractPooledCurvature(img, dim, activation) {
+        const gridSize = dim * dim;
+        const half = dim >> 1;
+        const planeSize = half * half;
+        const attn = computeWeightlessSelfAttention(img, { activation, passes: 1, dim });
+        const pooled = new Uint8Array(planeSize * 4);
+        if (attn.activeTokens <= 1) return pooled;
+        let maxM = 0;
+        for (let i = 0; i < gridSize; i++) {
+            if (attn.magMap[i] > maxM) maxM = attn.magMap[i];
+        }
+        if (maxM <= 0) return pooled;
+        const thresh = Math.max(1, ((maxM * FIB_I32[8]) / FIB_I32[11]) | 0);
+        for (let y = 0; y < dim; y++) {
+            const py = y >> 1;
+            for (let x = 0; x < dim; x++) {
+                const idx = y * dim + x;
+                if (attn.magMap[idx] >= thresh) {
+                    const pIdx = py * half + (x >> 1);
+                    if (attn.dxMap[idx] >= 0) pooled[pIdx] = 1;
+                    else pooled[planeSize + pIdx] = 1;
+                    if (attn.dyMap[idx] >= 0) pooled[planeSize * 2 + pIdx] = 1;
+                    else pooled[planeSize * 3 + pIdx] = 1;
+                }
+            }
+        }
+        return pooled;
+    }
+
+    /**
+     * Trains a complete Pure-Integer Unified Classifier in tandem:
+     *   Deconflicted Fixed-Width Bus + Weightless `Q=K=V` Curvature + Multi-RF Fibonacci–Hadamard +
+     *   Golden-KAN Outer Spline + 24-Bit Golay `(24, 12, d=8)` Error-Correcting Codebook.
+     *
+     * @param {Array<Array<Uint8Array|number[]>>} classBatches - Per-class arrays of binary `dim*dim` images
+     * @param {object} [options]
+     * @param {'cpu'|'webgpu'} [options.backend='cpu']
+     * @param {number} [options.dim=28]
+     * @param {number} [options.hiddenSize=3136] - Total hidden columns across the 4 spatial banks
+     * @param {boolean} [options.deconflicted=true] - Use 3-tier Deconflicted + Quantum-Conserved Coalescing
+     * @param {'golden_softmax'|'golden_sigmoid'|'relu_cone'|'kan_mexican_hat'|'none'} [options.qkvActivation='golden_softmax']
+     * @param {number} [options.fibHadamardOrder=4] - Exact integer Fibonacci–Hadamard order `k` (`1..4`)
+     * @param {boolean} [options.useKan=true] - Enable super-linear Golden-KAN outer spline
+     * @param {number} [options.kanPasses=1] - Disjoint Zeckendorf octave chord-peeling passes (`1..3`)
+     * @param {number} [options.quantumPos=2584] - Conserved positive Fibonacci quantum (`F_18`)
+     * @param {number} [options.inhibQuantum=21] - Base negative background inhibition (`F_8`)
+     * @param {number} [options.seed=4000]
+     */
+    trainUnifiedClassifier(classBatches, options = {}) {
+        const backend = this._resolveDLBackend(options, 'trainUnifiedClassifier');
+        const numClasses = classBatches.length;
+        if (numClasses < 1 || numClasses > 15) {
+            throw new Error(`trainUnifiedClassifier supports 1..15 classes per 16-slot Hadamard window (got ${numClasses}).`);
+        }
+
+        const dim = options.dim ?? 28;
+        const gridSize = dim * dim;
+        const half = dim >> 1;
+        const planeSize = half * half;
+        const hiddenSize = options.hiddenSize ?? 3136;
+        const deconflicted = options.deconflicted ?? true;
+        const qkvActivation = options.qkvActivation ?? 'golden_softmax';
+        const hasCurv = qkvActivation !== 'none';
+        const fibHadamardOrder = options.fibHadamardOrder ?? 4;
+        const useKan = options.useKan ?? true;
+        const kanPasses = options.kanPasses ?? 1;
+        const quantumPos = options.quantumPos ?? FIB_I32[18];
+        const inhibQuantum = options.inhibQuantum ?? FIB_I32[8];
+        const seed = options.seed ?? 4000;
+
+        const receptiveFields = buildMultiScaleReceptiveFields(dim);
+        const numWins = receptiveFields.length;
+        if (hiddenSize % numWins !== 0) {
+            throw new Error(`hiddenSize (${hiddenSize}) must be divisible by ${numWins}.`);
+        }
+        const bankW = (hiddenSize / numWins) | 0;
+        const codebook = createGolayClassCodebook(Math.max(10, numClasses));
+
+        const curvRfIndices = receptiveFields.map((rf) => {
+            const set = new Set();
+            for (let p = 0; p < rf.length; p++) {
+                const idx = rf[p];
+                const py = ((idx / dim) | 0) >> 1;
+                const px = (idx % dim) >> 1;
+                for (let ch = 0; ch < 4; ch++) set.add(ch * planeSize + py * half + px);
+            }
+            return new Int32Array(Array.from(set).sort((a, b) => a - b));
+        });
+
+        const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+        const coprimeStep = (mod) => {
+            if (mod <= 1) return 1;
+            for (let cand = FIB_I32[11]; cand >= 1; cand--) {
+                const s = cand % mod;
+                if (s > 0 && gcd(s, mod) === 1) return s;
+            }
+            return 1;
+        };
+
+        // 1. Imprint per-class specialist column tracks
+        const tracks = new Array(numClasses);
+        for (let c = 0; c < numClasses; c++) {
+            const slice = classBatches[c] || [];
+            const wave16 = encodeFibonacciHadamardWaveform(c + 1, 16, fibHadamardOrder);
+            const waveScale = fibHadamardOrder <= 1 ? FIB_I32[10] : 1;
+            const ecc24 = codebook.encodeClass(c);
+            const curvList = hasCurv
+                ? slice.map((img) => this._extractPooledCurvature(img, dim, qkvActivation))
+                : null;
+
+            const banks = new Array(numWins);
+            for (let w = 0; w < numWins; w++) {
+                const rf = receptiveFields[w];
+                const cRf = curvRfIndices[w];
+                const wNegPx = Math.max(13, ((inhibQuantum * gridSize) / rf.length) | 0);
+                const wNegCurv = FIB_I32[6];
+                const cols = [];
+                let rngState = ((seed | 0) + c * FIB_I32[12] + w * 987) | 0;
+                const claimedLocal = new Uint8Array(bankW);
+
+                for (let b = 0; b < slice.length; b++) {
+                    const img = slice[b];
+                    let inkPx = 0;
+                    for (let i = 0; i < rf.length; i++) if (img[rf[i]] > 0) inkPx++;
+                    if (inkPx < 5) continue;
+
+                    rngState = (rngState + 0x9E3779B9) | 0;
+                    let z = rngState;
+                    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
+                    let rawCol = (z >>> 0) % bankW;
+                    for (let t = 0; t < bankW; t++) {
+                        const cand = (rawCol + t * 89) % bankW;
+                        if (!claimedLocal[cand]) {
+                            rawCol = cand;
+                            claimedLocal[cand] = 1;
+                            break;
+                        }
+                    }
+
+                    const patchW = new Int16Array(rf.length);
+                    const wPosPx = (quantumPos / inkPx) | 0;
+                    for (let i = 0; i < rf.length; i++) {
+                        patchW[i] = img[rf[i]] > 0 ? wPosPx : -wNegPx;
+                    }
+
+                    let curvW = null;
+                    if (hasCurv) {
+                        const curv = curvList[b];
+                        let inkCurv = 0;
+                        for (let i = 0; i < cRf.length; i++) if (curv[cRf[i]] > 0) inkCurv++;
+                        const wPosCurv = inkCurv >= 3 ? ((FIB_I32[17] / inkCurv) | 0) : 0;
+                        curvW = new Int16Array(cRf.length);
+                        for (let i = 0; i < cRf.length; i++) {
+                            curvW[i] = curv[cRf[i]] > 0 ? wPosCurv : -wNegCurv;
+                        }
+                    }
+                    cols.push({ rawCol, patchW, curvW });
+                }
+                banks[w] = { cols, wave16, waveScale, ecc24 };
+            }
+            tracks[c] = { classId: c, banks };
+        }
+
+        // 2. Merge into fixed-width `[V x hiddenSize]` bus
+        const compiledBanks = new Array(numWins);
+        for (let w = 0; w < numWins; w++) {
+            const rf = receptiveFields[w];
+            const cRf = curvRfIndices[w];
+            const pLen = rf.length;
+            const cLen = cRf.length;
+            const wNegPx = Math.max(13, ((inhibQuantum * gridSize) / pLen) | 0);
+            const wNegCurv = FIB_I32[6];
+
+            const accumPatch = new Int32Array(pLen * bankW);
+            const accumCurv = hasCurv ? new Int32Array(cLen * bankW) : null;
+            const accumWave = new Int32Array(16 * bankW);
+            const accumEcc = new Int32Array(24 * bankW);
+            const slotCount = new Int16Array(bankW);
+            const slotOwner = new Int16Array(bankW).fill(-1);
+
+            if (!deconflicted) {
+                for (let c = 0; c < numClasses; c++) {
+                    const bank = tracks[c].banks[w];
+                    for (const col of bank.cols) {
+                        const jj = col.rawCol % bankW;
+                        slotCount[jj] = 1;
+                        slotOwner[jj] = slotOwner[jj] === -1 ? c : -2;
+                        for (let i = 0; i < pLen; i++) accumPatch[i * bankW + jj] += col.patchW[i];
+                        if (hasCurv && col.curvW) {
+                            for (let i = 0; i < cLen; i++) accumCurv[i * bankW + jj] += col.curvW[i];
+                        }
+                        for (let t = 0; t < 16; t++) accumWave[t * bankW + jj] += bank.wave16[t] * bank.waveScale;
+                        for (let e = 0; e < 24; e++) accumEcc[e * bankW + jj] += bank.ecc24[e] > 0 ? 55 : -55;
+                    }
+                }
+            } else {
+                const halfSlots = (bankW / 2) | 0;
+                const stepHalf = coprimeStep(halfSlots);
+                const interleaved = [];
+                let maxL = 0;
+                for (let c = 0; c < numClasses; c++) {
+                    if (tracks[c].banks[w].cols.length > maxL) maxL = tracks[c].banks[w].cols.length;
+                }
+                for (let idx = 0; idx < maxL; idx++) {
+                    for (let c = 0; c < numClasses; c++) {
+                        const cols = tracks[c].banks[w].cols;
+                        if (idx < cols.length) interleaved.push({ c, bank: tracks[c].banks[w], col: cols[idx] });
+                    }
+                }
+
+                let occupied = 0;
+                for (let m = 0; m < interleaved.length; m++) {
+                    const { c, bank, col } = interleaved[m];
+                    let targetJ = -1;
+                    if (occupied < halfSlots) {
+                        let s = ((col.rawCol >> 1) + c * stepHalf) % halfSlots;
+                        while (slotCount[s << 1] > 0) s = (s + stepHalf) % halfSlots;
+                        targetJ = s << 1;
+                        occupied++;
+                        slotOwner[targetJ] = c;
+                    } else if (occupied < bankW) {
+                        let s = ((col.rawCol >> 1) + (c + 5) * stepHalf) % halfSlots;
+                        let fallback = -1;
+                        for (let pr = 0; pr < halfSlots; pr++) {
+                            const oddJ = (s << 1) + 1;
+                            if (oddJ < bankW && slotCount[oddJ] === 0) {
+                                if (fallback < 0) fallback = oddJ;
+                                const lCls = slotOwner[oddJ - 1];
+                                const rCls = oddJ + 1 < bankW ? slotOwner[oddJ + 1] : -1;
+                                if (lCls !== c && rCls !== c) {
+                                    targetJ = oddJ;
+                                    break;
+                                }
+                            }
+                            s = (s + stepHalf) % halfSlots;
+                        }
+                        if (targetJ < 0) targetJ = fallback;
+                        occupied++;
+                        slotOwner[targetJ] = c;
+                    } else {
+                        let bestDot = -2147483648;
+                        targetJ = 0;
+                        for (let jj = 0; jj < bankW; jj++) {
+                            const cnt = slotCount[jj];
+                            if (cnt === 0 || slotOwner[jj] !== c) continue;
+                            let dot = 0;
+                            for (let i = 0; i < pLen; i++) {
+                                dot += Math.imul(col.patchW[i], (accumPatch[i * bankW + jj] / cnt) | 0);
+                            }
+                            if (hasCurv && col.curvW) {
+                                for (let i = 0; i < cLen; i++) {
+                                    dot += Math.imul(col.curvW[i], (accumCurv[i * bankW + jj] / cnt) | 0);
+                                }
+                            }
+                            if (dot > bestDot) {
+                                bestDot = dot;
+                                targetJ = jj;
+                            }
+                        }
+                    }
+
+                    slotCount[targetJ]++;
+                    for (let i = 0; i < pLen; i++) accumPatch[i * bankW + targetJ] += col.patchW[i];
+                    if (hasCurv && col.curvW) {
+                        for (let i = 0; i < cLen; i++) accumCurv[i * bankW + targetJ] += col.curvW[i];
+                    }
+                    for (let t = 0; t < 16; t++) accumWave[t * bankW + targetJ] += bank.wave16[t] * bank.waveScale;
+                    for (let e = 0; e < 24; e++) accumEcc[e * bankW + targetJ] += bank.ecc24[e] > 0 ? 55 : -55;
+                }
+
+                for (let jj = 0; jj < bankW; jj++) {
+                    const cnt = slotCount[jj];
+                    if (cnt <= 1) continue;
+
+                    let posPx = 0;
+                    for (let i = 0; i < pLen; i++) {
+                        const avg = (accumPatch[i * bankW + jj] / cnt) | 0;
+                        if (avg > 0) posPx += avg;
+                    }
+                    for (let i = 0; i < pLen; i++) {
+                        const avg = (accumPatch[i * bankW + jj] / cnt) | 0;
+                        accumPatch[i * bankW + jj] = (avg > 0 && posPx > 0)
+                            ? Math.max(1, ((avg * quantumPos) / posPx) | 0)
+                            : (avg < 0 ? Math.max(-wNegPx, avg) : -((wNegPx >> 1) || 1));
+                    }
+
+                    if (hasCurv) {
+                        let posC = 0;
+                        for (let i = 0; i < cLen; i++) {
+                            const avg = (accumCurv[i * bankW + jj] / cnt) | 0;
+                            if (avg > 0) posC += avg;
+                        }
+                        for (let i = 0; i < cLen; i++) {
+                            const avg = (accumCurv[i * bankW + jj] / cnt) | 0;
+                            accumCurv[i * bankW + jj] = (avg > 0 && posC > 0)
+                                ? Math.max(1, ((avg * FIB_I32[17]) / posC) | 0)
+                                : (avg < 0 ? Math.max(-wNegCurv, avg) : -((wNegCurv >> 1) || 1));
+                        }
+                    }
+
+                    for (let t = 0; t < 16; t++) accumWave[t * bankW + jj] = (accumWave[t * bankW + jj] / cnt) | 0;
+                    for (let e = 0; e < 24; e++) accumEcc[e * bankW + jj] = (accumEcc[e * bankW + jj] / cnt) | 0;
+                }
+            }
+
+            compiledBanks[w] = {
+                bankW,
+                slotPatch: accumPatch,
+                slotCurv: accumCurv,
+                slotWave: accumWave,
+                slotEcc: accumEcc,
+                slotCount,
+                slotOwner
+            };
+        }
+
+        return {
+            backend,
+            numClasses,
+            dim,
+            hiddenSize,
+            deconflicted,
+            qkvActivation,
+            fibHadamardOrder,
+            useKan,
+            kanPasses,
+            codebook,
+            receptiveFields,
+            curvRfIndices,
+            compiledBanks
+        };
+    }
+
+    /**
+     * Evaluates a trained Unified Classifier model (`from trainUnifiedClassifier`) on a binary image,
+     * returning `{ predictedClass, goodEnough, scores, ecc, rawEccBits }`.
+     */
+    inferUnifiedClassifier(model, inputImage, options = {}) {
+        this._resolveDLBackend({ backend: options.backend ?? model?.backend ?? 'cpu' }, 'inferUnifiedClassifier');
+        const trackGains = options.trackGains ?? null;
+        const {
+            numClasses,
+            dim,
+            qkvActivation,
+            fibHadamardOrder,
+            useKan,
+            kanPasses,
+            codebook,
+            receptiveFields,
+            curvRfIndices,
+            compiledBanks
+        } = model;
+
+        const hasCurv = qkvActivation !== 'none';
+        const curvPooled = hasCurv ? this._extractPooledCurvature(inputImage, dim, qkvActivation) : null;
+        const preShift = fibHadamardOrder >= 4 ? 7 : 0;
+        const numWins = receptiveFields.length;
+        const modesPerPass = kanPasses > 1 ? 3 : 7;
+
+        const scores = new Int32Array(numClasses);
+        const eccAccum = new Int32Array(24);
+        let activeBanks = 0;
+
+        for (let w = 0; w < numWins; w++) {
+            const rf = receptiveFields[w];
+            const cRf = curvRfIndices[w];
+            const { bankW, slotPatch, slotCurv, slotWave, slotEcc, slotCount, slotOwner } = compiledBanks[w];
+
+            const prob = new Int32Array(bankW);
+            for (let i = 0; i < rf.length; i++) {
+                if (inputImage[rf[i]] > 0) {
+                    const row = i * bankW;
+                    for (let jj = 0; jj < bankW; jj++) prob[jj] = (prob[jj] + slotPatch[row + jj]) | 0;
+                }
+            }
+            if (hasCurv && slotCurv) {
+                for (let i = 0; i < cRf.length; i++) {
+                    if (curvPooled[cRf[i]] > 0) {
+                        const row = i * bankW;
+                        for (let jj = 0; jj < bankW; jj++) prob[jj] = (prob[jj] + slotCurv[row + jj]) | 0;
+                    }
+                }
+            }
+
+            const activeMask = new Uint8Array(bankW);
+            let anyActive = false;
+            for (let jj = 0; jj < bankW; jj++) {
+                if (slotCount[jj] > 0) {
+                    const owner = slotOwner[jj];
+                    const gain = (trackGains && owner >= 0) ? (trackGains[owner] | 0) : 1;
+                    if (gain > 0) {
+                        prob[jj] = Math.imul(prob[jj], gain);
+                        activeMask[jj] = 1;
+                        anyActive = true;
+                    }
+                }
+            }
+            if (!anyActive) continue;
+
+            const usedCols = new Uint8Array(bankW);
+            const winSig = new Int32Array(16);
+            let bankFired = false;
+
+            for (let pass = 0; pass < kanPasses; pass++) {
+                let maxP = 0;
+                for (let jj = 0; jj < bankW; jj++) {
+                    if (activeMask[jj] && !usedCols[jj] && prob[jj] > maxP) maxP = prob[jj];
+                }
+                if (maxP <= 0) break;
+                bankFired = true;
+
+                const gate = ((maxP * FIB_I32[11]) / FIB_I32[12]) | 0;
+                const cands = [];
+                for (let jj = 0; jj < bankW; jj++) {
+                    if (activeMask[jj] && !usedCols[jj] && prob[jj] >= gate) cands.push(jj);
+                }
+                cands.sort((a, b) => prob[b] - prob[a]);
+
+                const blocked = new Uint8Array(bankW);
+                const knotsY = OCTAVE_KAN_SPLINES_Y[Math.min(pass, OCTAVE_KAN_SPLINES_Y.length - 1)];
+                let taken = 0;
+
+                for (let k = 0; k < cands.length && taken < modesPerPass; k++) {
+                    const jj = cands[k];
+                    if (!blocked[jj]) {
+                        blocked[jj] = 1;
+                        if (jj > 0) blocked[jj - 1] = 1;
+                        if (jj + 1 < bankW) blocked[jj + 1] = 1;
+                        usedCols[jj] = 1;
+                        taken++;
+
+                        let modeGain = 1;
+                        if (useKan) {
+                            const scaledU = hasCurv ? (((prob[jj] * FIB_I32[17]) / FIB_I32[18]) | 0) : prob[jj];
+                            modeGain = Math.max(1, evalGoldenKanSpline(scaledU, GOLDEN_KAN_KNOTS_X, knotsY));
+                        }
+                        for (let t = 0; t < 16; t++) {
+                            winSig[t] = (winSig[t] + Math.imul(slotWave[t * bankW + jj], modeGain)) | 0;
+                        }
+                        for (let e = 0; e < 24; e++) {
+                            eccAccum[e] = (eccAccum[e] + Math.imul(slotEcc[e * bankW + jj], modeGain)) | 0;
+                        }
+                    }
+                }
+            }
+
+            if (!bankFired) continue;
+            activeBanks++;
+
+            const spec = new Int32Array(16);
+            if (!useKan) {
+                for (let t = 0; t < 16; t++) spec[t] = winSig[t] > 0 ? 1 : -1;
+            } else {
+                for (let t = 0; t < 16; t++) spec[t] = winSig[t] >> preShift;
+            }
+            if (fibHadamardOrder <= 1) fwhtInt32(spec);
+            else fwhtFibonacciInt32(spec, fibHadamardOrder);
+
+            const mags = new Int32Array(numClasses);
+            for (let c = 0; c < numClasses; c++) mags[c] = spec[c + 1];
+            const soft = goldenWindowSoftmax(mags);
+            for (let c = 0; c < numClasses; c++) scores[c] = (scores[c] + soft[c]) | 0;
+        }
+
+        if (activeBanks === 0) {
+            return {
+                predictedClass: -1,
+                goodEnough: false,
+                scores,
+                ecc: { ok: false, status: 'SILENT', errorsCorrected: -1, classId: -1 },
+                rawEccBits: new Uint8Array(24)
+            };
+        }
+
+        const rawEccBits = Uint8Array.from(eccAccum, (v) => (v > 0 ? 1 : 0));
+        const ecc = codebook.decodeBits(rawEccBits);
+
+        let hadBest = -1;
+        let hadPeak = 0;
+        for (let c = 0; c < numClasses; c++) {
+            const allowed = !trackGains || trackGains[c] > 0;
+            if (allowed && scores[c] > hadPeak) {
+                hadPeak = scores[c];
+                hadBest = c;
+            }
+        }
+
+        const eccAllowed = ecc.ok && ecc.classId < numClasses && (!trackGains || trackGains[ecc.classId] > 0);
+        const goodEnough = eccAllowed && hadPeak > 0 && ecc.classId === hadBest;
+        const predictedClass = eccAllowed ? ecc.classId : hadBest;
+
+        return {
+            predictedClass,
+            goodEnough,
+            scores,
+            ecc,
+            rawEccBits
         };
     }
 }

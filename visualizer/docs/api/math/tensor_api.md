@@ -183,3 +183,23 @@ Computes the 1D inner product $\sum_{i=0}^{N-1} A_i B_i$ across two equal-length
 
 * **Underlying Process:** `VectorDotProductProcess` (`engine/processes/VectorDotProductProcess.js`)
 * **Returns:** `FPTensor` (scalar, `size = 1`).
+
+---
+
+## Pure-Integer Deep Learning & Associative Memory (`math.*`)
+
+`NumerakMathAPI` also exposes synchronous 32-bit integer Deep Learning, Fibonacci–Hadamard, Golden-KAN, Weightless $Q=K=V=X$ Self-Attention, and 24-bit Golay ECC methods (accepting `{ backend: 'cpu' | 'webgpu' }`, with `'cpu'` active today and `'webgpu'` reserved for MWN megakernel execution):
+
+| Method | Description |
+| :--- | :--- |
+| `math.trainUnifiedClassifier(batches, opts)` | 1-shot imprints and deconflict-packs a full Unified Multi-RF + `Q=K=V` + Fibonacci–Hadamard + KAN + Golay-24 classifier. |
+| `math.inferUnifiedClassifier(model, img, opts)` | Runs single-pass pattern completion and Golay $(24, 12, d=8)$ $\le 3$-bit error repair (`{ predictedClass, goodEnough, scores, ecc }`). |
+| `math.goldenBoltzmann(V, H, opts)` | Instantiates a pure-integer `GoldenBoltzmann` machine with Zeckendorf $h_j h_{j+1} = 0$ lateral inhibition. |
+| `math.boltzmannSuperpose(brains, opts)` | Merges specialist brains into a single `[V, H]` matrix (`deconflicted: true` repairs collisions & conserves excitation quanta). |
+| `math.fwht(vec, opts)` / `math.fibonacciHadamard(vec, k)` | Evaluates classical Walsh–Hadamard ($k=1$) or exact integer Fibonacci–Hadamard ($k \ge 2$) transforms. |
+| `math.goldenKanSpline(u, knotsX, knotsY)` | Evaluates the super-linear 1D Fibonacci-knot Kolmogorov–Arnold spline $\Phi_{\text{KAN}}(u)$. |
+| `math.weightlessSelfAttention(img, opts)` | Parameter-free 4D integer torus $Q = K = V = X$ curvature detector (`Attn(X) - X`). |
+| `math.golayCodebook(numClasses)` | Builds a balanced dodecahedral Golay $(24, 12, d=8)$ codebook with $O(1)$ syndrome lookup repair. |
+
+See **[Boltzmann, Hadamard, KAN & Golay ECC API](/api/deep_learning/boltzmann_unified)** for complete signatures and examples.
+

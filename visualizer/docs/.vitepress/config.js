@@ -1,9 +1,11 @@
 import { defineConfig } from 'vitepress'
+import react from '@vitejs/plugin-react'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { mathjaxPlugin, mathjaxStylesheet } from './mathPlugin.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const shimPath = path.resolve(__dirname, '../../shared/emptyNodeShim.js')
 
 export default defineConfig({
   title: "Numerak",
@@ -24,9 +26,13 @@ export default defineConfig({
     }
   },
   vite: {
+    plugins: [react()],
     resolve: {
       alias: {
-        webgpu: path.resolve(__dirname, '../../shared/emptyNodeShim.js')
+        webgpu: shimPath,
+        'node:fs/promises': shimPath,
+        'node:url': shimPath,
+        'node:path': shimPath
       }
     },
     server: {
@@ -46,11 +52,27 @@ export default defineConfig({
     sidebar: {
       '/examples/': [
         {
-          text: 'Interactive Examples',
+          text: 'Examples',
           items: [
-            { text: 'Examples Catalog', link: '/examples/index' },
+            { text: 'All Examples', link: '/examples/index' }
+          ]
+        },
+        {
+          text: 'Architecture Guides',
+          items: [
+            { text: 'Golden Boltzmann MNIST Solver', link: '/examples/boltzmann-viz/guide' },
+            { text: 'Golden KAN Visualizer', link: '/examples/network-viz/guide' },
+            { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/guide' },
+            { text: 'Tower G-Adic & φ-Adic v₃ Viewer', link: '/examples/tower-viz/guide' }
+          ]
+        },
+        {
+          text: 'Open Visualizers',
+          items: [
+            { text: 'Golden Boltzmann Classifier', link: '/examples/boltzmann-viz/' },
             { text: 'Golden KAN Visualizer', link: '/examples/network-viz/' },
-            { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/' }
+            { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/' },
+            { text: 'Tower v₃ Viewer', link: '/examples/tower-viz/' }
           ]
         }
       ],
@@ -85,7 +107,8 @@ export default defineConfig({
           text: 'Deep Learning',
           items: [
             { text: 'Neural Networks', link: '/api/deep_learning/neural_networks' },
-            { text: 'Activations', link: '/api/deep_learning/activations' }
+            { text: 'Activations', link: '/api/deep_learning/activations' },
+            { text: 'Boltzmann, Hadamard & ECC', link: '/api/deep_learning/boltzmann_unified' }
           ]
         },
         {
