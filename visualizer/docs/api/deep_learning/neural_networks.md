@@ -109,3 +109,10 @@ Inspects the minimum root index of `lossDorf`. When high-frequency error compone
 
 ### `GoldenPerceptron` (`deep_learning/Perceptron.js`)
 Single-neuron affine unit $Y = W \cdot X + B$ supporting both algebraic forward evaluation (`forward(inputDorf)`), RLE waveform unrolling (`geometricForward(inputDorf)`), bias-only error correction (`train(inputX, targetY)`), and joint quotient/remainder weight-bias fitting (`train_weight(inputX, targetY)`).
+
+---
+
+## Pure-Integer Associative Memory & Weightless Attention (`math.*`)
+
+For high-dimensional 32-bit integer associative memories (`GoldenBoltzmann`), post-hoc fixed-width collision repair (`math.boltzmannSuperpose`), parameter-free 4D-torus curvature self-attention (`math.weightlessSelfAttention`), Fibonacci–Hadamard signatures (`math.fibonacciHadamard`), and 24-bit Golay $(24, 12, d=8)$ verified classification (`math.trainUnifiedClassifier`), see **[Boltzmann, Hadamard, KAN & Golay ECC API](/api/deep_learning/boltzmann_unified)**.
+

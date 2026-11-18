@@ -81,7 +81,9 @@ const HELP = {
   trackPhi:
     'Actual Base-φ (canonical greedy β-expansion): α = Σ <i>c<sub>e</sub></i> φ<sup><i>e</i></sup> with non-adjacent binary digits <i>c<sub>e</sub></i> ∈ {0, 1}, <i>c<sub>e</sub>c</i><sub><i>e</i>−1</sub> = 0. Elements of ℤ[φ] (such as φ = 10<sub>φ</sub>, 1/φ = 0.1<sub>φ</sub>, √5 = 10.1<sub>φ</sub>, 2 = 10.01<sub>φ</sub>) terminate finitely, whereas ordinary rationals 1/<i>b</i> expand into periodic bit-streams.',
   trackOrd:
-    'Base Ordinal Sequence (Zeckendorf GMT decomposition <i>X</i> = Σ <i>F</i><sub><i>r<sub>m</sub></i></sub>). Ordinals <i>F<sub>r</sub></i> highlighted in cyan/struck-through satisfy <i>k</i> | <i>r</i> (<code>pisanoMod(r, k) = 0</code>), so they vanish modulo <i>F<sub>k</sub></i>—showing why Zeckendorf transforms compress <i>F<sub>k</sub></i>-adic reduction.'
+    'Base Ordinal Sequence (Zeckendorf GMT decomposition <i>X</i> = Σ <i>F</i><sub><i>r<sub>m</sub></i></sub>). Ordinals <i>F<sub>r</sub></i> highlighted in cyan/struck-through satisfy <i>k</i> | <i>r</i> (<code>pisanoMod(r, k) = 0</code>), so they vanish modulo <i>F<sub>k</sub></i>—showing why Zeckendorf transforms compress <i>F<sub>k</sub></i>-adic reduction.',
+  zoneWindow:
+    '3-Zone <i>G</i>-adic Boundary Law for <i>F<sub>N</sub></i> (<i>N</i> = <i>k</i>·<i>u</i>·<i>F<sub>k</sub></i><sup><i>v</i>−1</sup>): <b>Zone 1</b> [0 .. <i>z</i><sub>1</sub>−1] has <i>v</i> trailing zeros; <b>Zone 2</b> [<i>z</i><sub>1</sub> .. <i>z</i><sub>3</sub>−1] locks ~2<i>v</i> frozen Universal Signature digits (±<i>u</i>·<i>S</i><sub>∞</sub>); <b>Zone 3</b> [<i>z</i><sub>3</sub> .. ∞) jumps via Vieta–Chebyshev cancellation directly to the live −(5/24)<i>u</i><sup>3</sup> innovation boundary without materializing <i>F<sub>N</sub></i>.'
 };
 
 const mode = ref('ratio');
@@ -91,6 +93,10 @@ const fixedNum = ref(5);
 const fixedDen = ref(14);
 const strideType = ref('1');
 const algPreset = ref('phi_ratios');
+const adicWindow = ref('raw'); // 'raw' | 'zone2' | 'zone3'
+const ladderAxis = ref('v');   // 'v' | 'u'
+const ladderU = ref(1);
+const ladderV = ref(18);
 
 const pBaseIdx = ref(4); // PRIME_BASES[4] = 11 (split prime!)
 const fkIndex = ref(8);  // F_8 = 21 = 3 * 7 (composite Fibonacci base!)
@@ -118,10 +124,12 @@ const effectiveStride = computed(() => {
   return 1;
 });
 
+const cursorMax = computed(() => (mode.value === 'golden_ladder' && ladderAxis.value === 'v' ? 48 : 240));
+
 const dataset = computed(() => {
   return computeScrubDataset({
     mode: mode.value,
-    cursor: cursor.value,
+    cursor: Math.min(cursorMax.value, cursor.value),
     windowSize: windowSize.value,
     pBase: activePrime.value,
     fkIndex: fkIndex.value,
@@ -131,6 +139,10 @@ const dataset = computed(() => {
     fixedDen: fixedDen.value,
     ratioAxis: ratioAxis.value,
     algPreset: algPreset.value,
+    adicWindow: adicWindow.value,
+    ladderAxis: ladderAxis.value,
+    ladderU: ladderU.value,
+    ladderV: ladderV.value,
     includeMatrix: viewTab.value === 'matrix',
     matrixMax: 16
   });
@@ -139,6 +151,7 @@ const dataset = computed(() => {
 const cursorMin = computed(() => {
   if (
     (mode.value === 'ratio' && ratioAxis.value === 'den') ||
+    mode.value === 'golden_ladder' ||
     mode.value === 'convergent_phi' ||
     mode.value === 'convergent_sqrt5' ||
     (mode.value === 'algebraic' && algPreset.value !== 'phi_powers')
@@ -148,6 +161,14 @@ const cursorMin = computed(() => {
   return 0;
 });
 
+function digitZoneClass(adic, idx) {
+  if (!adic || !adic.zoneInfo || adic.zoneInfo.zeroBoundary <= 0) return '';
+  const absPos = (adic.startDigitIndex || 0) + idx;
+  if (absPos < adic.zoneInfo.zeroBoundary) return 'zone-z1';
+  if (absPos < adic.zoneInfo.innovationBoundary) return 'zone-z2';
+  return 'zone-z3';
+}
+
 function applyPreset(name) {
   stopPlay();
   if (name === 'composite_ratio') {
@@ -156,19 +177,33 @@ function applyPreset(name) {
     fixedNum.value = 5;
     fkIndex.value = 8; // F_8 = 21 = 3 * 7
     pBaseIdx.value = PRIME_BASES.indexOf(7);
+    adicWindow.value = 'raw';
     cursor.value = 14; // 5 / 14 -> factors 7, projects 5 / 2!
     numDigits.value = 16;
     viewTab.value = 'carpet';
   } else if (name === 'fib_tree') {
     mode.value = 'fibonacci';
     strideType.value = '1';
+    adicWindow.value = 'raw';
     pBaseIdx.value = PRIME_BASES.indexOf(2);
     fkIndex.value = 5; // F_5 = 5
     cursor.value = 24;
     numDigits.value = 14;
     viewTab.value = 'carpet';
+  } else if (name === 'golden_zones') {
+    mode.value = 'golden_ladder';
+    ladderAxis.value = 'v';
+    ladderU.value = 3;
+    adicWindow.value = 'zone3'; // Bypass v1 zeros + v2 frozen signature -> Zone 3 innovation!
+    pBaseIdx.value = PRIME_BASES.indexOf(13); // p = 13 = F_7 shows raw all-zeros on left carpet!
+    fkIndex.value = 7;                        // F_7 = 13 jumps straight to 3v = 54 on right carpet!
+    cursor.value = 18;
+    windowSize.value = 36;
+    numDigits.value = 16;
+    viewTab.value = 'carpet';
   } else if (name === 'phi_convergent') {
     mode.value = 'convergent_phi';
+    adicWindow.value = 'raw';
     pBaseIdx.value = PRIME_BASES.indexOf(11); // Split prime (5/11) = +1
     fkIndex.value = 11;                       // F_11 = 89, also split prime!
     cursor.value = 12;
@@ -177,6 +212,7 @@ function applyPreset(name) {
   } else if (name === 'qsqrt5_duality') {
     mode.value = 'algebraic';
     algPreset.value = 'sqrt5_ratios';
+    adicWindow.value = 'raw';
     pBaseIdx.value = PRIME_BASES.indexOf(11);
     fkIndex.value = 11; // F_11 = 89
     cursor.value = 1;   // Exact sqrt(5) = 10.1_phi vs infinite Hensel digits!
@@ -186,7 +222,7 @@ function applyPreset(name) {
 }
 
 function stepCursor(delta) {
-  const next = Math.max(cursorMin.value, Math.min(240, cursor.value + delta));
+  const next = Math.max(cursorMin.value, Math.min(cursorMax.value, cursor.value + delta));
   cursor.value = next;
 }
 
@@ -205,7 +241,7 @@ function togglePlay() {
   }
   isPlaying.value = true;
   playTimer = setInterval(() => {
-    if (cursor.value >= 240) {
+    if (cursor.value >= cursorMax.value) {
       cursor.value = cursorMin.value;
     } else {
       cursor.value += 1;
@@ -258,14 +294,17 @@ function drawSingleCarpet(canvas, ds, key) {
   const gridW = Math.max(60, cssWidth - leftPad - rightPad);
   const cellW = gridW / D;
 
-  // Column headers d₀ … d_{D−1}
+  const activeAdic = ds.active[key];
+  const isShiftedZone = key === 'fAdic' && activeAdic?.zoneInfo && ds.adicWindow !== 'raw';
+
+  // Column headers d₀ … d_{D−1} (or +0 … +(D−1) relative to zone start v or 3v)
   ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.fillStyle = '#8b949e';
   ctx.textAlign = 'center';
   const colLabelStride = D > 20 ? 4 : D > 12 ? 2 : 1;
   for (let j = 0; j < D; j += colLabelStride) {
     const cx = leftPad + (j + 0.5) * cellW;
-    ctx.fillText(`d${toSub(j)}`, cx, 14);
+    ctx.fillText(isShiftedZone ? `+${j}` : `d${toSub(j)}`, cx, 14);
   }
 
   for (let rIdx = 0; rIdx < W; rIdx++) {
@@ -322,6 +361,21 @@ function drawSingleCarpet(canvas, ds, key) {
       }
     }
 
+    // Draw Zone 1->2 (cyan) and Zone 2->3 (gold) horizon markers on fAdic rows when visible inside [start .. start+D]
+    if (key === 'fAdic' && adic.zoneInfo && adic.zoneInfo.zeroBoundary > 0) {
+      const startIdx = adic.startDigitIndex || 0;
+      const z1Rel = adic.zoneInfo.zeroBoundary - startIdx;
+      const z3Rel = adic.zoneInfo.innovationBoundary - startIdx;
+      if (z1Rel > 0 && z1Rel < D) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(leftPad + z1Rel * cellW - 0.8, y, 1.6, rowH);
+      }
+      if (z3Rel > 0 && z3Rel < D) {
+        ctx.fillStyle = '#f2cc60';
+        ctx.fillRect(leftPad + z3Rel * cellW - 0.8, y, 1.6, rowH);
+      }
+    }
+
     // Highlight active cursor row
     if (row.isCursor) {
       ctx.strokeStyle = '#f2cc60';
@@ -373,7 +427,7 @@ function periodSummary(adic) {
   if (!adic.cycle) return '—';
   if (adic.cycle.terminates) return 'Terminates (0̄)';
   if (adic.cycle.periodLength !== null) return `L = ${adic.cycle.periodLength}`;
-  return 'L > 512';
+  return 'Astrolarge Int';
 }
 
 function matrixCellStyle(period, isProjected, isPartialZeroDiv) {
@@ -397,6 +451,8 @@ function matrixCellStyle(period, isProjected, isPartialZeroDiv) {
 watch([dataset, viewTab, numDigits, windowSize], async () => {
   if (cursor.value < cursorMin.value) {
     cursor.value = cursorMin.value;
+  } else if (cursor.value > cursorMax.value) {
+    cursor.value = cursorMax.value;
   }
   await nextTick();
   renderCarpets();
@@ -455,6 +511,9 @@ onBeforeUnmount(() => {
           <button type="button" class="preset-btn" @click="applyPreset('fib_tree')">
             <i>F<sub>n</sub></i> Valuation Cones
           </button>
+          <button type="button" class="preset-btn preset-btn-span" @click="applyPreset('golden_zones')">
+            Large Golden <i>v</i><sub>1</sub> → <i>v</i><sub>2</sub> → <i>v</i><sub>3</sub> Bypass (<i>F</i><sub>7·3·13<sup><i>v</i>−1</sup></sub>)
+          </button>
           <button type="button" class="preset-btn" @click="applyPreset('phi_convergent')">
             <i>F</i><sub><i>n</i>+1</sub>/<i>F<sub>n</sub></i> → φ Orbit
           </button>
@@ -479,6 +538,7 @@ onBeforeUnmount(() => {
           <option value="ratio">Rational Ratio Scrubber (a / b)</option>
           <option value="integer">Integer Sweep (x = s · stride)</option>
           <option value="fibonacci">Fibonacci Sequence (Fₙ)</option>
+          <option value="golden_ladder">Golden Power Ladder (F_{k·u·Fₖ^{v−1}})</option>
           <option value="lucas">Lucas Sequence (Lₙ)</option>
           <option value="convergent_phi">Golden Convergents (Fₙ₊₁ / Fₙ → φ)</option>
           <option value="convergent_sqrt5">Root-5 Convergents (Lₙ / Fₙ → √5)</option>
@@ -509,6 +569,71 @@ onBeforeUnmount(() => {
             <span class="adic-mono">{{ fixedDen }}</span>
           </label>
           <input type="range" min="1" max="55" step="1" v-model.number="fixedDen" />
+        </div>
+      </div>
+
+      <div v-if="mode === 'golden_ladder'" class="adic-row-2">
+        <div class="adic-field">
+          <label>Ladder Axis</label>
+          <select v-model="ladderAxis">
+            <option value="v">Scrub Zero Depth v</option>
+            <option value="u">Scrub Coprime Unit u</option>
+          </select>
+        </div>
+        <div v-if="ladderAxis === 'v'" class="adic-field">
+          <label>
+            <span>Unit Index <i>u</i><sub>#</sub></span>
+            <span class="adic-mono">{{ ladderU }}</span>
+          </label>
+          <input type="range" min="1" max="32" step="1" v-model.number="ladderU" />
+        </div>
+        <div v-else class="adic-field">
+          <label>
+            <span>Zero Depth <i>v</i></span>
+            <span class="adic-mono">{{ ladderV }}</span>
+          </label>
+          <input type="range" min="1" max="36" step="1" v-model.number="ladderV" />
+        </div>
+      </div>
+
+      <div v-if="mode === 'fibonacci' || mode === 'golden_ladder'" class="adic-field">
+        <label>
+          <span class="lbl-with-help">
+            <i>F<sub>k</sub></i>-adic LSB Zone Window
+            <span class="adic-help tip-right" tabindex="0" :aria-label="plainHelp(HELP.zoneWindow)">
+              <span class="adic-q">?</span>
+              <span class="adic-tip" v-html="HELP.zoneWindow"></span>
+            </span>
+          </span>
+          <span class="adic-mono">
+            {{ adicWindow === 'raw' ? 'd₀..' : adicWindow === 'zone2' ? 'dᵥ.. (Sig)' : 'd₃ᵥ.. (Innov)' }}
+          </span>
+        </label>
+        <div class="zone-seg" role="group" aria-label="Fk-adic LSB Zone Window">
+          <button
+            type="button"
+            class="zone-seg-btn"
+            :class="{ active: adicWindow === 'raw' }"
+            @click="adicWindow = 'raw'"
+          >
+            <i>v</i><sub>1</sub> Raw [<i>d</i><sub>0</sub>]
+          </button>
+          <button
+            type="button"
+            class="zone-seg-btn"
+            :class="{ active: adicWindow === 'zone2' }"
+            @click="adicWindow = 'zone2'"
+          >
+            <i>v</i><sub>2</sub> Sig [<i>d<sub>v</sub></i>]
+          </button>
+          <button
+            type="button"
+            class="zone-seg-btn"
+            :class="{ active: adicWindow === 'zone3' }"
+            @click="adicWindow = 'zone3'"
+          >
+            <i>v</i><sub>3</sub> Innov [<i>d</i><sub>3<i>v</i></sub>]
+          </button>
         </div>
       </div>
 
@@ -547,7 +672,7 @@ onBeforeUnmount(() => {
             </span>
             <code class="probe-pill" v-html="formatMathHtml(dataset.active.probe.label)"></code>
           </label>
-          <input type="range" :min="cursorMin" max="240" step="1" v-model.number="cursor" />
+          <input type="range" :min="cursorMin" :max="cursorMax" step="1" v-model.number="cursor" />
         </div>
         <div class="adic-btn-row">
           <button type="button" class="adic-btn adic-btn-primary" @click="togglePlay">
@@ -702,7 +827,8 @@ onBeforeUnmount(() => {
           <div class="carpet-legend">
             <span class="leg-item"><i class="leg-swatch" style="background:#0d1117;border:1px solid rgba(255,255,255,0.2)"></i> <span><i>d<sub>j</sub></i> = 0 (Valuation Cone)</span></span>
             <span class="leg-item"><i class="leg-swatch" style="background:linear-gradient(90deg,#38bdf8,#c084fc,#fb7185)"></i> <span>Non-zero Residue <i>d<sub>j</sub></i> ∈ [1, <i>B</i>−1]</span></span>
-            <span class="leg-item"><i class="leg-swatch" style="background:#f2cc60"></i> <span>Pure Pole 1/<i>B<sup>e</sup></i></span></span>
+            <span class="leg-item"><i class="leg-swatch" style="background:#38bdf8"></i> <span>Zone 1→2 Sig Start (<i>v</i>)</span></span>
+            <span class="leg-item"><i class="leg-swatch" style="background:#f2cc60"></i> <span>Zone 2→3 Innov (3<i>v</i>) / Pole</span></span>
             <span class="leg-item"><i class="leg-swatch" style="background:#ff7b72"></i> <span>Composite Zero-Divisor 1/<i>b</i><sub>∥</sub></span></span>
           </div>
 
@@ -710,7 +836,7 @@ onBeforeUnmount(() => {
             <div class="carpet-col">
               <div class="carpet-col-hdr">
                 <span class="c-blue">Classical {{ dataset.pMeta.p }}-adic Stream (ℤ<sub>{{ dataset.pMeta.p }}</sub>)</span>
-                <code class="adic-formula">mod {{ dataset.pMeta.p }}<sup>{{ numDigits }}</sup></code>
+                <code class="adic-formula">Raw [<i>d</i><sub>0</sub>..] mod {{ dataset.pMeta.p }}<sup>{{ numDigits }}</sup></code>
               </div>
               <canvas
                 ref="pCanvasRef"
@@ -722,7 +848,17 @@ onBeforeUnmount(() => {
             <div class="carpet-col">
               <div class="carpet-col-hdr">
                 <span class="c-purple">Discrete <i>F</i><sub>{{ dataset.fkMeta.k }}</sub>-adic Stream (Base {{ dataset.fkMeta.baseBig }})</span>
-                <code class="adic-formula">Factor &amp; Project mod {{ dataset.fkMeta.baseBig }}<sup>{{ numDigits }}</sup></code>
+                <code class="adic-formula">
+                  <template v-if="(mode === 'fibonacci' || mode === 'golden_ladder') && adicWindow === 'zone2'">
+                    Zone 2 Sig [<i>d<sub>v</sub></i>..<i>d</i><sub><i>v</i>+{{ numDigits - 1 }}</sub>]
+                  </template>
+                  <template v-else-if="(mode === 'fibonacci' || mode === 'golden_ladder') && adicWindow === 'zone3'">
+                    Zone 3 Innov [<i>d</i><sub>3<i>v</i></sub>..<i>d</i><sub>3<i>v</i>+{{ numDigits - 1 }}</sub>]
+                  </template>
+                  <template v-else>
+                    Factor &amp; Project mod {{ dataset.fkMeta.baseBig }}<sup>{{ numDigits }}</sup>
+                  </template>
+                </code>
               </div>
               <canvas
                 ref="fCanvasRef"
@@ -808,7 +944,11 @@ onBeforeUnmount(() => {
           <div class="lbl-with-help">
             <strong>4-Representation Duality Inspector:</strong>
             <code class="probe-pill" v-html="formatMathHtml(dataset.active.probe.label)"></code>
-            <span class="approx-lbl">≈ {{ Number.isFinite(dataset.active.probe.approxReal) ? dataset.active.probe.approxReal.toPrecision(8) : '—' }}</span>
+            <span class="approx-lbl">
+              {{ Number.isFinite(dataset.active.probe.approxReal)
+                ? `≈ ${dataset.active.probe.approxReal.toPrecision(8)}`
+                : (dataset.active.probe.approxText || '—') }}
+            </span>
           </div>
           <span class="lbl-with-help" style="font-size: 0.74rem; color: #8b949e;">
             Factor &amp; Project Policy Active
@@ -873,6 +1013,17 @@ onBeforeUnmount(() => {
               >
                 Factored {{ dataset.active.fAdic.isPartialZeroDivisor ? 'Zero-Divisor' : 'Pole' }} 1/{{ dataset.active.fAdic.bParallel }} · Unit Cofactor /{{ dataset.active.fAdic.bPerp }}
               </span>
+              <template v-if="dataset.active.fAdic.zoneInfo && dataset.active.fAdic.zoneInfo.zeroBoundary > 0">
+                <span class="mini-pill pill-muted">
+                  <i>v</i><sub>1</sub> Zeros: [0..{{ dataset.active.fAdic.zoneInfo.zeroBoundary - 1 }}]
+                </span>
+                <span class="mini-pill pill-blue">
+                  <i>v</i><sub>2</sub> Sig: [{{ dataset.active.fAdic.zoneInfo.zeroBoundary }}..{{ dataset.active.fAdic.zoneInfo.innovationBoundary - 1 }}]
+                </span>
+                <span class="mini-pill pill-gold">
+                  <i>v</i><sub>3</sub> Innov: <i>d</i><sub>{{ dataset.active.fAdic.zoneInfo.innovationBoundary }}</sub>+
+                </span>
+              </template>
               <span class="mini-pill pill-purple">val = {{ dataset.active.fAdic.netValuationLabel }}</span>
               <span class="mini-pill pill-muted">{{ periodSummary(dataset.active.fAdic) }}</span>
             </div>
@@ -882,10 +1033,13 @@ onBeforeUnmount(() => {
               v-for="(dg, idx) in dataset.active.fAdic.digits"
               :key="`tf-${idx}`"
               class="digit-chip"
-              :class="{ 'in-cycle-purple': isDigitInCycle(dataset.active.fAdic.cycle, idx), 'is-zero': dg === 0 }"
-              :title="`d${toSub(idx)} · ${dataset.fkMeta.baseBig}${toSup(idx)}`"
+              :class="[
+                digitZoneClass(dataset.active.fAdic, idx),
+                { 'in-cycle-purple': isDigitInCycle(dataset.active.fAdic.cycle, idx), 'is-zero': dg === 0 }
+              ]"
+              :title="`d${toSub((dataset.active.fAdic.startDigitIndex || 0) + idx)} · ${dataset.fkMeta.baseBig}${toSup((dataset.active.fAdic.startDigitIndex || 0) + idx)}`"
             >
-              <small>d<sub>{{ idx }}</sub></small>
+              <small>d<sub>{{ (dataset.active.fAdic.startDigitIndex || 0) + idx }}</sub></small>
               <strong>{{ dg }}</strong>
             </span>
           </div>
@@ -1780,5 +1934,60 @@ onBeforeUnmount(() => {
   font-size: 0.73rem;
   color: #c9d1d9;
   line-height: 1.45;
+}
+
+.preset-btn-span {
+  grid-column: 1 / -1;
+  border-color: rgba(242, 204, 96, 0.35);
+  background: rgba(242, 204, 96, 0.08);
+}
+
+.preset-btn-span:hover {
+  border-color: #f2cc60;
+  background: rgba(242, 204, 96, 0.16);
+}
+
+.zone-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  background: #0b0f17;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.zone-seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #8b949e;
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 5px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.zone-seg-btn:hover {
+  color: #e6edf3;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.zone-seg-btn.active {
+  background: rgba(210, 168, 255, 0.18);
+  color: #f0f6fc;
+  border-color: rgba(210, 168, 255, 0.48);
+}
+
+.digit-chip.zone-z2 {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.digit-chip.zone-z3 {
+  border-color: rgba(242, 204, 96, 0.58);
+  background: rgba(242, 204, 96, 0.09);
 }
 </style>

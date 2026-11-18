@@ -84,4 +84,28 @@ assert.equal(ds.rows.length, 24);
 assert.equal(ds.ratioMatrix.length, 10);
 assert.equal(ds.active.limitComparison.pLim.available, true);
 assert.equal(ds.active.limitComparison.fLim.available, true);
-console.log(`AdicPatternAnalyzer suite passed (7/7 assertions, window compute = ${ds.computeMs} ms)`);
+
+// 8. F_240 in base F_4 = 3: 240 = 4 * 20 * 3^1 -> v = 2 trailing zeros, sigLen = 3, innovation at d_5
+const f240Raw = computeScrubDataset({ mode: 'fibonacci', cursor: 240, windowSize: 4, pBase: 3, fkIndex: 4, numDigits: 10, adicWindow: 'raw' });
+const f240Z2 = computeScrubDataset({ mode: 'fibonacci', cursor: 240, windowSize: 4, pBase: 3, fkIndex: 4, numDigits: 10, adicWindow: 'zone2' });
+const f240Z3 = computeScrubDataset({ mode: 'fibonacci', cursor: 240, windowSize: 4, pBase: 3, fkIndex: 4, numDigits: 10, adicWindow: 'zone3' });
+assert.equal(f240Raw.active.fAdic.valuation, 2);
+assert.deepEqual(f240Raw.active.fAdic.digits.slice(0, 2), [0, 0]);
+assert.equal(f240Z2.active.fAdic.startDigitIndex, 2);
+assert.deepEqual(f240Z2.active.fAdic.digits.slice(0, 8), f240Raw.active.fAdic.digits.slice(2, 10));
+assert.equal(f240Z3.active.fAdic.startDigitIndex, 5);
+assert.deepEqual(f240Z3.active.fAdic.digits.slice(0, 5), f240Raw.active.fAdic.digits.slice(5, 10));
+
+// 9. Astrolarge Golden Power Ladder (v = 18, k = 7, F_7 = 13, u# = 3 -> u = 3):
+// Raw d_0..d_15 is all zeros (since v = 18 >= 16), Zone 2 jumps to d_18, Zone 3 jumps to d_54 (3v)!
+const glRaw = computeScrubDataset({ mode: 'golden_ladder', cursor: 18, windowSize: 12, pBase: 13, fkIndex: 7, numDigits: 16, ladderAxis: 'v', ladderU: 3, adicWindow: 'raw' });
+const glZ2 = computeScrubDataset({ mode: 'golden_ladder', cursor: 18, windowSize: 12, pBase: 13, fkIndex: 7, numDigits: 16, ladderAxis: 'v', ladderU: 3, adicWindow: 'zone2' });
+const glZ3 = computeScrubDataset({ mode: 'golden_ladder', cursor: 18, windowSize: 12, pBase: 13, fkIndex: 7, numDigits: 16, ladderAxis: 'v', ladderU: 3, adicWindow: 'zone3' });
+assert.deepEqual(glRaw.active.fAdic.digits, new Array(16).fill(0));
+assert.deepEqual(glRaw.active.pAdic.digits, new Array(16).fill(0));
+assert.equal(glZ2.active.fAdic.startDigitIndex, 18);
+assert.notEqual(glZ2.active.fAdic.digits[0], 0);
+assert.equal(glZ3.active.fAdic.startDigitIndex, 54);
+assert.equal(glZ3.active.fAdic.zoneInfo.innovationBoundary, 54);
+
+console.log(`AdicPatternAnalyzer suite passed (9/9 assertions, ladder Zone-3 compute = ${glZ3.computeMs} ms)`);

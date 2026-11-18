@@ -1,0 +1,445 @@
+.tower-v3-root {
+  --tv-bg: #0a0e16;
+  --tv-panel: rgba(17, 23, 35, 0.94);
+  --tv-panel-solid: #111723;
+  --tv-border: rgba(240, 246, 252, 0.12);
+  --tv-border-strong: rgba(240, 246, 252, 0.22);
+  --tv-text: #e6edf3;
+  --tv-muted: #8b949e;
+  --tv-gold: #f2cc60;
+  --tv-cyan: #58a6ff;
+  --tv-emerald: #3fb950;
+  --tv-violet: #bc8cff;
+  color: var(--tv-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  box-sizing: border-box;
+}
+
+.tower-v3-root.is-standalone {
+  min-height: 100vh;
+  background: var(--tv-bg);
+  padding: 10px 14px 16px;
+}
+
+.tower-v3-root *,
+.tower-v3-root *::before,
+.tower-v3-root *::after {
+  box-sizing: border-box;
+}
+
+.tower-v3-shell {
+  max-width: 1640px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Unified Tight Control Deck (Docked or Fixed Floating HUD) */
+.tv-control-hud {
+  background: var(--tv-panel);
+  border: 1px solid var(--tv-border-strong);
+  border-radius: 10px;
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.tv-control-hud.is-floating {
+  position: fixed;
+  z-index: 90;
+  width: min(940px, calc(100vw - 24px));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(242, 204, 96, 0.18);
+}
+
+.tv-hud-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--tv-border);
+}
+
+.tv-control-hud.is-floating .tv-hud-topbar {
+  cursor: move;
+  user-select: none;
+}
+
+.tv-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tv-g-expr {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--tv-gold);
+}
+
+.tv-stat-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--tv-border);
+  color: #c9d1d9;
+  white-space: nowrap;
+}
+
+.tv-stat-pill.bits {
+  border-color: rgba(88, 166, 255, 0.35);
+  background: rgba(88, 166, 255, 0.09);
+  color: #79c0ff;
+}
+
+.tv-stat-pill.skip-btn {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.tv-stat-pill.skip-btn.has-skip {
+  border-color: rgba(63, 185, 80, 0.42);
+  background: rgba(63, 185, 80, 0.11);
+  color: #56d364;
+}
+
+.tv-stat-pill.skip-btn:hover {
+  border-color: var(--tv-gold);
+}
+
+.tv-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  position: relative;
+}
+
+.tv-example-select {
+  background: #0c111b;
+  border: 1px solid var(--tv-border-strong);
+  color: var(--tv-text);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 0.73rem;
+  cursor: pointer;
+}
+
+.tv-mini-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--tv-border-strong);
+  color: var(--tv-text);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.3;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.tv-mini-btn:hover:not(:disabled) {
+  border-color: var(--tv-gold);
+  color: var(--tv-gold);
+}
+
+.tv-mini-btn.is-active {
+  background: rgba(242, 204, 96, 0.15);
+  border-color: rgba(242, 204, 96, 0.6);
+  color: var(--tv-gold);
+}
+
+.tv-mini-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.tv-help-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(420px, 88vw);
+  background: #0d131f;
+  border: 1px solid rgba(242, 204, 96, 0.45);
+  border-radius: 9px;
+  padding: 12px 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+  z-index: 120;
+  font-size: 0.77rem;
+  line-height: 1.48;
+  color: #c9d1d9;
+  cursor: default;
+}
+
+.tv-help-popover p {
+  margin: 0 0 7px;
+}
+
+.tv-help-popover p:last-child {
+  margin-bottom: 0;
+}
+
+/* Main Tight Controls Strip: Squares + Dials side-by-side */
+.tv-controls-main-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tv-squares-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 2px 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tv-tower-square {
+  width: 78px;
+  padding: 5px 5px 6px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #161e2e 0%, #0e1420 100%);
+  border: 1px solid var(--tv-border-strong);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.tv-tower-square.is-root {
+  border-top: 2px solid var(--tv-gold);
+}
+
+.tv-tower-square.is-focused {
+  border-color: rgba(242, 204, 96, 0.65);
+}
+
+.tv-sq-top {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.65rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--tv-muted);
+}
+
+.tv-sq-zero {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--tv-muted);
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 0.6rem;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.tv-sq-zero:hover {
+  color: #fff;
+  border-color: var(--tv-cyan);
+}
+
+.tv-sq-arrow {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  color: #6e7681;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.tv-sq-stack-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tv-dials-cluster {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-left: 10px;
+  border-left: 1px solid var(--tv-border);
+}
+
+@media (max-width: 860px) {
+  .tv-dials-cluster {
+    padding-left: 0;
+    border-left: none;
+  }
+}
+
+.tv-adic-switch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tv-mode-pill {
+  background: #0b0f18;
+  border: 1px solid var(--tv-border);
+  color: var(--tv-muted);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.tv-mode-pill.is-active.g {
+  border-color: rgba(242, 204, 96, 0.6);
+  background: rgba(242, 204, 96, 0.14);
+  color: var(--tv-gold);
+}
+
+.tv-mode-pill.is-active.phi {
+  border-color: rgba(188, 140, 255, 0.6);
+  background: rgba(188, 140, 255, 0.15);
+  color: var(--tv-violet);
+}
+
+/* Endless RotaryDial Styles */
+.rotary-dial-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  user-select: none;
+}
+
+.rotary-dial-label {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #c9d1d9;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.rotary-dial-surface {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  border-radius: 50%;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rotary-dial-surface:focus-visible {
+  box-shadow: 0 0 0 2px var(--dial-accent, #f2cc60);
+}
+
+.rotary-dial-wrap.is-spinning .rotary-dial-surface {
+  cursor: grabbing;
+}
+
+.rotary-dial-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.rotary-dial-center-readout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.rotary-dial-wrap.is-compact .rotary-dial-center-readout {
+  font-size: 0.7rem;
+}
+
+.rotary-dial-inline-input {
+  position: absolute;
+  width: 86%;
+  background: #06090f;
+  color: #fff;
+  border: 1px solid var(--dial-accent, #f2cc60);
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.7rem;
+  text-align: center;
+  padding: 1px 2px;
+  outline: none;
+}
+
+.rotary-dial-sublabel {
+  font-size: 0.63rem;
+  color: var(--tv-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+
+/* Primary Grid Stage: Japanese Vertical Order (Top-to-Bottom columns, Right-to-Left) */
+.tv-canvas-stage-panel {
+  background: #080b12;
+  border: 1px solid var(--tv-border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tv-canvas-panel-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  background: rgba(17, 23, 35, 0.75);
+  border-bottom: 1px solid var(--tv-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.71rem;
+  color: var(--tv-muted);
+}
+
+.tv-canvas-scroll {
+  width: 100%;
+  min-height: 540px;
+  max-height: 82vh;
+  overflow: auto;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: 8px;
+}
+
+.tv-control-hud.is-floating ~ .tv-canvas-stage-panel .tv-canvas-scroll {
+  min-height: calc(100vh - 110px);
+  max-height: calc(100vh - 70px);
+}
+
+.tv-tategaki-canvas {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: crosshair;
+}

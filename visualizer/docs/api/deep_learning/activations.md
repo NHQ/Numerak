@@ -103,3 +103,15 @@ Aggregates the frequency of every Fibonacci root index $F_k$ across an array of 
 * **Parameters:**
   * `dorfArray` (`GoldenDorf[]`): Array of `GoldenDorf` instances (e.g., `goldenLinear.weights`).
 * **Returns:** `Object<number, number>` mapping each Fibonacci root index $k$ to its occurrence count across the layer.
+
+---
+
+## Discrete 32-Bit Integer Activations & KAN Splines (`math.*`)
+
+`NumerakMathAPI` also provides pure 32-bit integer activation primitives (`zero floats`, `zero Math.exp`) designed for CPU typed arrays today and `MWN` WebGPU kernels next:
+
+* **`math.goldenSigmoid(actInt, scaleDiv)`**: Exact Fibonacci rational sigmoid $\sigma_\varphi(k) = F_{20+k} / (F_{20} + F_{20+k})$.
+* **`math.goldenKanSpline(u, knotsX, knotsY)`**: Super-linear 1D Fibonacci-knot Kolmogorov–Arnold spline $\Phi_{\text{KAN}}(u)$ + multi-pass octave chord peeling (`math.peelKanChords`).
+* **`math.goldenWindowSoftmax(mags)`**: Rank-gap Fibonacci window softmax (`F_9 / F_7 / F_5 / F_3`).
+
+See **[Boltzmann, Hadamard, KAN & Golay ECC API](/api/deep_learning/boltzmann_unified)** for full parameter and return details.
