@@ -78,9 +78,10 @@ export default defineConfig({
       ],
       '/guide/': [
         {
-          text: 'Getting Started',
+          text: 'Guide',
           items: [
             { text: 'Introduction', link: '/guide/introduction' },
+            { text: 'Golden Numerical System', link: '/guide/golden-numerical-system' },
             { text: 'Testing', link: '/guide/testing' }
           ]
         }

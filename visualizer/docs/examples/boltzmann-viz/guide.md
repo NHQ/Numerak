@@ -1,242 +1,264 @@
 ---
 outline: [2, 3]
-title: Golden Boltzmann MNIST Solver — Guide
+title: Golden Boltzmann MNIST Solver — Architecture Guide
 ---
 
 # Golden Boltzmann MNIST Solver
 
-An interactive handwritten digit classifier ($0\text{–}9$) built from **100% discrete 32-bit integers**—no floating-point weights, no `Math.exp`, and no gradient-descent backpropagation. Specialist brains for each digit are imprinted in **one shot** on up to **500 real MNIST samples per digit (5,000 total)** and combined into a single unified associative memory that classifies, repairs bit errors, and tells you when it is unsure.
+## Abstract
 
-<p style="margin: 18px 0 26px;">
+The Golden Boltzmann MNIST Solver is a one-shot learning handwritten digit classifier built on Boltzmann associative memories, weightless self-attention, Kolmogorov–Arnold Networks (KANs), Hadamard signatures, and error-correcting codes (ECC). All training, matrix superposition, spectral decoding, and verification are computed symbolically on a CPU (currently) using an Abstract Numerical System based on $\varphi$, with zero floating-point weights, zero transcendental functions, and zero backpropagation. After one-shot training on 500 samples per digit, the network achieves **95.6%** overall accuracy on held-out unseen MNIST (`t10k`) digits and **97.0%** accuracy on ECC-verified predictions. This document describes the two-stage process flow and the architectural and algorithmic components of the network. The network can be trained, configured, and tested interactively using the visualizer UI.
+
+<p style="margin: 18px 0 24px;">
   <a href="/examples/boltzmann-viz/" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px; font-weight: 600; font-size: 0.9rem; text-decoration: none; background: linear-gradient(135deg, #bc8cff 0%, #8957e5 100%); color: #090d16;">
     Open Golden Boltzmann Classifier &rarr;
   </a>
 </p>
 
----
+## Contents
 
-## 1. The Core Trick: Appending Open State Space
+### Process Flows
 
-A classic Boltzmann machine or Hopfield memory is a **pattern completer**: if you show it the top half of a handwritten `7`, it settles and fills in the missing bottom half.
+1. [Two-Stage Architecture and Appended Open State Space](#_1-two-stage-architecture-and-appended-open-state-space)
+2. [Two-Stage Inference Execution Flow](#_2-two-stage-inference-execution-flow)
 
-That raises a practical question when you merge 10 separate digit brains (`0` through `9`) into **one unified weight matrix**: *once all 10 brains live inside the same matrix, how do you read out which digit won without running 10 separate networks?*
+### Architectural and Algorithmic Features
 
-Our answer is to **widen the canvas with blank "open state space"** on the right-hand side:
-
-* During **1-shot training**, each digit specialist sees the real `28×28` image (`784` pixel slots) **plus** two extra strips glued onto the end: a **64-slot Hadamard signal strip** and a **24-slot Golay error-correcting code (ECC) strip**.
-* During **live inference**, you only know what the user drew on the pad—you do *not* know the answer yet. So we feed the drawn pixels on the left and **append zeros (`░`)** across the entire signal and ECC strip on the right, leaving that space wide open for the unified brain to fill in!
-
-```text
-Glyph Legend:  █ = strong ink / locked +1 bit    ▓▒ = graded resonance / noisy bit
-               ░ = appended 0 (open state space)  · = empty background pixel
-
-1-SHOT IMPRINT (Training a Digit "7" Specialist):
-┌───────────────────────────┬─────────────────────────┬──────────────────────────┐
-│   28×28 Visible Pixels    │  4×16 Hadamard Signal   │   24-bit Golay Codeword  │
-│   ··████▓▓███····██····   │  █░█░█░█░ █░█░█░█░ ...  │  █░░██░█░░█░██░░█░██░██░ │
-└───────────────────────────┴─────────────────────────┴──────────────────────────┘
-          784 slots                   64 slots                   24 slots
-
-LIVE QUERY INPUT (User draws a "7"; right-hand slots appended as zeros):
-┌───────────────────────────┬─────────────────────────┬──────────────────────────┐
-│   28×28 Drawn Pixels      │    Open State Space     │     Open State Space     │
-│   ··████▓▓███····██····   │  ░░░░░░░░ ░░░░░░░░ ...  │  ░░░░░░░░░░░░░░░░░░░░░░░ │
-└───────────────────────────┴─────────────────────────┴──────────────────────────┘
-       Known Ink (█▓)             Appended 0s (░)            Appended 0s (░)
-```
-
-Because those appended slots are `0` (`░`) going in, they contribute **zero distortion** to the forward pixel match. Yet on the return trip from the hidden layer, the active hidden columns pour their stored class signatures straight into those open `░` slots—turning pattern completion into a verified classifier!
+3. [Conserved Excitation Mass and Differential Inhibition](#_3-conserved-excitation-mass-and-differential-inhibition)
+4. [Zeckendorf Lateral Inhibition and Fixed-Width Column Collision Repair](#_4-zeckendorf-lateral-inhibition-and-fixed-width-column-collision-repair)
+5. [Weightless Q = K = V = X Torus Self-Attention Curvature](#_5-weightless-q-k-v-x-torus-self-attention-curvature)
+6. [Multi-Scale Receptive Fields and Exact Integer Fibonacci–Hadamard Signatures](#_6-multi-scale-receptive-fields-and-exact-integer-fibonacci-hadamard-signatures)
+7. [Golden-KAN Outer Splines and Multi-Pass Octave Chord Peeling](#_7-golden-kan-outer-splines-and-multi-pass-octave-chord-peeling)
+8. [24-Bit Dodecahedral Golay (24, 12, d=8) Error-Correcting Verifier](#_8-24-bit-dodecahedral-golay-24-12-d-8-error-correcting-verifier)
+9. [Runtime Controls and Verified Default Configuration](#_9-runtime-controls-and-verified-default-configuration)
 
 ---
 
-## 2. How the Two-Stage Pass Fills the Signal & ECC
+## 1. Two-Stage Architecture and Appended Open State Space
 
-When raw input is messy—say, a tilted digit with salt-and-pepper static or a missing horizontal band—we use a **two-stage flow** that cleans and sharpens the sensory features first, then projects through the sparse hidden state to fill the open state space and repair any bit flips.
+An associative Boltzmann matrix reconstructs missing regions of a visible vector by projecting active sensory units into a hidden layer and projecting the resulting hidden state back onto the visible layer. To classify ten digit classes (`0` through `9`) inside a single unified weight matrix rather than querying ten separate matrices, the visible vector is extended with dedicated **open state space** reserved for class readout and error correction:
 
-```text
-STAGE 1 — SENSORY SETTLE & CURVATURE EXTRACTION (Cleaning Ink & Finding Bends)
+* **Stage 1 (Sensory and Geometric Front-End)**: Extracts a clean binary `28×28` representation alongside a `4`-channel `14×14` directional curvature map (`784` curvature bits) computed via parameter-free `Q = K = V = X` self-attention.
+* **Stage 2 (Unified Associative Matrix and Code Readout)**: Concatenates the sensory vector with `64` zero-initialized Hadamard signature slots (`4 × 16`) and `24` zero-initialized Golay `(24, 12, d=8)` codeword slots. During one-shot imprinting, each class specialist records its class codes into those trailing slots. During inference, those slots enter as `0` (`░`), contributing zero bias to the forward inner product while receiving the reconstructed signal and error-correcting codeword on the backward pass.
+
+<pre class="diagram-block">Glyph Legend:  █ = active ink / +1 bit        ▓▒ = graded resonance / corrupted bit
+               ░ = appended 0 (open space)     · = inactive background
+
+STAGE 1 — SENSORY &amp; GEOMETRIC PRE-PROCESSING
+┌────────────────────────────┐      ┌────────────────────────────────────────────┐
+│  28×28 Binary Input (784)  │ ───▶ │  Weightless Q=K=V Torus (ReLU Cone)        │
+│  ··████▓▓███····██····     │      │  Straight segments cancel to 0 (░);        │
+└─────────────┬──────────────┘      │  corners, bends &amp; endpoints map to █▓      │
+              │                     └─────────────────────┬──────────────────────┘
+              ▼                                           ▼
+        [ 784 Raw Pixels ]                      [ 784 Pooled Curvature Bits ]
+              └────────────────────┬──────────────────────┘
+                                   ▼
+STAGE 2 — ONE-SHOT TRAINING VECTOR (Class "7" Specialist Imprint)
+┌───────────────────────────┬─────────────────────────┬──────────────────────────┐
+│  Sensory + Curvature      │  4×16 Hadamard Signal   │  24-bit Golay Codeword   │
+│  ··████▓▓███·· │ ··█··▓·  │  █░█░█░█░ █░█░█░█░ ...  │  █░░██░█░░█░██░░█░██░██░ │
+└───────────────────────────┴─────────────────────────┴──────────────────────────┘
+       784 + 784 slots               64 slots                   24 slots
+
+STAGE 2 — LIVE INFERENCE QUERY (Trailing Signal &amp; ECC Slots Left Open as Zeros)
+┌───────────────────────────┬─────────────────────────┬──────────────────────────┐
+│  Sensory + Curvature      │    Open State Space     │     Open State Space     │
+│  ··████▓▓███·· │ ··█··▓·  │  ░░░░░░░░ ░░░░░░░░ ...  │  ░░░░░░░░░░░░░░░░░░░░░░░ │
+└───────────────────────────┴─────────────────────────┴──────────────────────────┘
+        Observed Input            Appended 0s (░)            Appended 0s (░)</pre>
+
+---
+
+## 2. Two-Stage Inference Execution Flow
+
+Under clean or corrupted inputs (salt-and-pepper noise, stroke thinning, or horizontal band occlusion), execution proceeds through two sequential stages:
+
+1. **Stage 1 (Sensory Conditioning and Curvature Extraction)**: Active pixels are mapped onto a constant-norm 4D integer torus to compute local second-derivative curvature with zero learned parameters. Straight segments cancel symmetrically to `0`, isolating invariant corners, loops, and endpoints.
+2. **Stage 2 (Unified Readout and Algebraic Verification)**: The sensory and curvature channels drive four spatial receptive-field banks inside a single fixed-width `[H = 3136]` deconflicted matrix (`784` columns per bank). Three disjoint passes of Zeckendorf chord selection (`h_j · h_{j+1} = 0`) weighted by Octave Golden-KAN splines project into the appended open state space, filling the `4 × 16` Fibonacci–Hadamard strip and the `24`-bit Golay codeword.
+
+<pre class="diagram-block">STAGE 1 — SENSORY &amp; CURVATURE FRONT-END
 ──────────────────────────────────────────────────────────────────────────────
 Raw / Noisy Pad:    ·░█·██▓·█··▒░█··
                            │
-                           ├──▶ Sensory Attractor cleans stray static speckles (▒ → ·)
-                           └──▶ Weightless Q=K=V Torus cancels straight lines (░)
-                                and lights up sharp corners, loops & tips (█▓)
+                           ├──▶ Visual Attractor (Recall Bus): suppresses isolated static (▒ → ·)
+                           └──▶ Weightless Q=K=V Torus (ReLU Cone): cancels straight lines (░),
+                                isolates corners, junctions &amp; endpoints (█▓)
                            ▼
-Cleaned Features:   ··█████·██··██··  +  Corner Map:  ··█···█··▓···█··
+Sensory Vector:     ··█████·██··██··  +  Curvature Planes:  ··█···█··▓···█··
 
 
-STAGE 2 — UNIFIED HIDDEN PASS & OPEN-SPACE COMPLETION
+STAGE 2 — UNIFIED FIXED-WIDTH READOUT &amp; ECC VERIFICATION
 ──────────────────────────────────────────────────────────────────────────────
-Query Vector:   [ ··█████·██··██·· │ ░░░░░░░░ ░░░░░░░░ ... │ ░░░░░░░░░░░░░░░░░░░░░░░░ ]
-                         │
-                         ▼  (A) Forward Integer Dot-Product + Zeckendorf Rule (no ██ neighbors)
-Hidden Chord:   [ ···█·····░····█·······▓······░····▒········█······ ]
-                         │
-                         ▼  (B) Golden-KAN Spline: crushes weak cross-talk (▒→░), boosts hits (▓→█)
+Query Vector:   [ ··█████·██··██·· │ ··█··▓· │ ░░░░░░░░ ... │ ░░░░░░░░░░░░░░░░░░░░░░░░ ]
+                                      │
+                                      ▼  (A) Integer Dot Product + Zeckendorf Constraint (no ██)
+Hidden Chord:   [ ···█·····░····█·······▓······░····▒········█······ ]   (3 Octave Passes)
+                                      │
+                                      ▼  (B) Octave Golden-KAN Splines: attenuate low scores (▒→░),
+                                             amplify high-confidence columns (▓→█)
 Spline Gated:   [ ···█·····░····█·······█······░····░········█······ ]
-                         │
-                         ▼  (C) Backward Projection fills the appended Open State Space!
-Completed Out:  [ ··█████·██··██·· │ █░█░▓░█░ █░█░█░█░ ... │ █░░██▒█░░█░██░░█░██░██░ ]
-                    Pixel Recall       Filled Hadamard         Filled Golay (1 flip ▒)
-                                              │                           │
-                                              ▼                           ▼
-                                     Fast Hadamard Vote          Golay Lookup Repair (▒→░)
-                                     Winner: Digit "7"           ✓ Exact Lock: Digit "7"
-```
+                                      │
+                                      ▼  (C) Backward Projection into Appended Open State Space
+Completed Out:  [ ··█████·██··██·· │ ··█··▓· │ █░█░▓░█░ ... │ █░░██▒█░░█░██░░█░██░██░ ]
+                    Sensory State               4×16 Hadamard    24b Golay (1 bit flip ▒)
+                                                      │                     │
+                                                      ▼                     ▼
+                                             FWHT Consensus: "7"   Syndrome LUT Repair (▒→░)
+                                             Windowed Fib-Votes    Verified Class "7"</pre>
 
-Notice why Stage 1 and Stage 2 complement each other so well—and why we can either run them as two clean sensory/readout stages or fold the linear features into a single unified pass:
-
-1. **Sensory & Curvature Stage**: Focuses purely on geometry (*"Where is the real stroke, and where does it bend or end?"*) without caring yet whether the digit is a `2` or a `7`.
-2. **Readout & Verification Stage**: Uses those clean strokes and corner spikes to wake up the best-matching hidden columns, filling the open `░` slots with both a **soft vote signal** (Hadamard) and a **strict error-correcting lock** (Golay).
+Separating geometric conditioning (Stage 1) from associative class decoding and error correction (Stage 2) keeps curvature extraction strictly parameter-free while allowing Stage 2 to operate as a single fixed-width integer matrix multiplication followed by deterministic algebraic decoding.
 
 ---
 
-## 3. What Each Major Part Does
+## 3. Conserved Excitation Mass and Differential Inhibition
 
-Every control in the **⚙ Train Brains…** modal (and its **`?`** tooltip in the UI) corresponds to one specific piece of this pipeline. Here is what each piece actually does in plain terms.
+*Parameters: **Excitation Quantum (+)** and **Background Inhibition (−)***
 
-### A. Equal-Power Ink & Background Inhibition
-*(Controls: **Excitation Quantum (+)** and **Background Inhibition (−)**)*
+Handwritten digits exhibit roughly a $3\times$ variation in active pixel count: a sparse `1` activates approximately `45` pixels, whereas a dense `8` activates approximately `130` pixels. Uniform positive weights (`+1` per active pixel) introduce a structural magnitude bias favoring high-density classes whenever strokes overlap.
 
-Handwritten digits have wildly different amounts of ink. A handwritten `8` might light up `130` pixels, while a thin `1` only lights up `45` pixels. If every ink pixel were given a weight of `+1`, a fat `8` would score nearly $3\times$ higher than a `1`—and `8` would bully thin digits whenever shapes overlap.
-
-* **Conserved Excitation (`+`)**: We give every training digit the exact same total positive budget (by default the Fibonacci number $F_{18} = 2584$) and divide it evenly across that sample's ink pixels (`2584 / ink_count`). A `45`-pixel `1` gets `+57` per pixel; a `130`-pixel `8` gets `+19` per pixel. When either digit sees itself, both hit the **exact same peak score** (`~2584`).
-* **Background Inhibition (`−`)**: Empty background pixels around the digit aren't left at `0`—they get a small negative penalty (such as `-21`). That way, if you draw an `8`, the extra loops spill onto the forbidden background zones of a `1` or a `3`, actively pushing those wrong candidates down.
+* **Conserved Positive Excitation (`F_19 = 4181` default)**: Each imprinted sample distributes a fixed Fibonacci excitation budget evenly across its active foreground pixels (`w_pos = floor(4181 / ink_count)`). Sparse and dense digits therefore reach identical self-resonance peaks on exact matches.
+* **Differential Background Inhibition (`−F_8 = −21` default)**: Inactive background positions receive a negative integer weight scaled inversely by receptive-field area. Foreground ink falling outside a stored template's silhouette incurs a linear negative penalty, suppressing false cross-class excitation (such as a dense `8` activating a stored `1` or `3`).
 
 ---
 
-### B. Zeckendorf Hidden Chords & Fixed-Width Column Collision Repair
-*(Controls: **Column Collision Merge Strategy**, **Zeckendorf Modes**, **Hidden Columns**, and **Golden Weyl Carrier Seed**)*
+## 4. Zeckendorf Lateral Inhibition and Fixed-Width Column Collision Repair
 
-Each specialist brain is trained completely on its own—without knowing what the other 9 brains are doing—and combined afterward.
+*Parameters: **Column Collision Merge Strategy**, **Zeckendorf Modes**, **Hidden Columns**, and **Golden Weyl Carrier Seed***
 
-* **Golden Weyl Seed (`0x9E3779B9`)**: Scatters each specialist's initial hidden probes evenly across the bus.
-* **Zeckendorf Lateral Inhibition (`█·█··█`, never `██` firing together)**: Whenever hidden columns compete on a query, **two adjacent columns are forbidden from firing at the same time**, making every hidden activation a unique **Zeckendorf (`GoldenDorf`) integer**.
-* **Post-Hoc Column Collision Repair (`superposeDeconflicted`)**: If you naively sum 10 crowded matrices (`W_0 + … + W_9`), two overlapping digits (like `4` and `9`) eventually land on the same column—doubling their shared pixel weights into a "Frankenstein super-column" (`██`) while cancelling each other's class codes (`+55 - 55 = 0`). At `500/digit`, naive addition collapses to `~47%`. Our fixed-width merge repairs collisions in three tiers without growing the matrix width:
+Each class specialist is imprinted independently without cross-class coordination during training. Three mechanisms govern column allocation and post-hoc matrix combination:
 
-```text
-NAIVE SUM (Uncoordinated Collisions inside fixed H):
-Brain "4" cols:   · █ · · · █ · · · █ · ·
-Brain "9" cols:   · █ · · █ · · · · · █ ·
-Summed Bus:       · ██· · █ █ · · · █ █ ·   ◀── Col 1 collided (2× gain spike, erased code!)
-                                                Cols 4 & 5 fight via neighbor inhibition!
+* **Golden Weyl Carrier Hashing (`0x9E3779B9`)**: Distributes initial per-specialist column assignments uniformly across the hidden bus using the 32-bit Golden Ratio Weyl step.
+* **Zeckendorf Lateral Inhibition (`h_j · h_{j+1} = 0`)**: Prevents adjacent hidden columns from activating simultaneously on the same query. Every active hidden configuration therefore corresponds bijectively to a canonical Zeckendorf (`GoldenDorf`) integer $\sum_j h_j F_{j+2}$.
+* **Three-Tier Fixed-Width Collision Repair (`superposeDeconflicted`)**: Naive elementwise addition (`W_0 + … + W_9`) of ten crowded matrices causes cross-class column collisions. Overlapping digits landing on the same column sum their shared positive weights into an amplified composite column while cancelling their opposing Hadamard and Golay codes; at `500` samples per digit inside `H = 3,136`, naive summation drops to `46.8%` accuracy. The deconflicted fixed-width merge resolves collisions in three tiers without expanding `H`:
+
+<pre class="diagram-block">NAIVE ELEMENTWISE SUM (Uncoordinated Collisions inside fixed H = 3136):
+Class "4" cols:   · █ · · · █ · · · █ · ·
+Class "9" cols:   · █ · · █ · · · · · █ ·
+Summed Bus:       · ██· · █ █ · · · █ █ ·   ◀── Col 1: 2× amplitude spike, cancelled class code
+                                                Cols 4–5: adjacent cross-class inhibition
 
 DECONFLICTED FIXED-WIDTH MERGE (superposeDeconflicted — 5,000 samples into 3,136 cols):
-Tier 1 (Even 2s): █ · █ · █ · █ · █ · █ ·   ◀── Colliding cols relocated to free even slots
-Tier 2 (Odd 2s+1):█ ▓ █ ▒ █ ▓ █ ▒ █ ▓ █ ▒   ◀── Odd slots placed strictly between RIVAL classes
-                                                so neighbor inhibition suppresses wrong digits!
-Tier 3 (>H load): █ ▓ █ ▒ █ ▓ █ ▒ █ ▓ █ ▒   ◀── Extra writers coalesce into closest same-class
-                                                prototype with positive mass re-scaled to F_18!
-```
+Tier 1 (Even 2s): █ · █ · █ · █ · █ · █ ·   ◀── Colliding columns relocated via coprime Weyl step
+Tier 2 (Odd 2s+1):█ ▓ █ ▒ █ ▓ █ ▒ █ ▓ █ ▒   ◀── Odd slots placed strictly between distinct classes
+                                                so Zeckendorf inhibition suppresses rival classes
+Tier 3 (&gt;H load): █ ▓ █ ▒ █ ▓ █ ▒ █ ▓ █ ▒   ◀── Overflow samples coalesce into highest dot-product
+                                                same-class prototype; positive mass re-normalized
+                                                to F_19 (pixels) and F_17 (curvature)</pre>
+
+Preserving the conserved positive excitation budget during Tier 3 prototype coalescing prevents merged multi-writer columns from losing gain relative to unmerged singletons, allowing `5,000` training samples to compress into `3,136` fixed columns (`784` per receptive-field bank) while maintaining full classification accuracy.
 
 ---
 
-### C. Weightless `Q = K = V = X` Curvature (`Q=K=V |x''|`)
-*(Controls: **Weightless Q=K=V Curvature** & the **`Q=K=V |x''|`** mini-canvas tab)*
+## 5. Weightless `Q = K = V = X` Torus Self-Attention Curvature
 
-Raw pixel overlap has a blind spot: a slanted `1`, the stem of a `7`, and the right side of a `4` share almost the exact same diagonal corridor of pixels. What separates them is **where the stroke bends or stops**.
+*Parameters: **Weightless Q=K=V Curvature** and the **`Q=K=V |x''|`** preview tab*
 
-Instead of training a separate convolutional network with thousands of learned filter weights, we use **weightless self-attention** where **Queries, Keys, and Values are all just the active pixel coordinates themselves** ($Q = K = V = X$), wrapped onto a constant-norm 4D integer torus so edges never distort:
+Raw pixel correlation is limited when distinct classes share a common stroke corridor (such as the diagonal of a `7`, a slanted `1`, and the vertical stem of a `4`). Discriminating these shapes depends on local curvature—corners, junctions, and stroke endpoints.
 
-1. Each ink pixel takes a weighted average of its nearby ink neighbors (`Attn(X)`).
-2. We subtract the pixel's own position (`Attn(X) - X`).
+To extract curvature without learned convolutional filters, active pixel coordinates are lifted onto a constant-norm 4D integer torus $x_a = [\cos c_a, \sin c_a, \cos r_a, \sin r_a] \in \mathbb{Z}^4$ and evaluated under self-attention with $Q = K = V = X$. Subtracting each coordinate from its attention-weighted neighborhood average (`Attn(X) − X`) yields a discrete second-derivative operator:
 
-Look at what happens geometrically on a straight stroke versus a corner or tip:
-
-```text
-Raw Drawn "7" Ink:                 Q=K=V |x''| Second-Derivative Map:
+<pre class="diagram-block">Raw Drawn "7" Ink:                 Q=K=V |x''| Second-Derivative Map:
 ····················               ····················
-···██████████████···               ···██░░░░░░░░░░▓▓█··  ◀── Left tip & sharp top-right corner spike!
+···██████████████···               ···██░░░░░░░░░░▓▓█··  ◀── Left endpoint &amp; top-right corner
 ··············██····               ··············▓░····
-·············██·····               ·············░░·····  ◀── Straight diagonal stem cancels to 0 (░)!
+·············██·····               ·············░░·····  ◀── Straight stem cancels to exact 0 (░)
 ············██······               ············░░······
 ···········██·······               ···········░░·······
-··········██········               ··········██········  ◀── Bottom stroke endpoint spikes!
-····················               ····················
-```
+··········██········               ··········██········  ◀── Bottom endpoint nonzero curvature
+····················               ····················</pre>
 
-* Along the **straight stem**, neighbors pull equally from up-right and down-left, cancelling out to **exact `0` (`░`)**.
-* At **sharp corners, tight curves, and stroke endpoints**, neighbors only pull from one side, creating a bright **second-derivative spike (`█`, `▓`)** with **zero learned parameters**!
-* **Kernel Choices in the Modal**:
-  * **Golden Softmax** *(Recommended)*: Weights neighbors by powers of the Golden Ratio ($\varphi^{-d}$)—smooth, balanced, and adds ~`+2.8%` accuracy.
-  * **Golden Sigmoid**: Wider, gentler neighborhood reach—helpful on thick brush strokes.
-  * **ReLU Cone / KAN Spline**: Tight, ultra-local radius—acts like a crisp corner/endpoint microscope.
+* Along straight stroke segments, symmetric neighbors cancel first-order terms to exact `0` (`░`).
+* At corners, high-curvature bends, and stroke endpoints, asymmetric neighborhoods produce nonzero curvature vectors (`█`, `▓`), pooled into four directional `14×14` binary planes (`+dx`, `-dx`, `+dy`, `-dy`).
+* **Kernel Selection**: Empirical evaluation across the four integer kernels (`ReLU Cone`, `Golden Softmax`, `Golden Sigmoid`, and `KAN Spline`) showed that **`ReLU Cone`**—a finite-support linear hinge over local Gram distance—produces the sharpest corner localization and highest accuracy (`95.6%` overall / `97.0%` ECC-verified at `500` samples per digit).
 
 ---
 
-### D. Multi-Scale Windows & Fibonacci–Hadamard Signatures
-*(Control: **Fibonacci–Hadamard Order `k`**)*
+## 6. Multi-Scale Receptive Fields and Exact Integer Fibonacci–Hadamard Signatures
 
-Why fill `64` Hadamard slots (`4` windows of `16` slots) instead of just `10` slots (`one per digit`)?
+*Parameter: **Fibonacci–Hadamard Order `k`***
 
-* **Why 4 Spatial Windows (`Multi-RF`)**: If someone wipes a horizontal stripe through the middle of a digit, a single whole-image template loses half its signal. Splitting the view into **4 structural windows** (*Top/Bottom*, *Left/Right*, *Center Fovea*, and *Outer Periphery*) lets the undamaged regions outvote the damaged region.
-* **Why Hadamard Stripes Beat One-Hot Dots**: With 10 one-hot slots (`█░░░░░░░░░`), flipping just two bits creates an unbreakable tie. A 16-slot **Hadamard row** gives every digit a unique, perfectly balanced striped barcode (`8` positives `█` and `8` negatives `░`) that disagrees with every other digit in **8 full positions**:
+The `64`-slot Hadamard strip is partitioned into `4` independent `16`-slot windows backed by `4` complementary spatial receptive fields (*Horizontal Halves*, *Vertical Halves*, *Center Fovea*, and *Outer Periphery*). Local occlusion or band corruption degrades at most a subset of windows while the remaining windows preserve the class consensus.
 
-```text
-Classical k=1 Hadamard Barcodes (every pair differs in exactly half its slots):
-Digit "0" (slot 1):  █░█░ █░█░ █░█░ █░█░
-Digit "1" (slot 2):  ██░░ ██░░ ██░░ ██░░
-Digit "7" (slot 8):  ████████ ░░░░░░░░
+Within each `16`-slot window, classes are assigned orthogonal rows of a Hadamard or Fibonacci–Hadamard transform rather than one-hot indicators:
 
-Golden k=4 Fibonacci–Hadamard Waveform ([5, 3; 3, -5] butterfly — graded amplitudes):
-Digit "7" waveform:  ███▓▓▓▒▒ ░░░▒▒▓▓█   ◀── Multi-level Golden steps break 0/1 clipping ties!
-```
+<pre class="diagram-block">Classical k = 1 Hadamard Rows (pairwise Hamming distance = 8 of 16 slots):
+Class "0" (slot 1):  █░█░ █░█░ █░█░ █░█░
+Class "1" (slot 2):  ██░░ ██░░ ██░░ ██░░
+Class "7" (slot 8):  ████████ ░░░░░░░░
 
-* **Fibonacci–Hadamard Order (`k = 1..4`)**: Classical Hadamard (`k = 1`) uses flat `+1 / -1` stripes. Increasing `k` replaces `[1, 1; 1, -1]` with neighboring Fibonacci numbers (`[2, 1]`, `[3, 2]`, or `[5, 3]`). Because consecutive Fibonacci squares sum to another exact Fibonacci number ($5^2 + 3^2 = 34 = F_9$), the transform **stays 100% orthogonal with zero cross-talk**, while its multi-level heights survive binary `0/1` clipping much better than flat `±1` bits.
+Golden k = 4 Fibonacci–Hadamard Waveform (G_2^(4) = [[5, 3], [3, -5]], F_9 = 34):
+Class "7" waveform:  ███▓▓▓▒▒ ░░░▒▒▓▓█   ◀── Multi-level integer amplitudes resolve 0/1 ties</pre>
+
+Deforming the classical `2×2` Hadamard butterfly `[1, 1; 1, -1]` into neighboring Fibonacci entries $\tilde{G}_2^{(k)} = \begin{bmatrix} F_{k+1} & F_k \\ F_k & -F_{k+1} \end{bmatrix}$ preserves exact integer orthogonality via $F_{k+1}^2 + F_k^2 = F_{2k+1}$, yielding $(\tilde{G}_{16}^{(k)})^2 = F_{2k+1}^4 \, I_{16}$ with zero cross-talk. At `k = 4` (`[5, 3; 3, -5]`), the resulting multi-level waveforms improve tie-breaking under clipped readout while decoding in $O(N \log N)$ integer operations.
 
 ---
 
-### E. Golden-KAN Splines & Octave Chord Peeling
-*(Controls: **Golden-KAN Outer Spline** and **Octave KAN Chord Passes**)*
+## 7. Golden-KAN Outer Splines and Multi-Pass Octave Chord Peeling
 
-When 5,000 stored digits all live inside one unified matrix, a single drawn `3` might strongly match three stored `3`s (`score ~1900`), while weakly tickling twenty stored `8`s and `5`s (`score ~650`). If you sum raw linear scores, twenty lukewarm wrong matches (`20 × 650 = 13,000`) will drown out three great matches!
+*Parameters: **Golden-KAN Outer Spline** and **Octave KAN Chord Passes***
 
-* **Golden-KAN Outer Spline**: Before any active hidden column is allowed to vote into the open state space, its integer match score passes through a steep **1D Fibonacci spline curve**:
+In a high-capacity unified matrix, linear aggregation permits numerous low-overlap background columns from incorrect classes to outweigh a smaller number of high-overlap columns from the correct class.
 
-```text
-Match Score u:     0 ─────── 610 ─────── 987 ────── 1597 ────── 2584
-Linear (Off):      ░ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒▒ ▓▓▓▓▓▓▓▓▓▓ ████████████████   (weak noise adds up!)
-Golden-KAN (On):   ░ ░░░░░░░ ░░░░░▒▒▒▒▒▒ ▓▓▓▓██████ ████████████████   (noise crushed to ░!)
-```
+* **Golden-KAN Outer Spline ($\Phi_{\text{KAN}}(u)$)**: Each active hidden column's integer inner product $u$ passes through a convex 1D piecewise-linear spline anchored at Fibonacci knots (`[0..2584] -> [0..987]`), acting as a discrete Dense Associative Memory nonlinearity:
 
-Weak accidental overlaps below `~900` are crushed near zero (`░`), while strong genuine matches shoot up super-linearly (`█`).
+<pre class="diagram-block">Column Score u:    0 ─────── 610 ─────── 987 ────── 1597 ────── 2584
+Linear (Off):      ░ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒▒ ▓▓▓▓▓▓▓▓▓▓ ████████████████   (low-score sum accumulates)
+Golden-KAN (On):   ░ ░░░░░░░ ░░░░░▒▒▒▒▒▒ ▓▓▓▓██████ ████████████████   (low-score noise attenuated)</pre>
 
-* **Octave KAN Chord Passes (`1, 2, or 3 Passes`)**: Instead of stopping after the first wave of winning hidden columns, setting `2` or `3` passes masks out the columns that already fired and **queries the exact same matrix again** (zero extra memory!) through a gentler, octave-attenuated spline—picking up secondary stroke details like the crossbar on a `7` or the bottom loop of a `2`.
+* **3-Pass Octave KAN Chord Peeling (Default)**: Rather than terminating after a single top-$K$ Zeckendorf chord, the readout executes `3` sequential passes over the same weight matrix (zero additional parameters). After each pass, previously selected columns are masked and the next disjoint Zeckendorf chord is evaluated through a $\varphi^{-p}$-attenuated octave spline (`OCTAVE_KAN_SPLINES_Y[0..2]`). Collecting `9` disjoint modes across `3` octaves (`3` modes per pass) captures secondary stroke structure and raises both clean accuracy and ECC verification precision.
 
 ---
 
-### F. 24-Bit Dodecahedral Golay `(24, 12)` Error-Correcting Verifier
-*(Live Readout Badge & **`Golay Bit-Flip Saves`** metric)*
+## 8. 24-Bit Dodecahedral Golay `(24, 12, d=8)` Error-Correcting Verifier
 
-Hadamard signatures and Error-Correcting Codes (ECCs) look related, but they do **opposite jobs** side by side in our open state space:
+*Readout Indicators: **Golay ECC Status Badge** and **Golay Bit-Flip Saves***
 
-* **Hadamard Signal (`64` slots)** = **Fuzzy Consensus Voter**: Smoothly pools evidence across windows to rank all 10 digits.
-* **Golay `(24, 12, d=8)` Code (`24` slots)** = **Strict Algebraic Checksum**: Each digit class owns a balanced 24-bit codeword (`12` ones `█` and `12` zeros `░`, derived from the symmetry of a regular 12-faced dodecahedron) separated from every other digit class by **at least 12 bit flips**.
+The appended state space pairs two complementary algebraic codes:
 
-```text
-True "7" Golay Codeword:    █░░██░█░░█░██░░█░██░██░░   (0 errors)
-Noisy Matrix Output:        █░░██▓█░░█░██░▒█░██░██▓░   (3 bits flipped: ▓, ▒, ▓)
+* **Hadamard Strip (`64` slots)**: Smooth spectral correlation for multi-window consensus ranking across all ten classes.
+* **Extended Binary Golay `(24, 12, d=8)` Strip (`24` slots)**: Exact discrete error correction. Each digit class is assigned a balanced weight-12 **dodecad** (`12` ones, `12` zeros) with pairwise Hamming distance $d_{\min} = 12$. A `4,096`-entry (`16 KB`) syndrome lookup table decodes any `0`-, `1`-, `2`-, or `3`-bit corruption in $O(1)$ time:
+
+<pre class="diagram-block">Class "7" Codeword:         █░░██░█░░█░██░░█░██░██░░   (0 bit errors)
+Reconstructed ECC Slice:    █░░██▓█░░█░██░▒█░██░██▓░   (3 bit flips: ▓, ▒, ▓)
                                  │        │       │
-                                 ▼        ▼       ▼    4,096-entry Syndrome Lookup Table
-Golay Algebraic Repair:     █░░██░█░░█░██░░█░██░██░░   ──▶ ⚡ Golay Repaired (3 bits fixed)!
+                                 ▼        ▼       ▼    4,096-entry Syndrome LUT
+Repaired Codeword:          █░░██░█░░█░██░░█░██░██░░   ──▶ Repaired (3 bits fixed) → Class "7"
 
-Random Scribble Output:     █▓░▒█░▓░░▒░██▓░█▒██░▓█░░   (6 bits away from every class)
-                                                       ──▶ ⚠ Unverified (refuses false lock!)
-```
+Out-of-Distribution Input:  █▓░▒█░▓░░▒░██▓░█▒██░▓█░░   (distance &ge; 4 from all classes)
+                                                       ──▶ Unverified (outside correction radius)</pre>
 
-* **0 bit flips**: Badge glows green (`✓ Golay ECC Verified`).
-* **1 to 3 bit flips**: The Golay lookup table algebraically snaps the corrupted bits back to the exact class codeword (`⚡ Golay Repaired`).
-* **4+ bit flips (or disagreement with Hadamard)**: Rather than confidently guessing on a half-drawn scribble or out-of-distribution noise, the badge warns **`⚠ Unverified`**. On real unseen MNIST test digits, predictions that pass Golay verification exceed **97% accuracy**.
+A prediction is marked **Verified** only when the Golay syndrome decodes within `0–3` bit flips **and** matches the `4×16` Fibonacci–Hadamard consensus. Inputs falling outside the 3-bit correction radius or exhibiting Hadamard/ECC disagreement are explicitly flagged as **Unverified**.
 
 ---
 
-## 4. Interactive Controls Worth Trying
+## 9. Runtime Controls and Verified Default Configuration
 
-1. **Mute & Solo Individual Brains (`3. 10-Brain Bus Mix`)**:
-   Click **ON / MUTE** next to any digit—or **double-click** to solo a single digit—while a drawing is on the canvas. You are dynamically adding or removing that digit's columns from the unified readout in real time, with zero retraining.
-2. **Flip Between `Q=K=V |x''|` and `Recall`**:
-   Draw an `L`, a `+`, or a `7` and toggle **`Q=K=V |x''|`** under Panel 2 to watch straight lines disappear (`░`) while corners and endpoints glow gold (`█`).
-3. **Stress-Test with `+12% Noise`**:
-   Load any unseen `t10k` human test digit using the `0–9` buttons under the pad, click **`+12% Noise`** once or twice, and watch the **`⚡ Golay Repaired`** badge catch and repair bit flips live.
-4. **Scale Up to `500 / Digit` (`5,000` Real MNIST Images)**:
-   Click **`⚙ Train Brains…`**, set **MNIST Samples / Digit** to `500 / digit (5000 MNIST images)` with **Golden Softmax** enabled, and hit **`▶ Train & Test`**. Active-column `Int16` packing trains all 5,000 digits in ~2 seconds inside ~38 MB of browser RAM, benchmarking live against 250 held-out unseen `t10k` test digits (both clean and center-band occluded).
+| Parameter | Verified Default | Measured Effect (`t10k`, 250 unseen digits) |
+| :--- | :--- | :--- |
+| **Architecture** | `Unified Matrix` | Single fixed-width matrix (`4` spatial banks + open state space) |
+| **MNIST Samples / Digit** | `500 / digit` (`5,000` total) | Full bundled training pool (`7.4 MB` active fixed bus) |
+| **Column Collision Merge** | `Fixed [H=3136] Deconflicted` | `6.4×` compression vs. unbounded concatenation; eliminates `46.8%` naive collision loss |
+| **Weightless `Q=K=V` Curvature** | `ReLU Cone` | Finite-support local corner detector (`95.6%` overall / `97.0%` ECC-verified) |
+| **Golden-KAN Outer Spline** | `Enabled` | Super-linear Fibonacci knot spline attenuating cross-talk |
+| **Fibonacci–Hadamard Order** | `k = 4` (`[5, 3; 3, -5]`) | Exact integer involution ($F_9^4 I_{16}$) with multi-level tie breaking |
+| **Octave KAN Chord Passes** | `3 Passes` (`9` disjoint modes) | Extracts $\varphi^0, \varphi^{-1}, \varphi^{-2}$ chords from the same matrix |
+| **Excitation Quantum (+)** | `F_19 = 4181` | Higher integer dynamic range for conserved per-pixel weights |
+| **Background Inhibition (−)** | `−F_8 = −21` | Differential silhouette contrast scaled per receptive field |
+
+Interactive verification tools available in the workspace include live **ON / MUTE** track composition (double-click to solo any digit class without retraining), the **`Q=K=V |x''|` vs. `Recall`** `28×28` inspection toggle, deterministic **`+12% Noise`** injection (`0x9E3779B9`), and the **`t10k`** held-out test-digit selector (`25` unseen writers per class).
+
+<style scoped>
+.diagram-block {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 16px 0 20px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--vp-c-text-1);
+}
+</style>

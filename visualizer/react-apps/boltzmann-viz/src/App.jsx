@@ -62,14 +62,14 @@ const SUPPORTS_POPOVER_HINT = (() => {
 const DEFAULT_TRAIN_PARAMS = {
   architecture: 'unified',       // 'unified' | 'classic'
   mergeMode: 'deconflicted_3136', // 'deconflicted_3136' | 'deconflicted_6272' | 'concat' | 'naive_sum'
-  samplesPerClass: 96,           // 16 .. 500
-  qkvActivation: 'golden_softmax', // 'none' | 'golden_softmax' | 'golden_sigmoid' | 'relu_cone' | 'kan_mexican_hat'
+  samplesPerClass: 500,          // 16 .. 500
+  qkvActivation: 'relu_cone',    // 'none' | 'golden_softmax' | 'golden_sigmoid' | 'relu_cone' | 'kan_mexican_hat'
   useKan: true,                  // Golden-KAN outer univariate spline Phi(u)
   fibHadamardOrder: 4,           // k = 1 ([1,1]), 2 ([2,1]), 3 ([3,2]), 4 ([5,3])
-  kanPasses: 1,                  // 1, 2, or 3 Octave KAN chord-peeling passes
+  kanPasses: 3,                  // 1, 2, or 3 Octave KAN chord-peeling passes
   hiddenSize: 3136,              // Used for classic mode & pixel recall bus
   modesFibIdx: 3,                // F_3 = 2 (classic mode)
-  quantumFibIdx: 18,             // F_18 = 2584
+  quantumFibIdx: 19,             // F_19 = 4181
   inhibFibIdx: 8,                // F_8 = 21
   cdEpochs: 0,                   // 0, 1, 2 (classic mode)
   seed: 4000
@@ -1058,11 +1058,11 @@ function evaluateUnifiedPack(unifiedTracks, params, img28, trackGains = null, fi
 }
 
 /**
- * Synchronous initial build on mount (`96/class` unified brain running Deconflicted [H=3136] +
- * Q=K=V Golden Softmax + Golden Fibonacci-Hadamard k=4 in tandem!).
+ * Synchronous initial build on mount (`overrideSamples` defaults to 64 for instant first paint,
+ * followed by a non-blocking async upgrade to the full 500/digit default configuration).
  */
-function buildInitialBrainPack(trainBatches, testBatches) {
-  const p = { ...DEFAULT_TRAIN_PARAMS }
+function buildInitialBrainPack(trainBatches, testBatches, overrideSamples = 64) {
+  const p = { ...DEFAULT_TRAIN_PARAMS, samplesPerClass: overrideSamples }
   const t0 = performance.now()
 
   const unifiedTracks = Array.from({ length: 10 }, (_, d) =>
@@ -1120,12 +1120,14 @@ export default function App() {
   const auxMiniRef = useRef(null)
   const dialogRef = useRef(null)
   const cancelTrainRef = useRef(false)
+  const userAppliedRef = useRef(false)
   const pointerStateRef = useRef({ active: false, lastX: 0, lastY: 0, erasing: false })
   const sampleCycleRef = useRef(new Int32Array(10))
 
   const { trainBatches, testBatches } = useMemo(() => getCompactRealMnist(), [])
 
-  const [activePack, setActivePack] = useState(() => buildInitialBrainPack(trainBatches, testBatches))
+  const [activePack, setActivePack] = useState(() => buildInitialBrainPack(trainBatches, testBatches, 64))
+  const [bootUpgrading, setBootUpgrading] = useState(true)
 
   const [brushRadius, setBrushRadius] = useState(10)
   const [toolMode, setToolMode] = useState('draw')
@@ -1135,13 +1137,80 @@ export default function App() {
   const [binaryInput, setBinaryInput] = useState(() => new Uint8Array(GRID_SIZE))
   const [inkCount, setInkCount] = useState(0)
 
-  // Train Brains popup modal state (defaults to Deconflicted [H=3136] + Q=K=V Softmax + k=4 in tandem!)
-  const [draftParams, setDraftParams] = useState(() => ({
-    ...DEFAULT_TRAIN_PARAMS,
-    samplesPerClass: 160
-  }))
+  // Train Brains popup modal state initialized to verified optimal defaults (500/digit, ReLU Cone, 4181 quanta, 3-Pass KAN)
+  const [draftParams, setDraftParams] = useState(() => ({ ...DEFAULT_TRAIN_PARAMS }))
   const [trainStatus, setTrainStatus] = useState({ running: false, pct: 0, stepText: '' })
   const [candidatePack, setCandidatePack] = useState(null)
+
+  // Non-blocking mount upgrade to full 500/digit default brain pack
+  useEffect(() => {
+    let cancelled = false
+    const upgradeDefaultPack = async () => {
+      const p = { ...DEFAULT_TRAIN_PARAMS }
+      const t0 = performance.now()
+      const unifiedTracks = new Array(10)
+      const visualBrains = new Array(10)
+      const quantumPos = FIB_I32[p.quantumFibIdx]
+      const inhibQuantum = FIB_I32[p.inhibFibIdx]
+
+      for (let d = 0; d < 10; d++) {
+        await nextFrame()
+        if (cancelled || userAppliedRef.current) return
+        const slice = trainBatches[d].slice(0, p.samplesPerClass)
+        unifiedTracks[d] = trainUnifiedSpecialistTrack(d, slice, p)
+        const vBm = new GoldenBoltzmann(GRID_SIZE, 3136, {
+          seed: p.seed + d * FIB_I32[12],
+          resonantModes: 2
+        })
+        vBm.trainOneShot(slice.slice(0, Math.min(96, p.samplesPerClass)), {
+          quantumPos,
+          inhibQuantum,
+          modesPerSample: 1
+        })
+        visualBrains[d] = vBm
+      }
+
+      await nextFrame()
+      if (cancelled || userAppliedRef.current) return
+      const fixedBus = buildFixedUnifiedBus(unifiedTracks, p, null)
+
+      await nextFrame()
+      if (cancelled || userAppliedRef.current) return
+      let correct = 0
+      let total = 0
+      let verCorrect = 0
+      let verTotal = 0
+      for (let d = 0; d < 10; d++) {
+        for (const img of testBatches[d]) {
+          const res = evaluateUnifiedPack(unifiedTracks, p, img, null, fixedBus)
+          if (res.predictedDigit === d) correct++
+          if (res.goodEnough) {
+            verTotal++
+            if (res.predictedDigit === d) verCorrect++
+          }
+          total++
+        }
+      }
+      if (cancelled || userAppliedRef.current) return
+
+      setActivePack({
+        architecture: 'unified',
+        unifiedTracks,
+        fixedBus,
+        brains: visualBrains,
+        params: p,
+        elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+        testAccPct: ((correct / total) * 100).toFixed(1),
+        verifiedAccPct: verTotal > 0 ? ((verCorrect / verTotal) * 100).toFixed(1) : '0.0'
+      })
+      setBootUpgrading(false)
+    }
+
+    upgradeDefaultPack()
+    return () => {
+      cancelled = true
+    }
+  }, [trainBatches, testBatches])
 
   // Safari fallback for <dialog closedby="any"> light-dismiss
   useEffect(() => {
@@ -1452,12 +1521,11 @@ export default function App() {
   // --- Train Brains Modal Handlers ---
   const openTrainModal = () => {
     cancelTrainRef.current = false
-    setDraftParams((prev) => ({
-      ...activePack.params,
-      qkvActivation: activePack.params.qkvActivation === 'none' && prev.qkvActivation !== 'none'
-        ? prev.qkvActivation
-        : activePack.params.qkvActivation
-    }))
+    setDraftParams(
+      bootUpgrading
+        ? { ...DEFAULT_TRAIN_PARAMS }
+        : { ...activePack.params }
+    )
     setCandidatePack(null)
     setTrainStatus({ running: false, pct: 0, stepText: '' })
     dialogRef.current?.showModal()
@@ -1719,6 +1787,8 @@ export default function App() {
 
   const applyCandidateBrain = () => {
     if (!candidatePack) return
+    userAppliedRef.current = true
+    setBootUpgrading(false)
     setActivePack({
       architecture: candidatePack.architecture,
       unifiedTracks: candidatePack.unifiedTracks,
@@ -1750,10 +1820,11 @@ export default function App() {
             Golden Boltzmann Unified Classifier &middot; Hadamard + KAN + Golay ECC{' '}
             <HelpTip id="tip-main-overview" title="Pure-Integer Golden Boltzmann System">
               Classifies handwritten digits using <strong>100% discrete 32-bit integers</strong> (zero floats, zero{' '}
-              <code>Math.exp</code>, zero backprop). Specialist digit brains are imprinted in one shot and merged into{' '}
-              <strong>one fixed-width unified matrix</strong> via Deconflicted Rival Packing + Quantum-Conserved
-              Coalescing, working in tandem with Golden <code>[5,3]</code> Fibonacci&ndash;Hadamard windows, Golden-KAN
-              splines, weightless <code>Q=K=V=X</code> curvature, and 24-bit Golay <code>(24,12)</code> ECC.
+              <code>Math.exp</code>, zero backpropagation). Specialist digit matrices are imprinted in one shot and
+              merged into <strong>one fixed-width unified matrix</strong> via Deconflicted Rival Packing and
+              Quantum-Conserved Coalescing, operating in tandem with Golden <code>[5,3]</code> Fibonacci&ndash;Hadamard
+              windows, 3-pass Octave Golden-KAN splines, weightless <code>Q=K=V=X</code> ReLU-cone curvature, and
+              24-bit Golay <code>(24,12)</code> ECC.
             </HelpTip>
           </h2>
           <p className="gbm-subtitle">
@@ -1762,11 +1833,12 @@ export default function App() {
         </div>
         <div className="gbm-badges">
           <span className="gbm-pill gbm-pill-gold">
-            {activePack.architecture === 'unified' ? mergeBadgeText : '10 Separate Brains'}: {totalActiveSamples} Digits &middot; t10k {activePack.testAccPct}%
+            {activePack.architecture === 'unified' ? mergeBadgeText : '10 Separate Brains'}:{' '}
+            {bootUpgrading ? 'Loading 5,000 Digits...' : `${totalActiveSamples} Digits`} &middot; t10k {activePack.testAccPct}%
             {activePack.verifiedAccPct ? ` (ECC ${activePack.verifiedAccPct}%)` : ''}
           </span>
           <span className="gbm-pill">
-            Tracks: {activeTrackCount}/10 &middot; {activePack.params.qkvActivation === 'none' ? 'Pixels' : `Q=K=V`} &middot; k={activePack.params.fibHadamardOrder}
+            Tracks: {activeTrackCount}/10 &middot; {activePack.params.qkvActivation === 'none' ? 'Pixels' : `Q=K=V (${activePack.params.qkvActivation})`} &middot; k={activePack.params.fibHadamardOrder}
           </span>
         </div>
       </div>
@@ -1838,8 +1910,8 @@ export default function App() {
               </button>
               <HelpTip id="tip-noise-btn" title="Golden Weyl Salt-and-Pepper Noise">
                 Flips ~12% of all 784 pixels using the deterministic integer Golden Weyl sequence (
-                <code>0x9E3779B9</code>). Watch how the 4&times;16 receptive-field windows and 24-bit Golay{' '}
-                <code>(24,12)</code> ECC repair corrupted bits automatically!
+                <code>0x9E3779B9</code>). Demonstrates how the 4&times;16 receptive-field windows and 24-bit Golay{' '}
+                <code>(24,12)</code> ECC repair corrupted bits.
               </HelpTip>
               <button
                 type="button"
@@ -1908,7 +1980,7 @@ export default function App() {
                 In <strong>Unified</strong> mode, <code>[Pixels || 000&hellip;0]</code> enters one unified matrix to
                 reconstruct both a <code>4&times;16</code> Hadamard strip and a 24-bit Dodecahedral Golay{' '}
                 <code>(24, 12, d=8)</code> codeword. The Golay syndrome LUT deterministically repairs up to 3 bit flips
-                and flags ambiguous scribbles when <code>&ge;4</code> bits conflict.
+                and flags ambiguous inputs when <code>&ge;4</code> bits conflict.
               </HelpTip>
             </span>
             <span>Int32</span>
@@ -1990,11 +2062,11 @@ export default function App() {
                 </div>
                 <HelpTip id="tip-aux-mini" title="Q=K=V Curvature vs. Master Attractor">
                   <strong>Q=K=V |x&prime;&prime;|</strong>: Parameter-free 4D integer torus self-attention (
-                  <code>Attn(X) &minus; X</code>). Straight lines cancel 1st derivatives to exact <code>0</code> (dark),
-                  lighting up only sharp corners, bends, and stroke endpoints in gold!
+                  <code>Attn(X) &minus; X</code>). Straight segments cancel 1st derivatives to exact <code>0</code>{' '}
+                  (dark), isolating corners, bends, and stroke endpoints in gold.
                   <br />
                   <br />
-                  <strong>Recall</strong>: Pixel reconstruction from the summed visual attractor matrix{' '}
+                  <strong>Recall</strong>: Pixel reconstruction from the superposed visual attractor matrix{' '}
                   <i>W</i><sub>master</sub>.
                 </HelpTip>
               </div>
@@ -2015,7 +2087,7 @@ export default function App() {
               </span>
               <HelpTip id="tip-zeck-box" title="Zeckendorf GoldenDorf & 24b Golay Codeword">
                 Lateral inhibition enforces <code>h[j] &middot; h[j+1] = 0</code> (no two adjacent Fibonacci columns
-                co-fire), making every hidden state a canonical Zeckendorf <code>GoldenDorf</code> integer{' '}
+                co-activate), representing every hidden state as a canonical Zeckendorf <code>GoldenDorf</code> integer{' '}
                 <code>&Sigma; F_(j+2)</code>. Below it is the live 24-bit Golay <code>(24,12)</code> output codeword.
               </HelpTip>
             </div>
@@ -2044,8 +2116,8 @@ export default function App() {
               3. 10-Brain Bus Mix
               <HelpTip id="tip-bus-mix" title="Dynamic Arbitrary Brain Composition">
                 Click <strong>ON / MUTE</strong> (or <strong>double-click to solo</strong>) to dynamically include or
-                remove individual digit brains from the unified matrix in real time—with zero retraining! Muted digits
-                can never be hallucinated during FWHT + Golay decoding.
+                exclude individual digit tracks from the unified matrix in real time without retraining. Muted classes
+                are masked out during FWHT and Golay decoding.
               </HelpTip>
             </span>
             <button
@@ -2171,11 +2243,12 @@ export default function App() {
                   <HelpTip id="tip-p-arch" title="Unified Single Matrix vs. 10 Separate Brains">
                     <strong>Unified Multi-RF + Golay ECC</strong>: Composes all unmuted specialists into{' '}
                     <strong>one unified matrix</strong> with 4 spatial receptive fields, <code>4&times;16</code>{' '}
-                    Hadamard readout, and 24-bit Golay <code>(24,12)</code> error correction (~94.8% at 500/digit!).
+                    Hadamard readout, and 24-bit Golay <code>(24,12)</code> error correction (95.6% overall / 97.0%
+                    ECC-verified under default parameters).
                     <br />
                     <br />
                     <strong>Classic 10 Separate Brains</strong>: Keeps 10 separate <code>[784&times;H]</code> matrices
-                    queried individually, plus elementwise summed <i>W</i><sub>master</sub>.
+                    queried individually, plus superposed <i>W</i><sub>master</sub>.
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">{draftParams.architecture === 'unified' ? '1 Unified' : '10 Separate'}</span>
@@ -2192,16 +2265,16 @@ export default function App() {
               </select>
             </div>
 
-            {/* 2. MNIST Samples / Class (up to 500!) */}
+            {/* 2. MNIST Samples / Class (up to 500) */}
             <div className="gbm-field">
               <div className="gbm-field-head">
                 <span className="gbm-label-left">
                   <label htmlFor="gbm-p-samples">MNIST Samples / Digit</label>
                   <HelpTip id="tip-p-samples" title="1-Shot Training Pool Size (Up to 500 / Digit)">
                     Number of real handwritten MNIST training images imprinted per digit class (up to{' '}
-                    <code>500 &times; 10 = 5,000</code> total digits). More samples capture richer slant, loop, and
-                    stroke-width diversity—pushing unified 1-shot accuracy from ~89% (96/digit) up to{' '}
-                    <strong>~94.8% overall / ~97.1% ECC-verified</strong> at 500/digit!
+                    <code>500 &times; 10 = 5,000</code> total digits). Larger pools capture broader slant, loop, and
+                    stroke-width variance, raising unified accuracy from ~89% (96/digit) to{' '}
+                    <strong>95.6% overall / 97.0% ECC-verified</strong> at 500/digit.
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">{draftParams.samplesPerClass * 10} total</span>
@@ -2231,14 +2304,15 @@ export default function App() {
                     <br />
                     <br />
                     &bull; <strong>Fixed Deconflicted + Coalesced</strong> (<code>superposeDeconflicted</code>):
-                    Packs columns into even Zeckendorf slots first, places overflow onto odd slots strictly between{' '}
+                    Packs columns into even Zeckendorf slots first, places overflow onto odd slots between{' '}
                     <em>rival</em> classes, and merges excess samples into quantum-conserved prototypes—compressing{' '}
-                    <code>5,000</code> digits into a fixed <code>3,136</code>-column matrix (~6.4&times; leaner) at ~93.6&ndash;94.4% accuracy!
+                    <code>5,000</code> digits into a fixed <code>3,136</code>-column matrix (~6.4&times; leaner) at up
+                    to 95.6% accuracy.
                     <br />
-                    &bull; <strong>Unbounded Concatenation</strong>: Appends all active columns side-by-side (zero collisions, ~94.8%).
+                    &bull; <strong>Unbounded Concatenation</strong>: Appends all active columns side-by-side (zero collisions).
                     <br />
                     &bull; <strong>Naive Sum</strong> (<code>W_0 + &hellip; + W_9</code>): Leaves uncoordinated column
-                    collisions un-repaired (~46.8% collapse at 500/digit).
+                    collisions un-repaired (~46.8% at 500/digit).
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">
@@ -2298,17 +2372,17 @@ export default function App() {
                     <span className="gbm-label-left">
                       <label htmlFor="gbm-p-qkv">Weightless Q=K=V Curvature</label>
                       <HelpTip id="tip-p-qkv" title="Parameter-Free Self-Attention (Q = K = V = X)">
-                        Lifts active ink pixels onto a constant-norm 4D integer torus and computes{' '}
-                        <code>Attn(X) &minus; X</code> with <strong>zero learned weights</strong>. Straight stems cancel
-                        to exact <code>0</code> while corners, bends, and tips spike!
+                        Lifts active ink pixels onto a constant-norm 4D integer torus and evaluates{' '}
+                        <code>Attn(X) &minus; X</code> with <strong>zero learned weights</strong>. Straight segments
+                        cancel to exact <code>0</code> while corners, bends, and endpoints produce nonzero curvature.
                         <br />
                         <br />
-                        &bull; <strong>Golden Softmax</strong> (<code>&phi;^-k</code>): Best overall (+2.8% accuracy,
-                        ~96&ndash;97% ECC-verified).
+                        &bull; <strong>ReLU Cone</strong>: Finite-support local corner detector (95.6% overall / 97.0%
+                        ECC-verified at 500/digit with 4181 quanta and 3-pass KAN).
                         <br />
-                        &bull; <strong>Golden Sigmoid</strong>: Wide smooth neighborhood tail.
+                        &bull; <strong>Golden Softmax</strong> (<code>&phi;^-k</code>): Smooth exponential-decay kernel.
                         <br />
-                        &bull; <strong>ReLU Cone / KAN</strong>: Sharp ultra-local corner detectors.
+                        &bull; <strong>Golden Sigmoid / KAN</strong>: Wide rational tail or super-linear kernel.
                       </HelpTip>
                     </span>
                     <span className="gbm-field-val">{draftParams.qkvActivation === 'none' ? 'Off' : '2nd-Deriv'}</span>
@@ -2320,10 +2394,10 @@ export default function App() {
                     value={draftParams.qkvActivation}
                     onChange={(e) => setDraftParams((s) => ({ ...s, qkvActivation: e.target.value }))}
                   >
-                    <option value="golden_softmax">Golden Softmax (&phi;^-step, Recommended)</option>
+                    <option value="relu_cone">ReLU Cone (Finite Radius Hinge, Recommended)</option>
+                    <option value="golden_softmax">Golden Softmax (&phi;^-step)</option>
                     <option value="none">None (Raw Pixels Only)</option>
                     <option value="golden_sigmoid">Golden Sigmoid (Fibonacci Rational)</option>
-                    <option value="relu_cone">ReLU Cone (Finite Radius Hinge)</option>
                     <option value="kan_mexican_hat">KAN Spline Kernel (Super-Linear)</option>
                   </select>
                 </div>
@@ -2335,9 +2409,9 @@ export default function App() {
                       <label htmlFor="gbm-p-kan">Golden-KAN Outer Spline</label>
                       <HelpTip id="tip-p-kan" title="Kolmogorov-Arnold Fibonacci Spline Phi(u)">
                         Passes each active hidden column&apos;s integer dot-product <code>u</code> through a convex
-                        1D Fibonacci knot spline (<code>[0..2584] &rarr; [0..987]</code>). Crushes weak cross-talk
-                        overlaps (<code>u &lt; 900</code>) while super-linearly boosting strong matches—upgrading the
-                        network into a discrete Dense Associative Memory (+2.8% accuracy).
+                        1D Fibonacci knot spline (<code>[0..2584] &rarr; [0..987]</code>). Attenuates weak cross-talk
+                        overlaps (<code>u &lt; 900</code>) while super-linearly amplifying strong matches, forming a
+                        discrete Dense Associative Memory.
                       </HelpTip>
                     </span>
                     <span className="gbm-field-val">{draftParams.useKan ? 'Active' : 'Flat 0/1'}</span>
@@ -2363,9 +2437,9 @@ export default function App() {
                         Deforms the <code>2&times;2</code> Hadamard butterfly into{' '}
                         <code>[[F_(k+1), F_k], [F_k, &minus;F_(k+1)]]</code>. Because{' '}
                         <code>F_(k+1)&sup2; + F_k&sup2; = F_(2k+1)</code>, it remains an exact integer involution with
-                        zero cross-talk! Order <code>k = 1</code> is classical <code>&plusmn;1</code> Hadamard;{' '}
-                        <code>k = 2..4</code> imprints multi-level Pisot/Galois waveforms that break{' '}
-                        <code>0/1</code> clipping ties (+2.4% when KAN is off).
+                        zero cross-talk. Order <code>k = 1</code> is classical <code>&plusmn;1</code> Hadamard;{' '}
+                        <code>k = 2..4</code> imprints multi-level Pisot/Galois waveforms that resolve{' '}
+                        <code>0/1</code> clipping ties.
                       </HelpTip>
                     </span>
                     <span className="gbm-field-val">
@@ -2393,8 +2467,8 @@ export default function App() {
                       <label htmlFor="gbm-p-passes">Octave KAN Chord Passes</label>
                       <HelpTip id="tip-p-passes" title="Multi-Pass Disjoint Zeckendorf Chord Peeling">
                         Extracts <code>1, 2, or 3</code> disjoint Zeckendorf hidden chords from the{' '}
-                        <strong>exact same weight matrix</strong> (zero extra weights!) by masking prior active columns
-                        and passing each chord through a <code>&phi;^-p</code> decayed Octave KAN spline. Improves
+                        <strong>same weight matrix</strong> (zero additional weights) by masking prior active columns
+                        and evaluating each chord through a <code>&phi;^-p</code> decayed Octave KAN spline. Improves
                         ECC-verified precision and occluded digit recovery.
                       </HelpTip>
                     </span>
@@ -2503,8 +2577,9 @@ export default function App() {
                   <label htmlFor="gbm-p-quantum">Excitation Quantum (+)</label>
                   <HelpTip id="tip-p-quantum" title="Conserved Fibonacci Excitation Mass">
                     Total positive synaptic mass divided across a digit&apos;s active ink pixels (
-                    <code>w_pos = Quantum / ink</code>). Ensures thin digits like <code>1</code> (~45 px) and dense
-                    digits like <code>8</code> (~130 px) achieve identical self-resonance without dense-digit bias!
+                    <code>w_pos = Quantum / ink</code>). Equalizes self-resonance between sparse digits such as{' '}
+                    <code>1</code> (~45 px) and dense digits such as <code>8</code> (~130 px), eliminating ink-density
+                    bias.
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">F_{draftParams.quantumFibIdx} = {FIB_I32[draftParams.quantumFibIdx]}</span>
@@ -2529,9 +2604,9 @@ export default function App() {
                 <span className="gbm-label-left">
                   <label htmlFor="gbm-p-inhib">Background Inhibition (&minus;)</label>
                   <HelpTip id="tip-p-inhib" title="Differential Background Inhibition">
-                    Negative integer penalty written onto non-ink background pixels (scaled automatically per receptive
-                    field). Penalizes candidate templates when input ink spills outside a stored digit&apos;s silhouette
-                    (e.g. preventing an <code>8</code> from falsely exciting a <code>1</code> or <code>3</code>).
+                    Negative integer penalty written onto non-ink background pixels (scaled per receptive field).
+                    Penalizes candidate templates when input ink falls outside a stored digit&apos;s silhouette
+                    (preventing a dense <code>8</code> from exciting a <code>1</code> or <code>3</code>).
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">&minus;F_{draftParams.inhibFibIdx} = &minus;{FIB_I32[draftParams.inhibFibIdx]}</span>
@@ -2557,8 +2632,8 @@ export default function App() {
                   <label htmlFor="gbm-p-seed">Golden Weyl Carrier Seed</label>
                   <HelpTip id="tip-p-seed" title="Uncoordinated Golden Weyl Carrier Seed">
                     Initializes sparse balanced-ternary <code>&#123;&minus;1, 0, +1&#125;</code> carrier probes via the
-                    32-bit Golden Ratio Weyl constant <code>0x9E3779B9</code> so specialist brains trained separately
-                    can hash onto quasi-orthogonal hidden columns without central coordination.
+                    32-bit Golden Ratio Weyl constant <code>0x9E3779B9</code> so specialist matrices trained separately
+                    hash onto quasi-orthogonal hidden columns without central coordination.
                   </HelpTip>
                 </span>
                 <span className="gbm-field-val">0x9E3779B9</span>
@@ -2630,9 +2705,9 @@ export default function App() {
                       <div className="gbm-metric-lbl">
                         ECC Verified ({candidatePack.report.verifiedCorrect}/{candidatePack.report.verifiedTotal}){' '}
                         <HelpTip id="tip-m-verified" title="Golay (24,12) + Hadamard Verified Precision">
-                          Accuracy among test digits where the 24-bit Golay ECC syndrome locked cleanly (<code>0&ndash;3</code>{' '}
-                          bit flips) <strong>and</strong> agreed with the 4&times;16 Hadamard consensus! Uncertain inputs
-                          outside the error radius are flagged unverified instead of silently guessing.
+                          Accuracy among test digits where the 24-bit Golay ECC syndrome decoded within{' '}
+                          <code>0&ndash;3</code> bit flips <strong>and</strong> agreed with the 4&times;16 Hadamard
+                          consensus. Inputs outside the correction radius are flagged unverified.
                         </HelpTip>
                       </div>
                     </div>
@@ -2644,9 +2719,9 @@ export default function App() {
                       <div className="gbm-metric-lbl">
                         Occluded + 8% Noise{' '}
                         <HelpTip id="tip-m-occ" title="Center-Band Occlusion + 8% Noise">
-                          Unseen <code>t10k</code> accuracy when wiping out a 3-row horizontal slab across the middle of
-                          every digit AND flipping 8% of all pixels! Tests how the 4 multi-scale receptive fields outvote
-                          structural damage.
+                          Unseen <code>t10k</code> accuracy after zeroing a 3-row horizontal band across the middle of
+                          every digit and flipping 8% of all pixels. Measures structural robustness across the 4
+                          multi-scale receptive fields.
                         </HelpTip>
                       </div>
                     </div>
@@ -2658,9 +2733,9 @@ export default function App() {
                       <div className="gbm-metric-lbl">
                         Golay Bit-Flip Saves{' '}
                         <HelpTip id="tip-m-saves" title="Live Algebraic Bit-Error Repairs">
-                          Count of unseen test digits whose raw reconstructed 24-bit ECC slice suffered{' '}
+                          Count of unseen test digits whose raw reconstructed 24-bit ECC slice sustained{' '}
                           <code>1&ndash;3</code> cross-talk bit flips that the Golay <code>(24,12)</code> syndrome LUT
-                          repaired back into the exact right class!
+                          repaired to the ground-truth class.
                         </HelpTip>
                       </div>
                     </div>
@@ -2674,9 +2749,9 @@ export default function App() {
                       <div className="gbm-metric-lbl">
                         10-Sum W_master IoU{' '}
                         <HelpTip id="tip-m-iou" title="Single Summed Matrix Pixel Recall IoU">
-                          Intersection-over-Union of pixel reconstructions from <code>W_master = W_0 + &hellip; + W_9</code>.
-                          Note: this measures visual reconstruction overlap, not classification! High sample/mode counts
-                          increase column collisions in fixed-width <code>W_master</code> unless <code>H</code> is widened.
+                          Intersection-over-Union of pixel reconstructions from <code>W_master</code>. Measures visual
+                          reconstruction overlap rather than classification accuracy. High sample/mode counts increase
+                          column collisions in fixed-width <code>W_master</code> unless deconflicted merging is enabled.
                         </HelpTip>
                       </div>
                     </div>
