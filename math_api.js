@@ -2435,11 +2435,11 @@ export class NumerakMathAPI {
      * @param {number} [options.dim=28]
      * @param {number} [options.hiddenSize=3136] - Total hidden columns across the 4 spatial banks
      * @param {boolean} [options.deconflicted=true] - Use 3-tier Deconflicted + Quantum-Conserved Coalescing
-     * @param {'golden_softmax'|'golden_sigmoid'|'relu_cone'|'kan_mexican_hat'|'none'} [options.qkvActivation='golden_softmax']
+     * @param {'golden_softmax'|'golden_sigmoid'|'relu_cone'|'kan_mexican_hat'|'none'} [options.qkvActivation='relu_cone']
      * @param {number} [options.fibHadamardOrder=4] - Exact integer Fibonacci–Hadamard order `k` (`1..4`)
      * @param {boolean} [options.useKan=true] - Enable super-linear Golden-KAN outer spline
-     * @param {number} [options.kanPasses=1] - Disjoint Zeckendorf octave chord-peeling passes (`1..3`)
-     * @param {number} [options.quantumPos=2584] - Conserved positive Fibonacci quantum (`F_18`)
+     * @param {number} [options.kanPasses=3] - Disjoint Zeckendorf octave chord-peeling passes (`1..3`)
+     * @param {number} [options.quantumPos=4181] - Conserved positive Fibonacci quantum (`F_19`)
      * @param {number} [options.inhibQuantum=21] - Base negative background inhibition (`F_8`)
      * @param {number} [options.seed=4000]
      */
@@ -2456,12 +2456,12 @@ export class NumerakMathAPI {
         const planeSize = half * half;
         const hiddenSize = options.hiddenSize ?? 3136;
         const deconflicted = options.deconflicted ?? true;
-        const qkvActivation = options.qkvActivation ?? 'golden_softmax';
+        const qkvActivation = options.qkvActivation ?? 'relu_cone';
         const hasCurv = qkvActivation !== 'none';
         const fibHadamardOrder = options.fibHadamardOrder ?? 4;
         const useKan = options.useKan ?? true;
-        const kanPasses = options.kanPasses ?? 1;
-        const quantumPos = options.quantumPos ?? FIB_I32[18];
+        const kanPasses = options.kanPasses ?? 3;
+        const quantumPos = options.quantumPos ?? FIB_I32[19];
         const inhibQuantum = options.inhibQuantum ?? FIB_I32[8];
         const seed = options.seed ?? 4000;
 

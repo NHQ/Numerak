@@ -34,11 +34,11 @@ Imprints per-class binary image batches in one shot and compiles them into a sin
   * `options.dim` (`number`, default `28`): Spatial grid width/height (`gridSize = dim * dim`).
   * `options.hiddenSize` (`number`, default `3136`): Total hidden columns across the 4 spatial receptive-field banks (`784` columns/bank).
   * `options.deconflicted` (`boolean`, default `true`): Enables 3-tier fixed-width collision repair (Even Weyl Relocation $\to$ Rival-Class Odd Packing $\to$ Quantum-Conserved Prototype Coalescing). Pass `false` for raw elementwise `W_0 + … + W_{C-1}` addition.
-  * `options.qkvActivation` (`'golden_softmax' | 'golden_sigmoid' | 'relu_cone' | 'kan_mexican_hat' | 'none'`, default `'golden_softmax'`): Weightless 4D-torus curvature kernel.
+  * `options.qkvActivation` (`'relu_cone' | 'golden_softmax' | 'golden_sigmoid' | 'kan_mexican_hat' | 'none'`, default `'relu_cone'`): Weightless 4D-torus curvature kernel.
   * `options.fibHadamardOrder` (`number`, default `4`): Exact integer Fibonacci–Hadamard butterfly order $k \in \{1, 2, 3, 4\}$ (`1` = classical `[1, 1; 1, -1]`, `4` = Golden `[5, 3; 3, -5]`).
   * `options.useKan` (`boolean`, default `true`): Applies super-linear Golden-KAN outer spline $\Phi_{\text{KAN}}(u)$ to active hidden dot products.
-  * `options.kanPasses` (`number`, default `1`): Disjoint Zeckendorf octave chord-peeling passes (`1..3`).
-  * `options.quantumPos` (`number`, default `2584` = $F_{18}$): Conserved positive Fibonacci excitation quantum per sample.
+  * `options.kanPasses` (`number`, default `3`): Disjoint Zeckendorf octave chord-peeling passes (`1..3`).
+  * `options.quantumPos` (`number`, default `4181` = $F_{19}$): Conserved positive Fibonacci excitation quantum per sample.
   * `options.inhibQuantum` (`number`, default `21` = $F_8$): Base negative background inhibition quantum.
   * `options.seed` (`number`, default `4000`): Deterministic Golden Weyl (`0x9E3779B9`) carrier seed.
 * **Returns:** Compiled `UnifiedClassifierModel` object.
@@ -66,8 +66,10 @@ Classifies a single `dim × dim` binary input vector and runs Golay $(24, 12)$ s
 const model = math.trainUnifiedClassifier(trainBatches, {
   hiddenSize: 3136,
   deconflicted: true,
-  qkvActivation: 'golden_softmax',
-  fibHadamardOrder: 4
+  qkvActivation: 'relu_cone',
+  fibHadamardOrder: 4,
+  kanPasses: 3,
+  quantumPos: 4181
 });
 
 const res = math.inferUnifiedClassifier(model, unseenDigit);
