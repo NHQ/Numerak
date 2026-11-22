@@ -60,6 +60,7 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Golden State-Space Constraint Solver', link: '/examples/csp-viz/guide' },
             { text: 'Golden Boltzmann MNIST Solver', link: '/examples/boltzmann-viz/guide' },
             { text: 'Golden KAN Visualizer', link: '/examples/network-viz/guide' },
             { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/guide' },
@@ -69,6 +70,7 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Golden CSP Solver (Sudoku / N-Queens / Graph / Maze / Adder)', link: '/examples/csp-viz/' },
             { text: 'Golden Boltzmann Classifier', link: '/examples/boltzmann-viz/' },
             { text: 'Golden KAN Visualizer', link: '/examples/network-viz/' },
             { text: 'Adic & Base-φ Scrubber', link: '/examples/adic-viz/' },
@@ -109,7 +111,8 @@ export default defineConfig({
           items: [
             { text: 'Neural Networks', link: '/api/deep_learning/neural_networks' },
             { text: 'Activations', link: '/api/deep_learning/activations' },
-            { text: 'Boltzmann, Hadamard & ECC', link: '/api/deep_learning/boltzmann_unified' }
+            { text: 'Boltzmann, Hadamard & ECC', link: '/api/deep_learning/boltzmann_unified' },
+            { text: 'Golden CSP & Loop Synthesis', link: '/api/deep_learning/golden_csp' }
           ]
         },
         {
