@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-blue">
+    <div class="example-info">
+      <h2>Golden State-Space Constraint Solver (Sudoku, N-Queens, Graph, Maze, CPU Adder)</h2>
+      <p>Unified pure-integer Boltzmann-style solver over factored Fibonacci state words (F_50 Fixed, F_25 Sampled, F_2 Ray) with blind zero-backprop constraint induction, live ray/hotness heatmaps, arbitrary-scale Sudoku up to 49×49, and 2-level CPU Adder / Logic pathway synthesis.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/csp-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/csp-viz/" class="link-primary btn-blue">Open Example &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-purple">
     <div class="example-info">
       <h2>Golden Boltzmann MNIST Solver</h2>

@@ -35,6 +35,26 @@ import {
 import {
     computeWeightlessSelfAttention
 } from './deep_learning/GoldenSelfAttention.js';
+import {
+    F_C,
+    F_B,
+    F_A,
+    packStateWord,
+    extractFixed,
+    extractSampled,
+    extractRay,
+    cellCollisionEnergy,
+    evaluateBoardStateWords,
+    induceBlindExclusionGraph,
+    extractCliquesOfSize,
+    boardRayKey,
+    induceForbiddenRelations,
+    compileProjectionOperator,
+    solveGoldenStateWordCSP,
+    solveMazeGoldenCooling,
+    evaluateLogicLoopTrace,
+    synthesizeLogicLoopModel
+} from './deep_learning/GoldenCSP.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -2893,6 +2913,127 @@ export class NumerakMathAPI {
             ecc,
             rawEccBits
         };
+    }
+
+    // =========================================================================
+    // Pure-Integer Golden State-Space Constraint Solver & Loop Synthesis API
+    // =========================================================================
+
+    /**
+     * Packs `(fixed, sampled, ray)` into one factored Fibonacci state word:
+     *   S = fixed * F_50 + sampled * F_25 + ray * F_2.
+     */
+    cspPackStateWord(fixed = 0, sampled = 0, ray = 0, options = {}) {
+        this._resolveDLBackend(options, 'cspPackStateWord');
+        return packStateWord(fixed, sampled, ray);
+    }
+
+    /**
+     * Extracts `{ fixed, sampled, ray, collision, constants }` from a Golden state word.
+     */
+    cspDecodeStateWord(word, options = {}) {
+        this._resolveDLBackend(options, 'cspDecodeStateWord');
+        const w = typeof word === 'bigint' ? word : BigInt(word);
+        return {
+            fixed: extractFixed(w),
+            sampled: extractSampled(w),
+            ray: extractRay(w),
+            collision: cellCollisionEnergy(w),
+            constants: { F_A, F_B, F_C }
+        };
+    }
+
+    /**
+     * Evaluates live Golden state words, cool candidate counts, and fixed-band
+     * collision nodes for a board's clamped fixed slots.
+     */
+    cspEvaluateStateWords(numNodes, numChannels, peers, fixedSlots, options = {}) {
+        this._resolveDLBackend(options, 'cspEvaluateStateWords');
+        return evaluateBoardStateWords(numNodes, numChannels, peers, fixedSlots);
+    }
+
+    /**
+     * Blind flat-token zero-co-occurrence inducer (zero geometric prior).
+     * Returns `{ peers, totalEdges }`.
+     */
+    cspInduceBlindGraph(numNodes, validSequences, options = {}) {
+        this._resolveDLBackend(options, 'cspInduceBlindGraph');
+        return induceBlindExclusionGraph(numNodes, validSequences);
+    }
+
+    /**
+     * Blindly extracts all exact cliques of size `targetSize` from an induced peer graph.
+     */
+    cspExtractCliques(numNodes, peers, targetSize, options = {}) {
+        this._resolveDLBackend(options, 'cspExtractCliques');
+        return extractCliquesOfSize(numNodes, peers, targetSize);
+    }
+
+    /**
+     * Zero-backprop relational zero-co-occurrence inducer for cross-size transfer
+     * (e.g. primitive integer ray directions via `boardRayKey` for N-Queens).
+     */
+    cspInduceRelations(examples, options = {}) {
+        this._resolveDLBackend(options, 'cspInduceRelations');
+        const { minOpportunities = 12 } = options;
+        return induceForbiddenRelations(examples, minOpportunities);
+    }
+
+    /**
+     * Compiles a set of induced forbidden relational keys into a sparse projection
+     * operator `{ peers, totalEdges }` for any target problem size.
+     */
+    cspCompileProjection(numNodes, relKeyFn, forbiddenKeys, options = {}) {
+        this._resolveDLBackend(options, 'cspCompileProjection');
+        return compileProjectionOperator(numNodes, relKeyFn, forbiddenKeys);
+    }
+
+    /**
+     * Helper returning the size-invariant primitive integer ray direction `(dr/g, dc/g)`
+     * between two 2D board coordinates.
+     */
+    cspBoardRayKey(r1, c1, r2, c2) {
+        return boardRayKey(r1, c1, r2, c2);
+    }
+
+    /**
+     * Unified pure-integer Golden State-Word CSP solver (primal-dual equilibrium
+     * cooling + primal-dual MRV + zero-allocation undo trail + Fibonacci restarts).
+     */
+    cspSolve(problem, options = {}) {
+        this._resolveDLBackend(options, 'cspSolve');
+        return solveGoldenStateWordCSP(problem, options);
+    }
+
+    /**
+     * Grid Maze solver using Golden State-Word degree-2 dead-end cooling and
+     * uniform +1 linear shortest-path wave resolution.
+     */
+    cspSolveMaze(gridArr, size, options = {}) {
+        this._resolveDLBackend(options, 'cspSolveMaze');
+        return solveMazeGoldenCooling(gridArr, size);
+    }
+
+    /**
+     * Two-level Gate-Coloring + Loop State Board synthesizer discovering minimal
+     * recurrent arithmetic tiles (`'adder' | 'subtractor' | 'comparator'`) with
+     * zero 1-bit or carry/borrow supervision.
+     */
+    cspSynthesizeLogicLoop(task = 'adder', options = {}) {
+        this._resolveDLBackend(options, 'cspSynthesizeLogicLoop');
+        const { maxSolutions = 4 } = options;
+        return synthesizeLogicLoopModel(task, maxSolutions);
+    }
+
+    /**
+     * Executes a synthesized logic pathway across an arbitrary `bitWidth` loop
+     * horizon (`8`, `16`, `32`, ...) and returns step-by-step Golden state words
+     * and collision telemetry.
+     */
+    cspEvaluateLogicLoop(pathway, A, B, options = {}) {
+        this._resolveDLBackend(options, 'cspEvaluateLogicLoop');
+        const { bitWidth = 8, task = 'adder' } = options;
+        return evaluateLogicLoopTrace(pathway, A, B, bitWidth, task);
     }
 }
 

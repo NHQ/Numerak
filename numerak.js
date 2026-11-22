@@ -54,6 +54,31 @@ export {
     trainCurvatureHadamardEccSpecialist,
     inferCurvatureHadamardEccBrain
 } from './deep_learning/GoldenSelfAttention.js';
+export {
+    FIB_BIG,
+    F_C,
+    F_B,
+    F_A,
+    packStateWord,
+    extractFixed,
+    extractSampled,
+    extractRay,
+    cellCollisionEnergy,
+    addFixedWord,
+    removeFixedWord,
+    evaluateBoardStateWords,
+    induceBlindExclusionGraph,
+    extractCliquesOfSize,
+    boardRayKey,
+    induceForbiddenRelations,
+    compileProjectionOperator,
+    solveGoldenStateWordCSP,
+    solveMazeGoldenCooling,
+    evalLogicTruthBit,
+    evaluateLogicLoopTrace,
+    getBadDemoPathway,
+    synthesizeLogicLoopModel
+} from './deep_learning/GoldenCSP.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';

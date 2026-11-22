@@ -23,4 +23,8 @@ npx vite build react-apps/tower-viz --base=/examples/tower-viz-app/ --outDir ../
 echo "-> Building boltzmann-viz"
 npx vite build react-apps/boltzmann-viz --base=/examples/boltzmann-viz-app/ --outDir ../../docs/public/examples/boltzmann-viz-app --emptyOutDir
 
-echo "Done!"
+# Build csp-viz
+echo "-> Building csp-viz"
+npx vite build react-apps/csp-viz --base=/examples/csp-viz-app/ --outDir ../../docs/public/examples/csp-viz-app --emptyOutDir
+
+echo "Done."
