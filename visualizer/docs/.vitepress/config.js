@@ -60,6 +60,7 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Golden WebGPU Raytracer', link: '/examples/raytrace-viz/guide' },
             { text: 'Golden State-Space Constraint Solver', link: '/examples/csp-viz/guide' },
             { text: 'Golden Boltzmann MNIST Solver', link: '/examples/boltzmann-viz/guide' },
             { text: 'Golden KAN Visualizer', link: '/examples/network-viz/guide' },
@@ -70,6 +71,7 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Golden WebGPU Raytracer (480p / 720p)', link: '/examples/raytrace-viz/' },
             { text: 'Golden CSP Solver (Sudoku / N-Queens / Graph / Maze / Adder)', link: '/examples/csp-viz/' },
             { text: 'Golden Boltzmann Classifier', link: '/examples/boltzmann-viz/' },
             { text: 'Golden KAN Visualizer', link: '/examples/network-viz/' },

@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-gold">
+    <div class="example-info">
+      <h2>Golden Numerology WebGPU Raytracer (480p / 720p)</h2>
+      <p>100% pure-integer WebGPU compute raytracer (ONE = F_18 = 2584, 2×2 integer SSAA, zero f32 ray operations) featuring a golden sphere, orbiting sapphire moon, 3D Fresnel light orb with volumetric corona, hard shadows, 1-bounce reflections, gLog/gExp specular shading, and live uncapped GPU FPS benchmarking.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/raytrace-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/raytrace-viz/" class="link-primary btn-gold">Open Example &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-blue">
     <div class="example-info">
       <h2>Golden State-Space Constraint Solver (Sudoku, N-Queens, Graph, Maze, CPU Adder)</h2>
