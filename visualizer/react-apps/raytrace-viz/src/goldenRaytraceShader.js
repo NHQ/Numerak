@@ -38,8 +38,12 @@ struct Uniforms {
   ssaa_2x2: u32,       // 0=1 ray/px, 1=2x2 SSAA (4 rays/px)
   time_ticks: i32,     // Integer animation clock (~120 ticks/sec)
   enable_waves: u32,   // 0=checkerboard floor, 1=2-phase spiraling ocean
-  enable_fire: u32,    // 0 or 1: flames + smoke around moon base
+  enable_fire: u32,    // 0 or 1: slipstream-wafting flames around moon base
   enable_fog: u32,     // 0 or 1: rolling volumetric fog + thick wisps
+  wave_mag: i32,       // Fixed-point wave magnitude multiplier (256 = 1.0x)
+  _pad1: u32,
+  _pad2: u32,
+  _pad3: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -305,13 +309,14 @@ fn sample_ocean(px: i32, pz: i32) -> OceanSample {
   dhx = dhx + n_a * 2;
   dhz = dhz + n_b * 2;
 
-  // Dampen slope smoothly on far horizon to prevent shimmer
+  // Dampen slope smoothly on far horizon and scale by wave_mag (256 = 1.0x)
+  let mag: i32 = clamp(u.wave_mag, 32, 2400);
   let far_damp: i32 = clamp(ONE - r / 24, 520, ONE);
-  dhx = (dhx * far_damp) / ONE;
-  dhz = (dhz * far_damp) / ONE;
+  dhx = clamp((((dhx * far_damp) / ONE) * mag) >> 8, -3200, 3200);
+  dhz = clamp((((dhz * far_damp) / ONE) * mag) >> 8, -3200, 3200);
 
-  // Wave crest height (0..ONE) + ring foam near the sphere shoreline
-  let h_sum: i32 = (s1 * 5 + s2 * 3 + isin_fp(ph3) * 2) / 10;
+  // Wave crest height (0..ONE) scaled by wave_mag + ring foam near the sphere shoreline
+  let h_sum: i32 = (((s1 * 5 + s2 * 3 + isin_fp(ph3) * 2) / 10) * mag) >> 8;
   var crest: i32 = clamp((h_sum + ONE) / 2, 0, ONE);
   let shore_dist: i32 = abs(r - (ONE + 260));
   if (shore_dist < 420) {
@@ -446,14 +451,42 @@ fn shade_hit(hit: Hit, rd: Vec3i) -> Vec3i {
   } else if (u.enable_waves == 1u) {
     let os: OceanSample = sample_ocean(hit.pos.x, hit.pos.z);
     let c: i32 = os.crest;
-    // Deep ocean trough -> teal swell -> white foam crests
-    var ar: i32 = 10 + (c * 32) / ONE;
-    var ag: i32 = 38 + (c * 94) / ONE;
-    var ab: i32 = 72 + (c * 96) / ONE;
-    if (c > 1950) {
-      let fm: i32 = ((c - 1950) * ONE) / (ONE - 1950);
-      ar = ar + ((232 - ar) * fm) / ONE;
-      ag = ag + ((244 - ag) * fm) / ONE;
+
+    // Pure-integer Snell-like refraction downward through the wave normal onto sunken checkerboard seabed
+    let refr_d: Vec3i = v_norm(v_sub(rd, v_scale(hit.norm, 680)));
+    let water_depth: i32 = 1150; // ~0.44 * ONE below water surface
+    let t_bed: i32 = (water_depth * ONE) / max(180, -refr_d.y);
+    let bed_x: i32 = hit.pos.x + mul_fp(refr_d.x, t_bed);
+    let bed_z: i32 = hit.pos.z + mul_fp(refr_d.z, t_bed);
+
+    let gx: i32 = select(bed_x / ONE, (bed_x - ONE + 1) / ONE, bed_x < 0);
+    let gz: i32 = select(bed_z / ONE, (bed_z - ONE + 1) / ONE, bed_z < 0);
+    let chk: i32 = (gx + gz) & 1;
+    var bed_r: i32 = select(152, 42, chk == 0);
+    var bed_g: i32 = select(166, 54, chk == 0);
+    var bed_b: i32 = select(182, 70, chk == 0);
+
+    // Subtle caustic brightening under wave crests on the submerged checkerboard
+    let caust: i32 = max(0, c - 1350) / 24;
+    bed_r = clamp(bed_r + caust, 0, 255);
+    bed_g = clamp(bed_g + caust + caust / 3, 0, 255);
+    bed_b = clamp(bed_b + caust + caust / 2, 0, 255);
+
+    // Teal water tint + depth-based translucency (clearer looking straight down, deeper at grazing angles)
+    let wr: i32 = 14 + (c * 28) / ONE;
+    let wg: i32 = 54 + (c * 88) / ONE;
+    let wb: i32 = 88 + (c * 92) / ONE;
+    let clarity: i32 = clamp(ONE - t_bed / 4, 520, 1820);
+    let inv_cl: i32 = ONE - clarity;
+    var ar: i32 = (bed_r * clarity + wr * inv_cl) / ONE;
+    var ag: i32 = (bed_g * clarity + wg * inv_cl) / ONE;
+    var ab: i32 = (bed_b * clarity + wb * inv_cl) / ONE;
+
+    // White sea-foam highlights on spiral crests and shoreline ring
+    if (c > 2020) {
+      let fm: i32 = ((c - 2020) * ONE) / (ONE - 2020);
+      ar = ar + ((236 - ar) * fm) / ONE;
+      ag = ag + ((246 - ag) * fm) / ONE;
       ab = ab + ((252 - ab) * fm) / ONE;
     }
     albedo = Vec3i(ar, ag, ab);
@@ -511,10 +544,19 @@ fn shade_hit(hit: Hit, rd: Vec3i) -> Vec3i {
   return Vec3i(clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255));
 }
 
-// Pure-integer volumetric flames & rising smoke around the base of the orbiting moon
+// Pure-integer volumetric flames wafting behind the moon along its orbital slipstream
 fn composite_moon_fire(ro: Vec3i, rd: Vec3i, max_t: i32, base_col: Vec3i, jitter: i32) -> Vec3i {
-  let plume_c: Vec3i = Vec3i(u.sat_x, u.sat_y + 420, u.sat_z);
-  let plume_r: i32 = 1750;
+  // Moon orbits clockwise in (x, z), so trailing slipstream direction is (-sat_z, 0, +sat_x).
+  let trail_dir: Vec3i = v_norm(Vec3i(-u.sat_z, 0, u.sat_x));
+  let side_dir: Vec3i = Vec3i(-trail_dir.z, 0, trail_dir.x);
+
+  // Tight bounding sphere around the moon base and wafting flame tongues
+  let plume_c: Vec3i = Vec3i(
+    u.sat_x + (trail_dir.x * 360) / ONE,
+    u.sat_y + 220,
+    u.sat_z + (trail_dir.z * 360) / ONE
+  );
+  let plume_r: i32 = 1650;
   let oc: Vec3i = v_sub(ro, plume_c);
   let b: i32 = v_dot(oc, rd);
   if (b > plume_r) { return base_col; }
@@ -548,60 +590,36 @@ fn composite_moon_fire(ro: Vec3i, rd: Vec3i, max_t: i32, base_col: Vec3i, jitter
     let p: Vec3i = v_add(ro, v_scale(rd, t_cur));
     let rel: Vec3i = Vec3i(p.x - u.sat_x, p.y - u.sat_y, p.z - u.sat_z);
 
-    // Height relative to bottom pole of the moon (h = 0 right under base)
+    let along: i32 = v_dot(rel, trail_dir);
+    let cross: i32 = v_dot(rel, side_dir);
     let h: i32 = rel.y + SAT_R;
-    if (h < -260 || h > 2250) { continue; }
+    if (h < -260 || h >= 1150 || along < -780 || along > 1700) { continue; }
 
-    let rad: i32 = i32(isqrt_u32(u32(rel.x * rel.x + rel.z * rel.z)));
-    let n: i32 = fbm3_i(rel.x / 4 + t_anim * 4, (rel.y - t_anim * 34) / 4, rel.z / 4 - t_anim * 3);
-
-    // 1. Flames licking under and around the base of the moon (h in -240..1080)
-    if (h >= -240 && h < 1080) {
-      let max_r: i32 = select(920 - ((h - 200) * 520) / 880, 740 + ((h + 240) * 180) / 440, h < 200);
-      let r_eff: i32 = rad - ((n - 128) * 3);
-      if (r_eff < max_r) {
-        let radial_fall: i32 = ((max_r - max(0, r_eff)) * 256) / max(1, max_r);
-        let h_fall: i32 = select(((1080 - h) * 256) / 880, ((h + 240) * 256) / 440, h < 200);
-        let temp: i32 = clamp((radial_fall * h_fall) / 256 + (n - 110), 0, 255);
-        if (temp > 34) {
-          let alpha: i32 = clamp((temp * 68) >> 8, 0, 110);
-          // Blackbody integer palette: crimson -> orange -> white-gold core
-          let fr: i32 = clamp(temp * 2 + 45, 0, 255);
-          let fg: i32 = clamp((temp - 55) * 2, 0, 245);
-          let fb: i32 = clamp((temp - 155) * 3, 0, 210);
-          let w: i32 = (trans * alpha) >> 8;
-          acc_r = acc_r + ((fr * w) >> 8);
-          acc_g = acc_g + ((fg * w) >> 8);
-          acc_b = acc_b + ((fb * w) >> 8);
-          trans = trans - ((trans * alpha) >> 9);
-        }
-      }
-    }
-
-    // 2. Dark billowing smoke rising above the flames (h in 460..2250)
-    if (h > 460) {
-      let s_rad_max: i32 = 620 + ((h - 460) * 680) / 1790;
-      let drift_x: i32 = rel.x - ((h - 460) * isin_fp(t_anim * 2)) / (ONE * 4);
-      let drift_z: i32 = rel.z - ((h - 460) * icos_fp(t_anim * 2)) / (ONE * 4);
-      let s_rad: i32 = i32(isqrt_u32(u32(drift_x * drift_x + drift_z * drift_z)));
-      if (s_rad < s_rad_max) {
-        let ns: i32 = fbm3_i(drift_x / 5, (rel.y - t_anim * 20) / 5 + 311, drift_z / 5);
-        let r_f: i32 = ((s_rad_max - s_rad) * 256) / max(1, s_rad_max);
-        let h_f: i32 = min(((h - 460) * 256) / 380, ((2250 - h) * 256) / 700);
-        let dens: i32 = clamp(((r_f * clamp(h_f, 0, 256)) >> 8) + ns - 142, 0, 255);
-        if (dens > 28) {
-          let alpha: i32 = clamp((dens * 54) >> 8, 0, 96);
-          // Warm ember under-lighting near flame base, sooty charcoal above
-          let ember: i32 = clamp((1050 - h) / 6, 0, 75);
-          let sr: i32 = 34 + ember;
-          let sg: i32 = 36 + ember / 3;
-          let sb: i32 = 44;
-          let w: i32 = (trans * alpha) >> 8;
-          acc_r = acc_r + ((sr * w) >> 8);
-          acc_g = acc_g + ((sg * w) >> 8);
-          acc_b = acc_b + ((sb * w) >> 8);
-          trans = trans - w;
-        }
+    // Flames licking under/around the base of the moon and wafting backward into the slipstream
+    let waft_center: i32 = max(0, (h + 100) * 5) / 9;
+    let da: i32 = along - waft_center;
+    let rad: i32 = i32(isqrt_u32(u32(da * da + cross * cross)));
+    let n: i32 = fbm3_i(
+      (along - t_anim * 16) / 4,
+      (rel.y - t_anim * 34) / 4,
+      cross / 4 + t_anim * 3
+    );
+    let max_r: i32 = select(900 - ((h - 200) * 520) / 950, 720 + ((h + 260) * 180) / 460, h < 200);
+    let r_eff: i32 = rad - ((n - 128) * 3);
+    if (r_eff < max_r) {
+      let radial_fall: i32 = ((max_r - max(0, r_eff)) * 256) / max(1, max_r);
+      let h_fall: i32 = select(((1150 - h) * 256) / 950, ((h + 260) * 256) / 460, h < 200);
+      let temp: i32 = clamp((radial_fall * h_fall) / 256 + (n - 108), 0, 255);
+      if (temp > 34) {
+        let alpha: i32 = clamp((temp * 72) >> 8, 0, 115);
+        let fr: i32 = clamp(temp * 2 + 45, 0, 255);
+        let fg: i32 = clamp((temp - 55) * 2, 0, 245);
+        let fb: i32 = clamp((temp - 155) * 3, 0, 210);
+        let w: i32 = (trans * alpha) >> 8;
+        acc_r = acc_r + ((fr * w) >> 8);
+        acc_g = acc_g + ((fg * w) >> 8);
+        acc_b = acc_b + ((fb * w) >> 8);
+        trans = trans - ((trans * alpha) >> 9);
       }
     }
   }

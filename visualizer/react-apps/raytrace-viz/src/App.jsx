@@ -25,6 +25,7 @@ export default function App() {
     enableWaves: 0,
     enableFire: 0,
     enableFog: 0,
+    freqMult: 1.0,
     width: 640,
     height: 480,
   })
@@ -38,6 +39,7 @@ export default function App() {
   const [enableWaves, setEnableWaves] = useState(false)
   const [enableFire, setEnableFire] = useState(false)
   const [enableFog, setEnableFog] = useState(false)
+  const [freqMult, setFreqMult] = useState(1.0)
   const [animate, setAnimate] = useState(true)
   const [gpuError, setGpuError] = useState(null)
   const [gpuReady, setGpuReady] = useState(false)
@@ -56,13 +58,14 @@ export default function App() {
     s.enableWaves = enableWaves ? 1 : 0
     s.enableFire = enableFire ? 1 : 0
     s.enableFog = enableFog ? 1 : 0
+    s.freqMult = freqMult
     s.animate = animate
-  }, [viewMode, specPower, enableRefl, bandRes, ssaa2x2, enableWaves, enableFire, enableFog, animate])
+  }, [viewMode, specPower, enableRefl, bandRes, ssaa2x2, enableWaves, enableFire, enableFog, freqMult, animate])
 
-  // Pack 96-byte (24 x i32/u32) uniform buffer strictly as integers
+  // Pack 112-byte (28 x i32/u32) uniform buffer strictly as integers
   const writeUniforms = useCallback((device, uniformBuf, blitBuf) => {
     const s = stateRef.current
-    const data = new Int32Array(24)
+    const data = new Int32Array(28)
     const u32View = new Uint32Array(data.buffer)
 
     // Crane-up curve: close-up stays low and level; zooming out swerves upward
@@ -113,6 +116,7 @@ export default function App() {
     u32View[21] = s.enableWaves
     u32View[22] = s.enableFire
     u32View[23] = s.enableFog
+    data[24] = Math.round(Math.pow(s.freqMult, 1.45) * 256) // Super-linear wave magnitude
 
     device.queue.writeBuffer(uniformBuf, 0, data)
     device.queue.writeBuffer(blitBuf, 0, new Uint32Array([s.width, s.height]))
@@ -174,7 +178,7 @@ export default function App() {
         usage: GPUBufferUsage.STORAGE,
       })
       const uniformBuf = device.createBuffer({
-        size: 96,
+        size: 112,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
       const blitBuf = device.createBuffer({
@@ -220,11 +224,19 @@ export default function App() {
 
       const frame = (now) => {
         if (cancelled) return
+        if (stateRef.current.benchActive) {
+          frames = 0
+          lastFpsStamp = now
+          lastFrameStamp = now
+          rafId = requestAnimationFrame(frame)
+          return
+        }
         const dt = Math.min(0.05, (now - lastFrameStamp) / 1000)
         lastFrameStamp = now
-        stateRef.current.timeTicks = (stateRef.current.timeTicks + Math.max(1, Math.round(dt * 120))) | 0
+        const speedMult = Math.pow(stateRef.current.freqMult, 0.45)
+        stateRef.current.timeTicks = (stateRef.current.timeTicks + Math.max(1, Math.round(dt * 120 * speedMult))) | 0
         if (stateRef.current.animate) {
-          stateRef.current.angle += dt * 0.85
+          stateRef.current.angle += dt * 0.85 * speedMult
         }
 
         writeUniforms(device, uniformBuf, blitBuf)
@@ -286,12 +298,16 @@ export default function App() {
     }
   }, [resolution, writeUniforms])
 
-  // Uncapped GPU Throughput Benchmark (120 compute frames awaited on GPU queue)
+  // Uncapped GPU Throughput Benchmark (120 compute frames awaited on uncontested GPU queue)
   const runUncappedBenchmark = async () => {
     const gpu = gpuRef.current
     if (!gpu || benchRunning) return
     setBenchRunning(true)
+    stateRef.current.benchActive = true
     const { device, computePipeline, computeBindGroup, uniformBuf, blitBuf, width, height } = gpu
+
+    // Drain any in-flight live display frame before starting the benchmark
+    await device.queue.onSubmittedWorkDone()
     writeUniforms(device, uniformBuf, blitBuf)
 
     const N_FRAMES = 120
@@ -333,6 +349,7 @@ export default function App() {
       msPerFrame: msPerFrame.toFixed(2),
       mraysPerSec: mraysPerSec.toFixed(1),
     })
+    stateRef.current.benchActive = false
     setBenchRunning(false)
   }
 
@@ -488,12 +505,37 @@ export default function App() {
           </label>
           <label className="grt-check">
             <input type="checkbox" checked={enableFire} onChange={(e) => setEnableFire(e.target.checked)} />
-            <span>Moon Flames &amp; Rising Smoke</span>
+            <span>Moon Flames (Slipstream Waft)</span>
           </label>
           <label className="grt-check">
             <input type="checkbox" checked={enableFog} onChange={(e) => setEnableFog(e.target.checked)} />
             <span>Rolling Volumetric Fog &amp; Wisps</span>
           </label>
+
+          <div className="grt-sec-title">
+            Frequency Multiplier: {freqMult.toFixed(2)}× (Orbit {Math.pow(freqMult, 0.45).toFixed(2)}× &middot; Waves {Math.pow(freqMult, 1.45).toFixed(2)}×)
+          </div>
+          <input
+            type="range"
+            className="grt-slider"
+            min={0.5}
+            max={4.0}
+            step={0.05}
+            value={freqMult}
+            onChange={(e) => setFreqMult(Number(e.target.value))}
+          />
+          <div className="grt-btn-row">
+            {[0.5, 1, 2, 3, 4].map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`grt-btn ${Math.abs(freqMult - m) < 0.01 ? 'active' : ''}`}
+                onClick={() => setFreqMult(m)}
+              >
+                {m}×
+              </button>
+            ))}
+          </div>
 
           <div className="grt-sec-title">Pipeline Toggles</div>
           <label className="grt-check">

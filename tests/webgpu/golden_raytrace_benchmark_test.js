@@ -30,11 +30,11 @@ export async function runTest(device) {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
     const uniformBuf = device.createBuffer({
-      size: 96,
+      size: 112,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    const data = new Int32Array(24);
+    const data = new Int32Array(28);
     const u32 = new Uint32Array(data.buffer);
     const camDist = 6.4;
     const tZoom = (camDist - 2.1) / (8.5 - 2.1);
@@ -63,6 +63,7 @@ export async function runTest(device) {
     u32[21] = 0; // enable_waves
     u32[22] = 0; // enable_fire
     u32[23] = 0; // enable_fog
+    data[24] = 256; // wave_mag = 1.0x
     device.queue.writeBuffer(uniformBuf, 0, data);
 
     const bindGroup = device.createBindGroup({
