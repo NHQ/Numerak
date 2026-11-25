@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-emerald">
+    <div class="example-info">
+      <h2>Golden Neural WebGPU Graph Studio (MNIST &amp; Fashion-MNIST)</h2>
+      <p>100% pure-integer WebGPU deep learning node-graph studio (i32/u32, zero f32) running 1D Overlap Dirty Dorf Tape, 1-2 Layer Global MLP, 2D Deformable KAN-QKV, and 1-Shot Boltzmann Bus directly on GPU with selectable ReLU Cone, Golden Softmax, and Golden Sigmoid at every activation site, live FWHT-16 spectral control, and optional full 60k/10k local IDX streaming.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/neural-graph-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/neural-graph-viz/" class="link-primary btn-emerald">Open Example &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-gold">
     <div class="example-info">
       <h2>Golden Numerology WebGPU Raytracer (480p / 720p)</h2>

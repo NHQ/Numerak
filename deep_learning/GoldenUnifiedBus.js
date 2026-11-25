@@ -696,7 +696,7 @@ export function fuseGolayVectorsInt32(bmEccAccum, dorfShot24, {
  *                        Plane 2: vertical seam / edge energy (`max(2x2 gx) >= 55`)
  *                        Plane 3: horizontal hem / collar / sole energy (`max(2x2 gy) >= 55`)
  */
-export function extractGrayscaleOctaveFeatures(rawGray784) {
+export function extractGrayscaleOctaveFeatures(rawGray784, { includeCurvature = true } = {}) {
   const silhouette784 = new Uint8Array(784);
   const contour784 = new Uint8Array(784);
   const gxMap = new Uint16Array(784);
@@ -720,7 +720,7 @@ export function extractGrayscaleOctaveFeatures(rawGray784) {
       const gy = Math.abs(rawGray784[rowDn + x] - rawGray784[rowUp + x]);
       gxMap[idx] = gx;
       gyMap[idx] = gy;
-      if (gx + gy >= FIB_I32[11]) { // >= 89
+      if (includeCurvature && gx + gy >= FIB_I32[11]) { // >= 89
         contour784[idx] = 1;
         contourCount++;
       }
@@ -728,13 +728,13 @@ export function extractGrayscaleOctaveFeatures(rawGray784) {
   }
 
   // Fallback for very low-contrast garments so Stage-1 contour curvature is never empty
-  if (contourCount < 20) {
+  if (includeCurvature && contourCount < 20) {
     for (let i = 0; i < 784; i++) {
       if (gxMap[i] + gyMap[i] >= FIB_I32[9]) contour784[i] = 1; // >= 34
     }
   }
 
-  const curv784 = extractPooledCurvature784(contour784);
+  const curv784 = includeCurvature ? extractPooledCurvature784(contour784) : null;
   const octaveSeam784 = new Uint8Array(784);
   const lowThresh = FIB_I32[9];       // 34
   const brightSumThresh = FIB_I32[12] * 4; // 144 * 4 = 576

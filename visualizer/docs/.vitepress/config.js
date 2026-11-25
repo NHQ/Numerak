@@ -1,11 +1,50 @@
 import { defineConfig } from 'vitepress'
 import react from '@vitejs/plugin-react'
+import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { mathjaxPlugin, mathjaxStylesheet } from './mathPlugin.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const shimPath = path.resolve(__dirname, '../../shared/emptyNodeShim.js')
+const dataRoot = path.resolve(__dirname, '../../../data')
+
+const ALLOWED_IDX_FILES = new Set([
+  'train-images-idx3-ubyte',
+  'train-labels-idx1-ubyte',
+  't10k-images-idx3-ubyte',
+  't10k-labels-idx1-ubyte',
+  'fashion-mnist/train-images-idx3-ubyte',
+  'fashion-mnist/train-labels-idx1-ubyte',
+  'fashion-mnist/t10k-images-idx3-ubyte',
+  'fashion-mnist/t10k-labels-idx1-ubyte'
+])
+
+function serveLocalIdxData() {
+  const middleware = (req, res, next) => {
+    if (!req.url || !req.url.startsWith('/__numerak_data__/')) return next()
+    const rel = req.url.slice('/__numerak_data__/'.length).split('?')[0]
+    if (!ALLOWED_IDX_FILES.has(rel)) return next()
+    const fullPath = path.join(dataRoot, rel)
+    if (!fs.existsSync(fullPath)) {
+      res.statusCode = 404
+      res.end('Not found')
+      return
+    }
+    res.setHeader('Content-Type', 'application/octet-stream')
+    res.setHeader('Cache-Control', 'public, max-age=3600')
+    fs.createReadStream(fullPath).pipe(res)
+  }
+  return {
+    name: 'numerak-local-idx-data',
+    configureServer(server) {
+      server.middlewares.use(middleware)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware)
+    }
+  }
+}
 
 export default defineConfig({
   title: "Numerak",
@@ -26,7 +65,7 @@ export default defineConfig({
     }
   },
   vite: {
-    plugins: [react()],
+    plugins: [serveLocalIdxData(), react()],
     resolve: {
       alias: {
         webgpu: shimPath,
@@ -60,6 +99,7 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/guide' },
             { text: 'Golden WebGPU Raytracer', link: '/examples/raytrace-viz/guide' },
             { text: 'Golden State-Space Constraint Solver', link: '/examples/csp-viz/guide' },
             { text: 'Golden Boltzmann MNIST Solver', link: '/examples/boltzmann-viz/guide' },
@@ -71,6 +111,7 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/' },
             { text: 'Golden WebGPU Raytracer (480p / 720p)', link: '/examples/raytrace-viz/' },
             { text: 'Golden CSP Solver (Sudoku / N-Queens / Graph / Maze / Adder)', link: '/examples/csp-viz/' },
             { text: 'Golden Boltzmann Classifier', link: '/examples/boltzmann-viz/' },
