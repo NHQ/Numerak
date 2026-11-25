@@ -7,6 +7,7 @@ const libraryFiles = [
     'csa.wgsl',
     'mwn_add.wgsl',
     'mwn_adic.wgsl',
+    'mwn_golden_arith.wgsl',
     'mwn_add_struct.wgsl',
     'mwn_bitwise_and.wgsl',
     'mwn_bitwise_not.wgsl',

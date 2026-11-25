@@ -31,4 +31,8 @@ npx vite build react-apps/csp-viz --base=/examples/csp-viz-app/ --outDir ../../d
 echo "-> Building raytrace-viz"
 npx vite build react-apps/raytrace-viz --base=/examples/raytrace-viz-app/ --outDir ../../docs/public/examples/raytrace-viz-app --emptyOutDir
 
+# Build neural-graph-viz
+echo "-> Building neural-graph-viz"
+npx vite build react-apps/neural-graph-viz --base=/examples/neural-graph-viz-app/ --outDir ../../docs/public/examples/neural-graph-viz-app --emptyOutDir
+
 echo "Done."
