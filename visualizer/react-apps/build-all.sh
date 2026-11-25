@@ -35,4 +35,8 @@ npx vite build react-apps/raytrace-viz --base=/examples/raytrace-viz-app/ --outD
 echo "-> Building neural-graph-viz"
 npx vite build react-apps/neural-graph-viz --base=/examples/neural-graph-viz-app/ --outDir ../../docs/public/examples/neural-graph-viz-app --emptyOutDir
 
+# Build hypervisor-viz
+echo "-> Building hypervisor-viz"
+npx vite build react-apps/hypervisor-viz --base=/examples/hypervisor-viz-app/ --outDir ../../docs/public/examples/hypervisor-viz-app --emptyOutDir
+
 echo "Done."
