@@ -1199,3 +1199,180 @@
   color: var(--ng-muted);
   padding: 16px;
 }
+
+/* Hypervisor RPC Launcher & Native <dialog> Host */
+.ng-rpc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding-block: 3px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  background: rgba(57, 197, 207, 0.14);
+  border: 1px solid rgba(57, 197, 207, 0.48);
+  color: #79e2ea;
+}
+
+.ng-hv-launch-btn {
+  border: 1px solid rgba(57, 197, 207, 0.55);
+  border-radius: 8px;
+  padding-block: 6px;
+  padding-inline: 11px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  color: #8cecf3;
+  background: linear-gradient(135deg, rgba(57, 197, 207, 0.18) 0%, rgba(188, 140, 255, 0.16) 100%);
+  transition: border-color 0.15s ease, filter 0.15s ease;
+}
+
+.ng-hv-launch-btn:hover:not(:disabled) {
+  border-color: var(--ng-gold);
+  filter: brightness(1.12);
+}
+
+.ng-hv-launch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+dialog.ng-hv-dialog {
+  inline-size: min(1480px, 96vw);
+  block-size: min(92vh, 980px);
+  max-inline-size: none;
+  max-block-size: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ng-border-hi);
+  border-radius: 14px;
+  background: #090d14;
+  color: var(--ng-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+dialog.ng-hv-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+dialog.ng-hv-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ng-hv-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(5, 8, 14, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.ng-hv-dialog-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-block: 10px;
+  padding-inline: 14px;
+  background: #101725;
+  border-block-end: 1px solid var(--ng-border);
+}
+
+.ng-hv-dialog-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ng-hv-dialog-meta h2 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ng-gold);
+}
+
+.ng-hv-session-tag {
+  font-size: 0.7rem;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: rgba(242, 204, 96, 0.12);
+  border: 1px solid rgba(242, 204, 96, 0.35);
+  color: #f4d67c;
+}
+
+.ng-hv-dialog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ng-hv-mode-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #0a0f18;
+  border: 1px solid var(--ng-border);
+}
+
+.ng-hv-mode-btn {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ng-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding-block: 4px;
+  padding-inline: 9px;
+  cursor: pointer;
+}
+
+.ng-hv-mode-btn.active {
+  background: rgba(57, 197, 207, 0.16);
+  border-color: rgba(57, 197, 207, 0.45);
+  color: #8cecf3;
+}
+
+.ng-hv-detach-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(188, 140, 255, 0.45);
+  border-radius: 8px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-decoration: none;
+  color: #d6b8ff;
+  background: rgba(188, 140, 255, 0.12);
+}
+
+.ng-hv-detach-link:hover {
+  border-color: var(--ng-purple);
+  background: rgba(188, 140, 255, 0.22);
+}
+
+.ng-hv-dialog-body {
+  min-block-size: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 10px;
+  background: #090d14;
+}
+
+.ng-hv-iframe {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 740px;
+  border: 0;
+  border-radius: 10px;
+  background: #090d14;
+}
+

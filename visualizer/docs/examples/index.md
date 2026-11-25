@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-blue">
+    <div class="example-info">
+      <h2>Golden Dynamic CSP Hypervisor (Parallel GPU + Self-Tuning Meta-CSP + RPC)</h2>
+      <p>Standalone and RPC-embeddable pure-integer WebGPU hyperparameter solver. Evaluates disparate architectures in parallel with sub-millisecond GPU weight cloning, learns an Expanding-Board Operator E across fast-to-full tiles, locks or frees individual axes, self-tunes its own Meta-CSP parameters in the same Fibonacci state space via pure-integer Golden Spearman correlation, and pushes solved configs back to caller UIs over postMessage or BroadcastChannel.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/hypervisor-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/hypervisor-viz/" class="link-primary btn-blue">Open Hypervisor &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-emerald">
     <div class="example-info">
       <h2>Golden Neural WebGPU Graph Studio (MNIST &amp; Fashion-MNIST)</h2>

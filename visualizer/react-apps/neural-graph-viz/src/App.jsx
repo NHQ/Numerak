@@ -10,6 +10,13 @@ import { buildVisualGraph, ARCH_PRESETS, HIDDEN_ACTIVATION_OPTIONS } from './gra
 import GraphCanvas from './components/GraphCanvas.jsx'
 import InspectorPanel from './components/InspectorPanel.jsx'
 import InferenceLab from './components/InferenceLab.jsx'
+import {
+  HypervisorRpcClient,
+  buildHypervisorUrl,
+  generateSessionId
+} from '../../../shared/hypervisorRpc.js'
+import HypervisorApp from '../../hypervisor-viz/src/App.jsx'
+import '../../hypervisor-viz/src/index.css'
 
 const ACT_SHORT = Object.fromEntries(HIDDEN_ACTIVATION_OPTIONS.map((o) => [o.id, o.short]))
 
@@ -124,6 +131,17 @@ export default function App() {
   const [loadingFullIdx, setLoadingFullIdx] = useState(false)
   const [fullIdxNote, setFullIdxNote] = useState('')
 
+  // Hypervisor RPC bridge + native <dialog> integration
+  const hvSessionId = useMemo(() => generateSessionId('ng'), [])
+  const [hvOpen, setHvOpen] = useState(false)
+  const [hvMode, setHvMode] = useState('direct') // 'direct' (shared GPU) | 'iframe' (postMessage RPC)
+  const [hvRpcBanner, setHvRpcBanner] = useState(null)
+  const hvDialogRef = useRef(null)
+  const hvIframeRef = useRef(null)
+  const hvRpcClientRef = useRef(null)
+  const configRef = useRef(config)
+  configRef.current = config
+
   const engineRef = useRef(null)
   const deviceRef = useRef(null)
   const stopFlagRef = useRef(false)
@@ -133,6 +151,92 @@ export default function App() {
 
   const compactMnist = useMemo(() => getCompactRealMnist(), [])
   const compactFashion = useMemo(() => getCompactRealFashion(), [])
+
+  const applyHypervisorSolvedConfig = useCallback((solvedCfg, metaInfo = {}) => {
+    if (!solvedCfg || typeof solvedCfg !== 'object') return
+    const allowedKeys = Object.keys(DEFAULT_GPU_CONFIG)
+    const patch = {}
+    for (const key of allowedKeys) {
+      if (key === 'dataset' || key === 'maxTrainSamples') continue
+      if (Object.prototype.hasOwnProperty.call(solvedCfg, key) && solvedCfg[key] !== undefined) {
+        patch[key] = solvedCfg[key]
+      }
+    }
+    if (Object.keys(patch).length === 0) return
+    setConfig((prev) => ({ ...prev, ...patch }))
+    const tag = metaInfo.species || patch.arch || 'solved'
+    const accStr = metaInfo.testAcc != null
+      ? `Test ${metaInfo.testAcc}%`
+      : (metaInfo.bestValAcc != null ? `Val ${metaInfo.bestValAcc}%` : 'synced')
+    const idTag = metaInfo.candidateId ? `#${metaInfo.candidateId} ` : ''
+    const summary = `RPC Applied ${idTag}${tag} (${accStr})`
+    setHvRpcBanner({ summary, ts: Date.now() })
+    setStatusMsg(`Hypervisor RPC applied ${idTag}${tag} (B=${patch.batchSize ?? configRef.current.batchSize}) -> ${accStr}.`)
+  }, [])
+
+  // Persistent Hypervisor RPC client (works across iframe postMessage & detached BroadcastChannel tabs)
+  useEffect(() => {
+    const client = new HypervisorRpcClient({
+      sessionId: hvSessionId,
+      callerName: 'Golden Neural Graph Studio',
+      onReady: () => {
+        client.attachConfig(configRef.current)
+      },
+      onApplyConfig: (solvedCfg, payload) => {
+        applyHypervisorSolvedConfig(solvedCfg, payload)
+      }
+    })
+    hvRpcClientRef.current = client
+    return () => {
+      client.destroy()
+      hvRpcClientRef.current = null
+    }
+  }, [hvSessionId, applyHypervisorSolvedConfig])
+
+  const openHypervisorDialog = useCallback(() => {
+    setHvOpen(true)
+    const dlg = hvDialogRef.current
+    if (dlg && !dlg.open) {
+      dlg.showModal()
+    }
+    hvRpcClientRef.current?.attachConfig(configRef.current)
+  }, [])
+
+  const closeHypervisorDialog = useCallback(() => {
+    const dlg = hvDialogRef.current
+    if (dlg && dlg.open) {
+      dlg.close()
+    }
+    setHvOpen(false)
+  }, [])
+
+  const pushConfigToHypervisor = useCallback(() => {
+    const iframeWin = hvIframeRef.current?.contentWindow || null
+    if (iframeWin) hvRpcClientRef.current?.attachTargetWindow(iframeWin)
+    hvRpcClientRef.current?.attachConfig(configRef.current)
+    setHvRpcBanner({
+      summary: `Pushed ${configRef.current.arch} (B=${configRef.current.batchSize}) to Hypervisor`,
+      ts: Date.now()
+    })
+  }, [])
+
+  const hypervisorEmbedUrl = useMemo(
+    () => buildHypervisorUrl('/examples/hypervisor-viz-app/', {
+      sessionId: hvSessionId,
+      embed: true,
+      callerName: 'Golden Neural Graph Studio'
+    }),
+    [hvSessionId]
+  )
+
+  const hypervisorDetachedUrl = useMemo(
+    () => buildHypervisorUrl('/examples/hypervisor-viz-app/', {
+      sessionId: hvSessionId,
+      embed: false,
+      callerName: 'Golden Neural Graph Studio'
+    }),
+    [hvSessionId]
+  )
 
   // Initialize WebGPU device and compile shared integer pipelines once
   useEffect(() => {
@@ -564,6 +668,11 @@ export default function App() {
               {gpuState.label}
             </span>
             <span className="ng-int-pill">100% Pure i32 / u32</span>
+            {hvRpcBanner && (
+              <span className="ng-rpc-pill" title={`Session ${hvSessionId}`}>
+                {hvRpcBanner.summary}
+              </span>
+            )}
           </div>
           <p className="ng-subtitle">{statusMsg}</p>
         </div>
@@ -591,6 +700,15 @@ export default function App() {
               onClick={handleTrain}
             >
               {isTraining ? 'Stop GPU Run' : (config.arch === 'unified_bm' ? 'Imprint & Eval GPU' : 'Train on GPU')}
+            </button>
+            <button
+              type="button"
+              className="ng-hv-launch-btn"
+              disabled={isTraining}
+              onClick={openHypervisorDialog}
+              title="Open Golden Dynamic CSP Hypervisor over RPC to tune network parameters and send updates back"
+            >
+              Hypervisor RPC
             </button>
             <button
               type="button"
@@ -691,6 +809,93 @@ export default function App() {
         onPickSample={handlePickSample}
         onRunSingleInfer={() => runSingleInference()}
       />
+
+      {/* Native <dialog> host for Golden Dynamic CSP Hypervisor (direct shared-GPU or iframe RPC) */}
+      <dialog
+        ref={hvDialogRef}
+        className="ng-hv-dialog"
+        aria-labelledby="ng-hv-dialog-title"
+        onClose={() => setHvOpen(false)}
+      >
+        <div className="ng-hv-dialog-bar">
+          <div className="ng-hv-dialog-meta">
+            <h2 id="ng-hv-dialog-title">Golden Dynamic CSP Hypervisor</h2>
+            <span className="ng-mono ng-hv-session-tag">RPC Session: {hvSessionId}</span>
+          </div>
+          <div className="ng-hv-dialog-controls">
+            <div className="ng-hv-mode-switch" role="group" aria-label="Hypervisor transport mode">
+              <button
+                type="button"
+                className={`ng-hv-mode-btn ${hvMode === 'direct' ? 'active' : ''}`}
+                onClick={() => setHvMode('direct')}
+              >
+                Direct Embed (Shared GPU)
+              </button>
+              <button
+                type="button"
+                className={`ng-hv-mode-btn ${hvMode === 'iframe' ? 'active' : ''}`}
+                onClick={() => setHvMode('iframe')}
+              >
+                Iframe RPC
+              </button>
+            </div>
+            <button
+              type="button"
+              className="ng-ghost-btn"
+              onClick={pushConfigToHypervisor}
+            >
+              Push Current Config
+            </button>
+            <a
+              href={hypervisorDetachedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ng-hv-detach-link"
+              onClick={() => {
+                setTimeout(() => hvRpcClientRef.current?.attachConfig(configRef.current), 400)
+              }}
+            >
+              Open Detached Tab &nearr;
+            </a>
+            <button
+              type="button"
+              className="ng-ghost-btn"
+              onClick={closeHypervisorDialog}
+              aria-label="Close Hypervisor dialog"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+
+        <div className="ng-hv-dialog-body">
+          {hvOpen && hvMode === 'direct' && (
+            <HypervisorApp
+              initialCallerConfig={config}
+              callerNameProp="Golden Neural Graph Studio"
+              sessionIdProp={hvSessionId}
+              embedModeProp={true}
+              sharedDevice={deviceRef.current}
+              onApplyConfig={(solvedCfg, metaInfo) => applyHypervisorSolvedConfig(solvedCfg, metaInfo)}
+            />
+          )}
+          {hvOpen && hvMode === 'iframe' && (
+            <iframe
+              ref={hvIframeRef}
+              src={hypervisorEmbedUrl}
+              title="Golden Dynamic CSP Hypervisor Iframe"
+              className="ng-hv-iframe"
+              onLoad={() => {
+                const win = hvIframeRef.current?.contentWindow || null
+                if (win) {
+                  hvRpcClientRef.current?.attachTargetWindow(win)
+                  hvRpcClientRef.current?.attachConfig(configRef.current)
+                }
+              }}
+            />
+          )}
+        </div>
+      </dialog>
     </div>
   )
 }
