@@ -192,9 +192,17 @@ export function generateSyntheticMnist(perClass = 9) {
   return { classBatches, canonicalDigits, source: 'synthetic-golden-28x28' };
 }
 
+export const FASHION_MNIST_LABELS = [
+  'T-shirt/top', 'Trouser', 'Pullover', 'Dress', 'Coat',
+  'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot'
+];
+
+const FASHION_BASE_URL = 'https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/master/data/fashion/';
+
 /**
- * Parses an uncompressed IDX3 image buffer into binary Uint8Array(784) records.
- * Uses pure integer threshold `byte >= threshold ? 1 : 0` (analog of `data.greaterEqual(0.5)` in boltzmann.js:44).
+ * Parses an uncompressed IDX3 image buffer into Uint8Array(784) records.
+ * When `threshold === null` (or `< 0`), preserves exact raw `0..255` grayscale bytes.
+ * Otherwise applies pure integer threshold `byte >= threshold ? 1 : 0`.
  */
 export function parseIdxImages(u8Buffer, threshold = 128, maxCount = Infinity) {
   const view = new DataView(u8Buffer.buffer, u8Buffer.byteOffset, u8Buffer.byteLength);
@@ -207,13 +215,19 @@ export function parseIdxImages(u8Buffer, threshold = 128, maxCount = Infinity) {
   const cols = view.getUint32(12, false);
   const recBytes = rows * cols;
   const images = new Array(total);
+  const keepRaw = threshold === null || threshold < 0;
   let offset = IMAGE_HEADER_BYTES;
   for (let n = 0; n < total; n++) {
-    const img = new Uint8Array(recBytes);
-    for (let i = 0; i < recBytes; i++) {
-      img[i] = u8Buffer[offset++] >= threshold ? 1 : 0;
+    if (keepRaw) {
+      images[n] = u8Buffer.slice(offset, offset + recBytes);
+      offset += recBytes;
+    } else {
+      const img = new Uint8Array(recBytes);
+      for (let i = 0; i < recBytes; i++) {
+        img[i] = u8Buffer[offset++] >= threshold ? 1 : 0;
+      }
+      images[n] = img;
     }
-    images[n] = img;
   }
   return images;
 }
@@ -243,17 +257,17 @@ function expectedMagicForFile(baseName) {
 }
 
 /**
- * Downloads (from Google Cloud Storage CVDF mirror) and caches the 4 uncompressed
- * MNIST IDX `.ubyte` files into `data/` if not already cached on disk.
+ * Downloads (from Google Cloud Storage CVDF mirror or custom `baseUrl`) and caches the 4
+ * uncompressed IDX `.ubyte` files into `cacheDir` if not already cached on disk.
  *
- * Subsequent runs read directly from the local `data/` cache with zero network I/O.
- *
- * @param {object} [opts]
- * @param {string|null} [opts.cacheDir=null] - Target cache directory (defaults to `<repo>/data`)
- * @param {boolean} [opts.verbose=true] - Log download/cache status
- * @returns {Promise<{ cacheDir: string, files: Record<string, string>, downloadedCount: number }>}
+ * Subsequent runs read directly from the local cache with zero network I/O.
  */
-export async function downloadAndCacheMnist({ cacheDir = null, verbose = true } = {}) {
+export async function downloadAndCacheMnist({
+  cacheDir = null,
+  verbose = true,
+  baseUrl = BASE_URL,
+  label = 'MNIST'
+} = {}) {
   const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
   if (!isNode) {
     throw new Error('downloadAndCacheMnist is only supported in Node.js environments.');
@@ -338,8 +352,8 @@ export async function downloadAndCacheMnist({ cacheDir = null, verbose = true } 
       continue;
     }
 
-    const url = `${BASE_URL}${baseName}.gz`;
-    if (verbose) console.log(`[MNIST download]   Fetching ${url} ...`);
+    const url = `${baseUrl}${baseName}.gz`;
+    if (verbose) console.log(`[${label} download] Fetching ${url} ...`);
     const gzBuf = await fetchBufferWithRedirects(url);
     const rawBuf = zlib.gunzipSync(gzBuf);
     if (rawBuf.readUInt32BE(0) !== magic) {
@@ -351,7 +365,7 @@ export async function downloadAndCacheMnist({ cacheDir = null, verbose = true } 
     files[baseName] = targetPath;
     downloadedCount++;
     if (verbose) {
-      console.log(`[MNIST cached]     Saved ${baseName} (${(rawBuf.byteLength / (1024 * 1024)).toFixed(2)} MB)`);
+      console.log(`[${label} cached]   Saved ${baseName} (${(rawBuf.byteLength / (1024 * 1024)).toFixed(2)} MB)`);
     }
   }
 
@@ -359,8 +373,24 @@ export async function downloadAndCacheMnist({ cacheDir = null, verbose = true } 
 }
 
 /**
- * Loads real MNIST IDX binary files from `data/` (downloading & caching automatically when
- * `allowDownload: true`), returning class-separated binary `Uint8Array(784)` training batches
+ * Downloads and caches Fashion-MNIST IDX `.ubyte` files into `data/fashion-mnist/`.
+ */
+export async function downloadAndCacheFashionMnist({ cacheDir = null, verbose = true } = {}) {
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const resolved = cacheDir ? path.resolve(cacheDir) : path.join(moduleDir, 'fashion-mnist');
+  return downloadAndCacheMnist({
+    cacheDir: resolved,
+    verbose,
+    baseUrl: FASHION_BASE_URL,
+    label: 'Fashion-MNIST'
+  });
+}
+
+/**
+ * Loads real IDX binary files from `data/` (downloading & caching automatically when
+ * `allowDownload: true`), returning class-separated `Uint8Array(784)` training batches
  * and held-out `t10k` test batches. Falls back cleanly to synthetic 28x28 digits if offline
  * and uncached.
  */
@@ -371,7 +401,12 @@ export async function loadGoldenMnist({
   allowDownload = true,
   verbose = false,
   threshold = 128,
-  strided = false
+  rawGrayscale = false,
+  strided = false,
+  loadAll = false,
+  baseUrl = BASE_URL,
+  datasetLabel = 'MNIST',
+  sourceName = 'idx-mnist-disk'
 } = {}) {
   const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
   if (!isNode) {
@@ -389,28 +424,32 @@ export async function loadGoldenMnist({
   try {
     const allCached = MNIST_FILES.every((f) => fs.existsSync(path.join(targetDir, f)));
     if (!allCached && allowDownload) {
-      await downloadAndCacheMnist({ cacheDir: targetDir, verbose });
+      await downloadAndCacheMnist({ cacheDir: targetDir, verbose, baseUrl, label: datasetLabel });
     }
 
     const trainImgPath = path.join(targetDir, 'train-images-idx3-ubyte');
     const trainLblPath = path.join(targetDir, 'train-labels-idx1-ubyte');
     const testImgPath = path.join(targetDir, 't10k-images-idx3-ubyte');
     const testLblPath = path.join(targetDir, 't10k-labels-idx1-ubyte');
+    const parseThresh = rawGrayscale ? null : threshold;
 
     if (fs.existsSync(trainImgPath) && fs.existsSync(trainLblPath)) {
-      const maxTrainScan = strided ? 30000 : Math.min(60000, Math.max(3000, perClass * 30));
-      const trainImages = parseIdxImages(new Uint8Array(fs.readFileSync(trainImgPath)), threshold, maxTrainScan);
+      const effectivePerClass = loadAll ? 60000 : perClass;
+      const maxTrainScan = (loadAll || effectivePerClass > 2000)
+        ? 60000
+        : (strided ? 30000 : Math.min(60000, Math.max(3000, effectivePerClass * 30)));
+      const trainImages = parseIdxImages(new Uint8Array(fs.readFileSync(trainImgPath)), parseThresh, maxTrainScan);
       const trainLabels = parseIdxLabels(new Uint8Array(fs.readFileSync(trainLblPath)), maxTrainScan);
 
       let classBatches;
-      if (strided) {
+      if (strided && !loadAll) {
         const buckets = Array.from({ length: NUM_CLASSES }, () => []);
         for (let i = 0; i < trainLabels.length; i++) {
           const c = trainLabels[i];
           if (c >= 0 && c < NUM_CLASSES) buckets[c].push(trainImages[i]);
         }
         classBatches = buckets.map((b) => {
-          const cnt = Math.min(perClass, b.length);
+          const cnt = Math.min(effectivePerClass, b.length);
           const step = Math.max(1, (b.length / Math.max(1, cnt)) | 0);
           return Array.from({ length: cnt }, (_, k) => b[k * step]);
         });
@@ -418,7 +457,7 @@ export async function loadGoldenMnist({
         classBatches = Array.from({ length: NUM_CLASSES }, () => []);
         for (let i = 0; i < trainLabels.length; i++) {
           const c = trainLabels[i];
-          if (c >= 0 && c < NUM_CLASSES && classBatches[c].length < perClass) {
+          if (c >= 0 && c < NUM_CLASSES && classBatches[c].length < effectivePerClass) {
             classBatches[c].push(trainImages[i]);
           }
         }
@@ -426,18 +465,21 @@ export async function loadGoldenMnist({
 
       let testBatches = classBatches;
       if (fs.existsSync(testImgPath) && fs.existsSync(testLblPath)) {
-        const maxTestScan = strided ? 10000 : Math.min(10000, Math.max(2000, testPerClass * 25));
-        const testImages = parseIdxImages(new Uint8Array(fs.readFileSync(testImgPath)), threshold, maxTestScan);
+        const effectiveTestPerClass = loadAll ? 10000 : testPerClass;
+        const maxTestScan = (loadAll || strided || effectiveTestPerClass >= 500)
+          ? 10000
+          : Math.min(10000, Math.max(2000, effectiveTestPerClass * 25));
+        const testImages = parseIdxImages(new Uint8Array(fs.readFileSync(testImgPath)), parseThresh, maxTestScan);
         const testLabels = parseIdxLabels(new Uint8Array(fs.readFileSync(testLblPath)), maxTestScan);
         let tBatches;
-        if (strided) {
+        if (strided && !loadAll && effectiveTestPerClass < 800) {
           const tBuckets = Array.from({ length: NUM_CLASSES }, () => []);
           for (let i = 0; i < testLabels.length; i++) {
             const c = testLabels[i];
             if (c >= 0 && c < NUM_CLASSES) tBuckets[c].push(testImages[i]);
           }
           tBatches = tBuckets.map((b) => {
-            const cnt = Math.min(testPerClass, b.length);
+            const cnt = Math.min(effectiveTestPerClass, b.length);
             const step = Math.max(1, (b.length / Math.max(1, cnt)) | 0);
             return Array.from({ length: cnt }, (_, k) => b[k * step]);
           });
@@ -445,7 +487,7 @@ export async function loadGoldenMnist({
           tBatches = Array.from({ length: NUM_CLASSES }, () => []);
           for (let i = 0; i < testLabels.length; i++) {
             const c = testLabels[i];
-            if (c >= 0 && c < NUM_CLASSES && tBatches[c].length < testPerClass) {
+            if (c >= 0 && c < NUM_CLASSES && tBatches[c].length < effectiveTestPerClass) {
               tBatches[c].push(testImages[i]);
             }
           }
@@ -461,13 +503,13 @@ export async function loadGoldenMnist({
           classBatches,
           testBatches,
           canonicalDigits,
-          source: 'idx-mnist-disk'
+          source: sourceName
         };
       }
     }
   } catch (err) {
     if (verbose) {
-      console.warn(`[MNIST fallback] Could not load/download IDX MNIST (${err.message}); using synthetic 28x28.`);
+      console.warn(`[${datasetLabel} fallback] Could not load/download IDX (${err.message}); using synthetic 28x28.`);
     }
   }
 
@@ -475,12 +517,51 @@ export async function loadGoldenMnist({
   return { ...syn, testBatches: syn.classBatches };
 }
 
-// Allow running `node data/mnist_golden.js` directly to populate/verify the disk cache
+/**
+ * Loads Fashion-MNIST (`60k` train / `10k` test, 10 garment classes) from `data/fashion-mnist/`,
+ * defaulting to `rawGrayscale: true` (exact `0..255` Uint8Array(784) pixel bytes).
+ */
+export async function loadFashionMnist({
+  perClass = 2000,
+  testPerClass = 1000,
+  dataDir = null,
+  allowDownload = true,
+  verbose = true,
+  rawGrayscale = true,
+  threshold = 64,
+  strided = false,
+  loadAll = false
+} = {}) {
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const targetDir = dataDir ? path.resolve(dataDir) : path.join(moduleDir, 'fashion-mnist');
+  return loadGoldenMnist({
+    perClass,
+    testPerClass,
+    dataDir: targetDir,
+    allowDownload,
+    verbose,
+    threshold,
+    rawGrayscale,
+    strided,
+    loadAll,
+    baseUrl: FASHION_BASE_URL,
+    datasetLabel: 'Fashion-MNIST',
+    sourceName: 'idx-fashion-mnist-disk'
+  });
+}
+
+// Allow running `node data/mnist_golden.js [--fashion]` directly to populate/verify disk cache
 if (typeof process !== 'undefined' && process.argv?.[1]?.endsWith('mnist_golden.js')) {
-  downloadAndCacheMnist({ verbose: true }).then(({ cacheDir, downloadedCount }) => {
-    console.log(`MNIST cache ready in ${cacheDir} (${downloadedCount} newly downloaded).`);
+  const isFashion = process.argv.includes('--fashion');
+  const fn = isFashion ? downloadAndCacheFashionMnist : downloadAndCacheMnist;
+  const tag = isFashion ? 'Fashion-MNIST' : 'MNIST';
+  fn({ verbose: true }).then(({ cacheDir, downloadedCount }) => {
+    console.log(`${tag} cache ready in ${cacheDir} (${downloadedCount} newly downloaded).`);
   }).catch((err) => {
-    console.error('MNIST download failed:', err.message);
+    console.error(`${tag} download failed:`, err.message);
     process.exit(1);
   });
 }
+
