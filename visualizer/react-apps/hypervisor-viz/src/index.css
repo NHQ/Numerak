@@ -593,3 +593,42 @@
   display: grid;
   gap: 3px;
 }
+
+/* Read-only telemetry chip refinement + Auto-Mute + Maze Solution Trace */
+.hv-ch-chip.is-readonly {
+  cursor: default;
+}
+
+.hv-axis-row.is-automuted {
+  border-style: dashed;
+  border-color: rgba(245, 196, 81, 0.48);
+  background: rgba(16, 23, 35, 0.72);
+}
+
+.hv-maze-list {
+  display: grid;
+  gap: 6px;
+  max-block-size: 210px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.hv-maze-row {
+  background: var(--hv-panel-alt);
+  border: 1px solid var(--hv-border);
+  border-radius: 7px;
+  padding: 6px 9px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 11px;
+}
+
+.hv-maze-params {
+  color: var(--hv-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+}
+

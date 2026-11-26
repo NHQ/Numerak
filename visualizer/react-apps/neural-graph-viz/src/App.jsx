@@ -162,6 +162,9 @@ export default function App() {
         patch[key] = solvedCfg[key]
       }
     }
+    if (Array.isArray(solvedCfg.mazeSchedule) && solvedCfg.mazeSchedule.length > 0) {
+      patch.mazeSchedule = solvedCfg.mazeSchedule
+    }
     if (Object.keys(patch).length === 0) return
     setConfig((prev) => ({ ...prev, ...patch }))
     const tag = metaInfo.species || patch.arch || 'solved'
