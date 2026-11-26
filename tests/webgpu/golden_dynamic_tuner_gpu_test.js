@@ -23,7 +23,9 @@ import {
 } from '../../deep_learning/GoldenNeuralWebGPU.js';
 import {
   CORR_SCALE,
+  DEFAULT_TUNER_AXES,
   HEAVY_TUNER_AXES,
+  GoldenDynamicBoardCSP,
   goldenPearsonScaled,
   goldenSpearmanScaled,
   analyzeGoldenCorrelations,
@@ -68,7 +70,39 @@ function verifyGoldenCorrelatorUnit() {
            (p.paramA === 'batchSize' && p.paramB === 'totalSamples')
   );
   assert.ok(coupling && coupling.spearman > 0.8, `Expected elite-conditioned coupling > 0.8, got ${JSON.stringify(coupling)}`);
-  return { tieSpearman: +gotSp.toFixed(4), synScaleCoupling: coupling.spearman };
+
+  // 5. Verify flattened M x M one-hot cross-axis exclusion induction + live meta_rayStrength scaling
+  const csp = new GoldenDynamicBoardCSP(DEFAULT_TUNER_AXES, { seed: 99, selfTuneMeta: false });
+  csp.setAxisEnabled('meta_rayStrength', false, 2); // lock rayStrength = 3x
+  assert.equal(csp.getActiveMetaParams().rayStrength, 3);
+  const mockCands = [
+    { alive: true, valAcc: 95.0, choices: [1, 1, 1, 1, 1, 0], collapsed: false },
+    { alive: true, valAcc: 94.5, choices: [1, 2, 1, 1, 2, 0], collapsed: false },
+    { alive: false, valAcc: 81.0, choices: [0, 0, 2, 0, 0, 1], collapsed: false },
+    { alive: false, valAcc: 80.5, choices: [2, 0, 2, 1, 0, 1], collapsed: false }
+  ];
+  // Pair (axis 1 ch 0, axis 2 ch 2) has 0 elite hits and 2 failure hits -> must induce pairRays += 3
+  csp.updateFromCohort(mockCands, {
+    outcomeCorrs: [{ param: 'batchSize', spearmanScaled: 1100 }]
+  });
+  const inducedKey = csp._pairKey(1, 0, 2, 2);
+  assert.ok(csp._inducedPairKeys.has(inducedKey), 'Expected cross-axis (1:0 | 2:2) exclusion to be induced');
+  assert.equal(csp.pairRays.get(inducedKey), 3, 'Expected induced exclusion ray to scale with meta_rayStrength=3');
+
+  // 6. Verify symmetric rank-index Spearman split on exponential batchSize = [32, 64, 128, 256]
+  const cspSym = new GoldenDynamicBoardCSP(DEFAULT_TUNER_AXES, { seed: 77, selfTuneMeta: false });
+  cspSym.setAxisEnabled('meta_rayStrength', false, 0); // rayStrength = 1x
+  const bAx = cspSym.axisByName.get('batchSize');
+  cspSym.updateFromCohort([], { outcomeCorrs: [{ param: 'batchSize', spearmanScaled: 900 }] });
+  const posRays = [0, 1, 2, 3].map((ci) => cspSym.getRayCount(bAx, ci));
+  assert.deepEqual(posRays, [1, 1, 0, 0], `Positive Spearman must ray exact bottom 2 channels, got ${posRays}`);
+  const cspNeg = new GoldenDynamicBoardCSP(DEFAULT_TUNER_AXES, { seed: 77, selfTuneMeta: false });
+  cspNeg.setAxisEnabled('meta_rayStrength', false, 0);
+  cspNeg.updateFromCohort([], { outcomeCorrs: [{ param: 'batchSize', spearmanScaled: -900 }] });
+  const negRays = [0, 1, 2, 3].map((ci) => cspNeg.getRayCount(bAx, ci));
+  assert.deepEqual(negRays, [0, 0, 1, 1], `Negative Spearman must ray exact top 2 channels, got ${negRays}`);
+
+  return { tieSpearman: +gotSp.toFixed(4), synScaleCoupling: coupling.spearman, inducedPairs: csp._lastInducedPeerCount };
 }
 
 async function verifyGpuHotSwapAndTileContinuation(device, tile0, tile1) {
@@ -131,20 +165,24 @@ async function verifyGpuHotSwapAndTileContinuation(device, tile0, tile1) {
   };
 }
 
-function buildDatasetTile(tileIdx, ds, perClassTotal, testPreparedCurv, testPreparedRaw, prepCache) {
+function buildDatasetTile(tileIdx, ds, perClassTrainCap, testPreparedCurv, testPreparedRaw, prepCache) {
   const trainCurv = [];
   const valCurv = [];
   const trainRaw = [];
   const valRaw = [];
   for (let c = 0; c < 10; c++) {
     const bucket = prepCache[c];
-    const take = Math.min(perClassTotal, bucket.length);
-    const valCut = Math.floor(take * 0.9);
-    for (let i = 0; i < take; i++) {
-      const pC = bucket[i].curv;
-      const pR = bucket[i].raw;
-      if (i < valCut) { trainCurv.push(pC); trainRaw.push(pR); }
-      else { valCurv.push(pC); valRaw.push(pR); }
+    // Reserve fixed tail 10% per class as strictly disjoint validation across ALL expanding tiles
+    // so Tile 0 / Tile 1 validation images NEVER roll into Tile 1 / Tile 2 training sets.
+    const valStart = Math.floor(bucket.length * 0.9);
+    const trTake = Math.min(perClassTrainCap, valStart);
+    for (let i = 0; i < trTake; i++) {
+      trainCurv.push(bucket[i].curv);
+      trainRaw.push(bucket[i].raw);
+    }
+    for (let i = valStart; i < bucket.length; i++) {
+      valCurv.push(bucket[i].curv);
+      valRaw.push(bucket[i].raw);
     }
   }
   return {
@@ -162,9 +200,12 @@ async function main() {
   const device = runtime.device;
   assert.ok(device, 'WebGPU device is required for GoldenDynamicTuner test');
 
-  console.log('=== Stage 1: Pure-Integer Golden Spearman & Pearson Unit Verification ===');
+  console.log('=== Stage 1: Pure-Integer Golden Spearman, Co-Occurrence Exclusion & Ray Symmetry Verification ===');
   const unitRes = verifyGoldenCorrelatorUnit();
-  console.log(`  PASS: exact tie-Spearman=${unitRes.tieSpearman}, elite-conditioned scale coupling=${unitRes.synScaleCoupling}\n`);
+  console.log(
+    `  PASS: tie-Spearman=${unitRes.tieSpearman}, elite scale coupling=${unitRes.synScaleCoupling}, ` +
+    `induced cross-axis pairs=${unitRes.inducedPairs} (rayStrength-scaled & rank-symmetric)\n`
+  );
 
   const tLoad = performance.now();
   const ds = await loadGoldenMnist({ loadAll: true, verbose: false });
@@ -195,13 +236,21 @@ async function main() {
     }
   }
 
-  const tile0 = buildDatasetTile(0, ds, 500, testCurv, testRaw, prepCache);
-  const tile1 = buildDatasetTile(1, ds, 1500, testCurv, testRaw, prepCache);
+  const tile0 = buildDatasetTile(0, ds, 450, testCurv, testRaw, prepCache);
+  const tile1 = buildDatasetTile(1, ds, 1350, testCurv, testRaw, prepCache);
   const tile2 = buildDatasetTile(2, ds, maxTrainPerClass, testCurv, testRaw, prepCache);
+
+  // Verify zero val-into-train rollover across all 3 expanding tiles
+  const fixedValSet = new Set(tile0.raw.val);
+  assert.equal(tile0.raw.val.length, tile1.raw.val.length, 'Fixed validation count must match across Tile 0 and Tile 1');
+  assert.equal(tile0.raw.val.length, tile2.raw.val.length, 'Fixed validation count must match across Tile 0 and Tile 2');
+  for (const s of tile2.raw.train) {
+    assert.ok(!fixedValSet.has(s), 'Validation sample leaked into Tile 2 training set');
+  }
   console.log(
     `Prepared 3 expanding MNIST tiles in ${((performance.now() - tLoad) / 1000).toFixed(2)} s: ` +
     `Tile 0 (${tile0.raw.train.length} tr) -> Tile 1 (${tile1.raw.train.length} tr) -> Tile 2 (${tile2.raw.train.length} tr), ` +
-    `held-out t10k test = ${testRaw.length} (mode=${isHeavy ? 'HEAVY_WIDER' : isFull ? 'FULL' : 'FAST'}).\n`
+    `fixed disjoint val = ${tile0.raw.val.length}, held-out t10k test = ${testRaw.length} (mode=${isHeavy ? 'HEAVY_WIDER' : isFull ? 'FULL' : 'FAST'}).\n`
   );
 
   console.log('=== Stage 2: GPU State Hot-Swap, <1 ms Clone, and Live swapDatasetTile Verification ===');

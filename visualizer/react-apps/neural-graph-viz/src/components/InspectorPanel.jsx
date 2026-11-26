@@ -428,6 +428,16 @@ export default function InspectorPanel({
                   />
                   <span>Enable 16-Token KAN-QKV Self-Attention (GPU Backprop)</span>
                 </label>
+                {config.enableKanQkv && (
+                  <label className="ng-check-row">
+                    <input
+                      type="checkbox"
+                      checked={config.kanMultiHeadRope !== false}
+                      onChange={(e) => onUpdateConfig({ kanMultiHeadRope: e.target.checked })}
+                    />
+                    <span>4-Head Parallel + Pisano-RoPE (Lucas / P5 / P7 / Chirality)</span>
+                  </label>
+                )}
                 {config.enableKanQkv && numLayers > 1 && (
                   <>
                     <label className="ng-check-row">

@@ -3,6 +3,7 @@ import { prepareSamplePlanes } from '../../../../deep_learning/GoldenNeuralWebGP
 import {
   DEFAULT_TUNER_AXES,
   HEAVY_TUNER_AXES,
+  PENROSE_EXHAUSTIVE_AXES,
   DEFAULT_META_AXES,
   GoldenParallelGPUArena
 } from '../../../../deep_learning/GoldenDynamicTuner.js'
@@ -80,35 +81,42 @@ function CorrBarRow({ label, val, note }) {
   )
 }
 
-function buildInitialAxesPreview(preset, locks, selfTuneMeta, metaLocks) {
-  const axes = preset === 'heavy' ? HEAVY_TUNER_AXES : DEFAULT_TUNER_AXES
+function resolveAxesForPreset(preset) {
+  if (preset === 'penrose') return PENROSE_EXHAUSTIVE_AXES
+  if (preset === 'heavy') return HEAVY_TUNER_AXES
+  return DEFAULT_TUNER_AXES
+}
+
+function buildInitialAxesPreview(preset, selfTuneMeta) {
+  const axes = resolveAxesForPreset(preset)
   return {
-    networkAxes: axes.map((ax) => {
-      const lk = locks[ax.name]
-      const enabled = lk ? lk.enabled !== false : true
-      const lockedCh = lk?.lockedCh ?? 0
-      return {
-        name: ax.name,
-        band: ax.band,
-        enabled,
-        lockedCh,
-        channels: ax.channels.map((ch, idx) => ({
-          idx,
-          label: ch.label,
-          ray: 0,
-          fixed: !enabled && lockedCh === idx
-        }))
-      }
-    }),
+    networkAxes: axes.map((ax) => ({
+      name: ax.name,
+      band: ax.band,
+      enabled: true,
+      lockedCh: 0,
+      autoMuted: false,
+      autoMuteReason: null,
+      dualScore: 0,
+      outcomeSpearman: 0,
+      outcomePearson: 0,
+      maxCoupling: 0,
+      consensusLabel: null,
+      channels: ax.channels.map((ch, idx) => ({
+        idx,
+        label: ch.label,
+        tileChain: ch.tileChain || null,
+        ray: 0,
+        fixed: false
+      }))
+    })),
     metaAxes: DEFAULT_META_AXES.map((ax) => {
-      const lk = metaLocks[ax.name]
-      const enabled = lk ? lk.enabled !== false : true
-      const activeCh = lk?.lockedCh ?? Math.min(1, ax.channels.length - 1)
+      const activeCh = Math.min(1, ax.channels.length - 1)
       return {
         name: ax.name,
         label: ax.label,
         band: 'meta',
-        enabled,
+        enabled: true,
         activeCh,
         activeLabel: ax.channels[activeCh].label,
         channels: ax.channels.map((ch, idx) => ({
@@ -147,15 +155,15 @@ export default function HypervisorApp({
 
   // Hypervisor configuration controls
   const [datasetMode, setDatasetMode] = useState('compact') // 'compact' (5k) | 'full_idx' (60k)
-  const [presetMode, setPresetMode] = useState('standard')  // 'standard' | 'heavy'
-  const [popSize, setPopSize] = useState(8)
+  const [presetMode, setPresetMode] = useState('penrose')   // 'penrose' | 'heavy' | 'standard'
+  const [popSize, setPopSize] = useState(9)
   const [concurrentSlots, setConcurrentSlots] = useState(4)
   const [selfTuneMeta, setSelfTuneMeta] = useState(true)
   const [autoPushBest, setAutoPushBest] = useState(true)
+  const [copiedMaze, setCopiedMaze] = useState(false)
 
-  // Per-axis enable/lock controls (network + meta-CSP axes)
-  const [axisLocks, setAxisLocks] = useState({})
-  const [metaLocks, setMetaLocks] = useState({})
+  // Programmatic RPC-supplied locks only (manual UI mute buttons removed by design)
+  const rpcLocksRef = useRef({})
 
   // RPC caller context
   const [rpcState, setRpcState] = useState({
@@ -170,7 +178,10 @@ export default function HypervisorApp({
   const [activeTileIdx, setActiveTileIdx] = useState(0)
   const activeTileIdxRef = useRef(0)
   const [tileEpoch, setTileEpoch] = useState(0)
-  const [statusMsg, setStatusMsg] = useState('Ready. Configure tunable axes or click Run Expanding Solve.')
+  const tileEpochRef = useRef(0)
+  const bestSeenValRef = useRef(-1)
+  const lastEvalReportRef = useRef(null)
+  const [statusMsg, setStatusMsg] = useState('Ready. Click Start Continuous to launch Penrose multi-phase optimization.')
   const [snapshot, setSnapshot] = useState(null)
   const [logs, setLogs] = useState([])
 
@@ -178,12 +189,15 @@ export default function HypervisorApp({
     activeTileIdxRef.current = activeTileIdx
   }, [activeTileIdx])
 
+  useEffect(() => {
+    tileEpochRef.current = tileEpoch
+  }, [tileEpoch])
+
   const appendLog = useCallback((msg) => {
     const ts = new Date().toLocaleTimeString([], { hour12: false })
     setLogs((prev) => [`[${ts}] ${msg}`, ...prev].slice(0, 80))
   }, [])
 
-  // Sync prop-driven caller config if embedded in-process
   useEffect(() => {
     if (initialCallerConfig) {
       setRpcState((prev) => ({ ...prev, callerConfig: initialCallerConfig }))
@@ -247,10 +261,10 @@ export default function HypervisorApp({
     }
     rpcHostRef.current?.pushSolvedConfig(cfg, meta)
     setRpcState((prev) => ({ ...prev, lastPushedId: meta.candidateId || 'custom' }))
-    appendLog(`RPC APPLY_CONFIG pushed (${meta.species || cfg.arch}, B=${cfg.batchSize}, Val=${meta.bestValAcc ?? '-'}%)`)
+    appendLog(`Auto-Synced RPC config (${meta.species || cfg.arch}, B=${cfg.batchSize}, Val=${meta.bestValAcc ?? '-'}%)`)
   }, [onApplyConfig, appendLog])
 
-  // Prepare 3 expanding dataset tiles (fast -> medium -> full)
+  // Prepare 3 expanding dataset tiles (fast -> medium -> full) with strictly disjoint fixed validation tail
   const prepareTiles = useCallback(async (mode) => {
     if (mode === 'full_idx') {
       setStatusMsg('Fetching local 60k/10k IDX MNIST from /__numerak_data__/...')
@@ -276,7 +290,7 @@ export default function HypervisorApp({
         const c = trLbls[i]
         if (c >= 0 && c < 10) byClass[c].push(trImgs[i])
       }
-      setStatusMsg('Preparing pixels + Q=K=V curvature planes for 3 expanding tiles...')
+      setStatusMsg('Preparing pixels + Torus Q=K=V curvature planes for expanding tiles...')
       await new Promise((r) => setTimeout(r, 0))
 
       const prepByClass = Array.from({ length: 10 }, () => [])
@@ -301,30 +315,34 @@ export default function HypervisorApp({
         testRaw.push(pR)
       }
 
-      const mkTile = (tileIdx, perClassCap, label) => {
+      const mkTile = (tileIdx, perClassTrainCap, label) => {
         const trainCurv = []
         const valCurv = []
         const trainRaw = []
         const valRaw = []
         for (let c = 0; c < 10; c++) {
           const b = prepByClass[c]
-          const take = Math.min(perClassCap, b.length)
-          const cut = Math.floor(take * 0.9)
-          for (let i = 0; i < take; i++) {
-            if (i < cut) { trainCurv.push(b[i].curv); trainRaw.push(b[i].raw) }
-            else { valCurv.push(b[i].curv); valRaw.push(b[i].raw) }
+          const valStart = Math.floor(b.length * 0.9)
+          const trTake = Math.min(perClassTrainCap, valStart)
+          for (let i = 0; i < trTake; i++) {
+            trainCurv.push(b[i].curv)
+            trainRaw.push(b[i].raw)
+          }
+          for (let i = valStart; i < b.length; i++) {
+            valCurv.push(b[i].curv)
+            valRaw.push(b[i].raw)
           }
         }
         return { tileIdx, name: label, curv: { train: trainCurv, val: valCurv, test: testCurv }, raw: { train: trainRaw, val: valRaw, test: testRaw } }
       }
       return [
-        mkTile(0, 500, 'Tile 0 (4.5k Fast)'),
-        mkTile(1, 1500, 'Tile 1 (13.5k Mid)'),
+        mkTile(0, 450, 'Tile 0 (4.5k Fast)'),
+        mkTile(1, 1350, 'Tile 1 (13.5k Mid)'),
         mkTile(2, 10000, 'Tile 2 (54k Full)')
       ]
     }
 
-    // Default: Compact Real MNIST (instant zero-fetch browser bundle, 3 expanding tiles 1k -> 2.5k -> 4.5k)
+    // Default: Compact Real MNIST (instant zero-fetch browser bundle, 3 expanding tiles 1.35k -> 2.7k -> 4.5k)
     const ds = getCompactRealMnist()
     const prepByClass = Array.from({ length: 10 }, () => [])
     const testCurv = []
@@ -345,47 +363,44 @@ export default function HypervisorApp({
       }
     }
 
-    const mkTile = (tileIdx, perClassCap, label) => {
+    const mkTile = (tileIdx, perClassTrainCap, label) => {
       const trainCurv = []
       const valCurv = []
       const trainRaw = []
       const valRaw = []
       for (let c = 0; c < 10; c++) {
         const b = prepByClass[c]
-        const take = Math.min(perClassCap, b.length)
-        const cut = Math.floor(take * 0.9)
-        for (let i = 0; i < take; i++) {
-          if (i < cut) { trainCurv.push(b[i].curv); trainRaw.push(b[i].raw) }
-          else { valCurv.push(b[i].curv); valRaw.push(b[i].raw) }
+        const valStart = Math.floor(b.length * 0.9)
+        const trTake = Math.min(perClassTrainCap, valStart)
+        for (let i = 0; i < trTake; i++) {
+          trainCurv.push(b[i].curv)
+          trainRaw.push(b[i].raw)
+        }
+        for (let i = valStart; i < b.length; i++) {
+          valCurv.push(b[i].curv)
+          valRaw.push(b[i].raw)
         }
       }
       return { tileIdx, name: label, curv: { train: trainCurv, val: valCurv, test: testCurv }, raw: { train: trainRaw, val: valRaw, test: testRaw } }
     }
 
     return [
-      mkTile(0, 150, 'Tile 0 (1.35k Fast)'),
-      mkTile(1, 300, 'Tile 1 (2.7k Mid)'),
-      mkTile(2, 500, 'Tile 2 (4.5k Full)')
+      mkTile(0, 135, 'Tile 0 (1.35k Fast)'),
+      mkTile(1, 270, 'Tile 1 (2.7k Mid)'),
+      mkTile(2, 450, 'Tile 2 (4.5k Full)')
     ]
-  }, [])
-
-  const applyLocksToLiveArena = useCallback((arena, netLocks, mLocks, selfMeta) => {
-    if (!arena) return
-    arena.csp.selfTuneMeta = Boolean(selfMeta)
-    arena.csp.setAxisLocks(netLocks)
-    arena.csp.setAxisLocks(mLocks)
   }, [])
 
   const ensureArenaReady = useCallback(async () => {
     const dev = deviceRef.current
     if (!dev) throw new Error('WebGPU device is not ready')
     if (arenaRef.current && tilesRef.current.length > 0) {
-      applyLocksToLiveArena(arenaRef.current, axisLocks, metaLocks, selfTuneMeta)
+      arenaRef.current.csp.selfTuneMeta = Boolean(selfTuneMeta)
       return { arena: arenaRef.current, tiles: tilesRef.current }
     }
     const tiles = await prepareTiles(datasetMode)
     tilesRef.current = tiles
-    const axes = presetMode === 'heavy' ? HEAVY_TUNER_AXES : DEFAULT_TUNER_AXES
+    const axes = resolveAxesForPreset(presetMode)
     const arena = new GoldenParallelGPUArena(dev, {
       axes,
       metaAxes: DEFAULT_META_AXES,
@@ -394,18 +409,23 @@ export default function HypervisorApp({
       selfTuneMeta,
       callerBaseConfig: rpcState.callerConfig || {}
     })
-    applyLocksToLiveArena(arena, axisLocks, metaLocks, selfTuneMeta)
-    setStatusMsg(`Spawning ${popSize} disparate parallel GPU networks on ${tiles[0].name}...`)
+    if (Object.keys(rpcLocksRef.current).length > 0) {
+      arena.csp.setAxisLocks(rpcLocksRef.current)
+    }
+    setStatusMsg(`Spawning ${popSize} Penrose-composed GPU networks on ${tiles[0].name}...`)
     await arena.spawnInitialPopulation(tiles[0], popSize)
     arenaRef.current = arena
+    activeTileIdxRef.current = 0
+    tileEpochRef.current = 0
+    bestSeenValRef.current = -1
     setActiveTileIdx(0)
     setTileEpoch(0)
     const snap = arena.getHypervisorSnapshot(tiles[0])
     setSnapshot(snap)
     rpcHostRef.current?.pushSnapshot(snap)
-    appendLog(`Spawned ${popSize} disparate networks across ${concurrentSlots} concurrent GPU slots on ${tiles[0].name}`)
+    appendLog(`Spawned ${popSize} Penrose networks across ${concurrentSlots} GPU slots on ${tiles[0].name}`)
     return { arena, tiles }
-  }, [datasetMode, presetMode, concurrentSlots, popSize, selfTuneMeta, axisLocks, metaLocks, rpcState.callerConfig, prepareTiles, applyLocksToLiveArena, appendLog])
+  }, [datasetMode, presetMode, concurrentSlots, popSize, selfTuneMeta, rpcState.callerConfig, prepareTiles, appendLog])
 
   const resetArena = useCallback(() => {
     stopFlagRef.current = true
@@ -414,199 +434,180 @@ export default function HypervisorApp({
       arenaRef.current = null
     }
     tilesRef.current = []
+    activeTileIdxRef.current = 0
+    tileEpochRef.current = 0
+    bestSeenValRef.current = -1
+    lastEvalReportRef.current = null
     setActiveTileIdx(0)
     setTileEpoch(0)
     setSnapshot(null)
-    setStatusMsg('Arena reset. Ready for next expanding-board run.')
+    setStatusMsg('Arena reset. Ready for continuous multi-phase solve.')
     appendLog('Reset GPU Population Arena.')
   }, [appendLog])
 
+  const scoreTestAndFuseNow = useCallback(async () => {
+    if (isRunning || !arenaRef.current || tilesRef.current.length === 0) return
+    setIsRunning(true)
+    try {
+      const arena = arenaRef.current
+      const tile = tilesRef.current[activeTileIdxRef.current] || tilesRef.current[0]
+      setStatusMsg(`Evaluating held-out Test & Multi-Brain Golay-24 XNOR Superposition on ${tile.name}...`)
+      const rep = await arena.evaluateFinalAndFuse(tile)
+      lastEvalReportRef.current = rep
+      const snap = arena.getHypervisorSnapshot(tile, rep)
+      setSnapshot(snap)
+      rpcHostRef.current?.pushSnapshot(snap)
+      const top = rep.leaderboard[0]
+      const fuseBest = rep.multiBrainFusion?.withBm?.best || rep.dualFusion?.best
+      setStatusMsg(
+        `Test Eval complete. Top: ${top?.testAcc}% Test / ${top?.valAcc}% Val (${top?.species})` +
+        (fuseBest ? ` | Golay-24 Fusion: ${fuseBest.fusedAcc}% Test / ${fuseBest.fusedValAcc}% Val` : '')
+      )
+      appendLog(
+        `Scored Test on ${tile.name}: Best ${top?.testAcc}% Test / ${top?.valAcc}% Val (${top?.species})` +
+        (fuseBest ? ` | Fusion ${fuseBest.fusedAcc}% Test / ${fuseBest.fusedValAcc}% Val` : '')
+      )
+      if (autoPushBest && top?.config) {
+        pushConfigToCaller(top.config, {
+          candidateId: top.id,
+          species: top.species,
+          bestValAcc: top.bestVal,
+          testAcc: top.testAcc,
+          dualFusion: rep.dualFusion,
+          multiBrainFusion: rep.multiBrainFusion,
+          reason: 'test_eval_winner'
+        })
+      }
+    } catch (err) {
+      setStatusMsg(`Eval error: ${err.message}`)
+      appendLog(`Eval error: ${err.message}`)
+    } finally {
+      setIsRunning(false)
+    }
+  }, [isRunning, autoPushBest, pushConfigToCaller, appendLog])
+
+  const executeOneContinuousTick = useCallback(async (arena, tiles) => {
+    let curTileIdx = activeTileIdxRef.current
+    const tile = tiles[curTileIdx] || tiles[0]
+    const nextEp = tileEpochRef.current + 1
+
+    setStatusMsg(`${tile.name} | Phase ${arena.phase} | Ep ${nextEp}: stepping mature + fresh GPU networks...`)
+    const stepRes = await arena.stepAllAliveOneEpoch(tile, { totalEpochsHint: Math.max(12, arena.totalEpochsRun + 4) })
+    tileEpochRef.current = nextEp
+    setTileEpoch(nextEp)
+
+    if (nextEp % 2 === 0 && !stopFlagRef.current) {
+      const pc = await arena.pruneAndCloneAtCheckpoint(tile, {
+        preserveSpeciesDiversity: true,
+        allowFreshStarts: true
+      })
+      if (pc.cloned.length > 0 || (pc.freshSpawned && pc.freshSpawned.length > 0)) {
+        const cloneStr = pc.cloned.map((c) => `#${c.replacedId}->#${c.childId}(${c.species})`).join(', ')
+        const freshStr = (pc.freshSpawned || []).map((f) => `FRESH #${f.childId}(${f.species})`).join(', ')
+        appendLog(`${tile.name} Ep ${nextEp} Co-Opt: ${[cloneStr, freshStr].filter(Boolean).join(' | ')}`)
+      }
+      if (pc.metaAdapt) {
+        const m = pc.metaAdapt.activeMeta
+        appendLog(
+          `Meta-CSP (rwd ${pc.metaAdapt.rewardBps}bps): tile=${m.tilePatience}ep, fresh=${Math.round(m.freshSpawnRatio * 100)}%, mute>=${(m.autoMuteThreshold / 1597).toFixed(2)}`
+        )
+      }
+    }
+
+    let freshReport = null
+    const decision = arena.shouldAutoExpandTile(curTileIdx, nextEp, tiles.length)
+
+    if (decision.action === 'expand' && curTileIdx + 1 < tiles.length && !stopFlagRef.current) {
+      const nextTile = tiles[curTileIdx + 1]
+      const keepNext = curTileIdx === 0 ? Math.max(5, Math.min(7, popSize - 2)) : Math.max(5, Math.min(6, popSize - 2))
+      setStatusMsg(`Auto-Tiling (${decision.reason}): expanding ${tile.name} -> ${nextTile.name}...`)
+      const exp = await arena.expandBoardToNextTile(tile, nextTile, { keepCount: keepNext, injectFresh: 1 })
+      curTileIdx += 1
+      activeTileIdxRef.current = curTileIdx
+      tileEpochRef.current = 0
+      setActiveTileIdx(curTileIdx)
+      setTileEpoch(0)
+      appendLog(
+        `Auto-Expanded ${tile.name} -> ${nextTile.name}: ${exp.continued.length} mature continued + ${exp.freshOnExpanded.length} fresh Penrose start`
+      )
+    } else if (decision.action === 'next_phase' && !stopFlagRef.current) {
+      const ph = arena.advanceContinuousPhase(tile)
+      setStatusMsg(`Phase ${ph.phase} boundary on ${tile.name}: scoring Test & Golay-24 Fusion...`)
+      freshReport = await arena.evaluateFinalAndFuse(tile)
+      lastEvalReportRef.current = freshReport
+      const top = freshReport.leaderboard[0]
+      const fuseBest = freshReport.multiBrainFusion?.withBm?.best || freshReport.dualFusion?.best
+      appendLog(
+        `Phase ${ph.phase} Checkpoint: Top ${top?.testAcc}% Test / ${top?.valAcc}% Val (${top?.species})` +
+        (fuseBest ? ` | Fusion ${fuseBest.fusedAcc}% Test / ${fuseBest.fusedValAcc}% Val` : '') +
+        (ph.thawed.length > 0 ? ` | Auto-Thawed ${ph.thawed.length} sp-axes` : '')
+      )
+    }
+
+    const activeTileNow = tiles[activeTileIdxRef.current] || tile
+    const persistedReport = lastEvalReportRef.current
+    const snap = arena.getHypervisorSnapshot(activeTileNow, persistedReport)
+    setSnapshot(snap)
+    rpcHostRef.current?.pushSnapshot(snap)
+
+    if (autoPushBest && snap.bestConfig && (snap.bestValAcc > bestSeenValRef.current || freshReport)) {
+      bestSeenValRef.current = Math.max(bestSeenValRef.current, snap.bestValAcc)
+      pushConfigToCaller(snap.bestConfig, {
+        candidateId: snap.bestCandidateId,
+        bestValAcc: snap.bestValAcc,
+        testAcc: freshReport?.leaderboard?.[0]?.testAcc ?? null,
+        dualFusion: persistedReport?.dualFusion,
+        multiBrainFusion: persistedReport?.multiBrainFusion,
+        reason: freshReport ? 'phase_checkpoint' : 'continuous_best'
+      })
+    }
+
+    setStatusMsg(
+      `${activeTileNow.name} | Phase ${snap.phase} | Ep ${tileEpochRef.current} (${snap.totalEpochsRun} total): ` +
+      `${stepRes.stepped} nets in ${(stepRes.wallMs / 1000).toFixed(2)} s | ` +
+      `Auto-Muted ${snap.cool.autoMutedCount} | BestVal ${snap.bestValAcc}%`
+    )
+  }, [popSize, autoPushBest, pushConfigToCaller, appendLog])
+
   const stepOneEpoch = useCallback(async () => {
     if (isRunning) return
+    stopFlagRef.current = false
     setIsRunning(true)
     try {
       const { arena, tiles } = await ensureArenaReady()
-      const tile = tiles[activeTileIdx] || tiles[0]
-      setStatusMsg(`Stepping all alive networks 1 epoch in parallel on ${tile.name}...`)
-      const stepRes = await arena.stepAllAliveOneEpoch(tile, { totalEpochsHint: 12 })
-      const nextEp = tileEpoch + 1
-      setTileEpoch(nextEp)
-      if (nextEp % 2 === 0) {
-        const pc = await arena.pruneAndCloneAtCheckpoint(tile, { preserveSpeciesDiversity: true })
-        if (pc.cloned.length > 0) {
-          appendLog(`Prune & GPU Clone: ${pc.cloned.map((c) => `#${c.replacedId} -> #${c.childId}(${c.species})`).join(', ')}`)
-        }
-        if (pc.metaAdapt) {
-          const m = pc.metaAdapt.activeMeta
-          appendLog(`Self-Tuned Meta-CSP: prune=${Math.round(m.pruneFraction * 100)}%, explore=${m.exploreRate}%, velGuard=${m.velocityGuard}%`)
-        }
-      }
-      const snap = arena.getHypervisorSnapshot(tile)
-      setSnapshot(snap)
-      rpcHostRef.current?.pushSnapshot(snap)
-      setStatusMsg(`Stepped ${stepRes.stepped} nets (${stepRes.swaps} GPU hot-swaps) in ${(stepRes.wallMs / 1000).toFixed(2)} s | BestVal ${snap.bestValAcc}%`)
-      if (autoPushBest && snap.bestConfig) {
-        pushConfigToCaller(snap.bestConfig, {
-          candidateId: snap.bestCandidateId,
-          bestValAcc: snap.bestValAcc,
-          reason: 'step_best'
-        })
-      }
+      await executeOneContinuousTick(arena, tiles)
     } catch (err) {
       setStatusMsg(`Error: ${err.message}`)
       appendLog(`Error: ${err.message}`)
     } finally {
       setIsRunning(false)
     }
-  }, [isRunning, ensureArenaReady, activeTileIdx, tileEpoch, autoPushBest, pushConfigToCaller, appendLog])
+  }, [isRunning, ensureArenaReady, executeOneContinuousTick, appendLog])
 
-  const expandTileNow = useCallback(async () => {
-    if (isRunning) return
-    setIsRunning(true)
-    try {
-      const { arena, tiles } = await ensureArenaReady()
-      if (activeTileIdx + 1 >= tiles.length) {
-        setStatusMsg('Already on the final expanded tile. Running final test evaluation & Dual-Brain Golay-24 fusion...')
-        const rep = await arena.evaluateFinalAndFuse(tiles[activeTileIdx])
-        const snap = arena.getHypervisorSnapshot(tiles[activeTileIdx], rep)
-        setSnapshot(snap)
-        rpcHostRef.current?.pushSnapshot(snap)
-        setStatusMsg(`Final evaluation complete. Best Test ${rep.leaderboard[0]?.testAcc}%`)
-        return
-      }
-      const prevTile = tiles[activeTileIdx]
-      const nextTile = tiles[activeTileIdx + 1]
-      const keepNext = activeTileIdx === 0 ? Math.max(4, Math.min(6, popSize - 2)) : 4
-      setStatusMsg(`Expanding board ${prevTile.name} -> ${nextTile.name} (learning Expansion Operator E)...`)
-      const exp = await arena.expandBoardToNextTile(prevTile, nextTile, { keepCount: keepNext })
-      setActiveTileIdx(activeTileIdx + 1)
-      setTileEpoch(0)
-      const snap = arena.getHypervisorSnapshot(nextTile)
-      setSnapshot(snap)
-      rpcHostRef.current?.pushSnapshot(snap)
-      appendLog(`Expanded ${prevTile.name} -> ${nextTile.name}: continued ${exp.continued.length} live GPU paths`)
-      setStatusMsg(`Expanded to ${nextTile.name} with ${exp.continued.length} continued GPU paths.`)
-    } catch (err) {
-      setStatusMsg(`Expand error: ${err.message}`)
-      appendLog(`Expand error: ${err.message}`)
-    } finally {
-      setIsRunning(false)
-    }
-  }, [isRunning, ensureArenaReady, activeTileIdx, popSize, appendLog])
-
-  const runFullExpandingSolve = useCallback(async () => {
+  const runContinuousSolve = useCallback(async () => {
     if (isRunning) return
     stopFlagRef.current = false
     setIsRunning(true)
     try {
-      // Fresh arena on full run
-      if (arenaRef.current) {
-        arenaRef.current.destroy()
-        arenaRef.current = null
-      }
-      tilesRef.current = []
       const { arena, tiles } = await ensureArenaReady()
-      const tileEpochsPlan = datasetMode === 'full_idx'
-        ? [
-          { epochs: 4, pruneAt: [2], keepNext: 6 },
-          { epochs: 4, pruneAt: [2], keepNext: 4 },
-          { epochs: presetMode === 'heavy' ? 10 : 6, pruneAt: [3, 6], keepNext: 4 }
-        ]
-        : [
-          { epochs: 3, pruneAt: [2], keepNext: Math.max(4, Math.min(6, popSize - 2)) },
-          { epochs: 3, pruneAt: [2], keepNext: 4 },
-          { epochs: 4, pruneAt: [2], keepNext: 4 }
-        ]
-
-      let bestSeenVal = -1
-      for (let s = 0; s < tiles.length; s++) {
-        if (stopFlagRef.current) break
-        const tile = tiles[s]
-        const plan = tileEpochsPlan[s]
-        setActiveTileIdx(s)
-        setTileEpoch(0)
-
-        for (let ep = 1; ep <= plan.epochs; ep++) {
-          if (stopFlagRef.current) break
-          setStatusMsg(`${tile.name} | Epoch ${ep}/${plan.epochs}: stepping parallel GPU networks...`)
-          const stepRes = await arena.stepAllAliveOneEpoch(tile, { totalEpochsHint: plan.epochs + 4 })
-          setTileEpoch(ep)
-
-          if (plan.pruneAt.includes(ep) && !stopFlagRef.current) {
-            const pc = await arena.pruneAndCloneAtCheckpoint(tile, { preserveSpeciesDiversity: true })
-            if (pc.cloned.length > 0) {
-              appendLog(`${tile.name} Ep ${ep} Prune & Clone: ${pc.cloned.map((c) => `#${c.replacedId}->#${c.childId}(${c.species})`).join(', ')}`)
-            }
-            if (pc.metaAdapt) {
-              const m = pc.metaAdapt.activeMeta
-              appendLog(`Meta-CSP Self-Tune (reward ${pc.metaAdapt.rewardBps}bps): prune=${Math.round(m.pruneFraction * 100)}%, explore=${m.exploreRate}%, vel=${m.velocityGuard}%`)
-            }
-          }
-
-          const snap = arena.getHypervisorSnapshot(tile)
-          setSnapshot(snap)
-          rpcHostRef.current?.pushSnapshot(snap)
-          if (autoPushBest && snap.bestConfig && snap.bestValAcc > bestSeenVal) {
-            bestSeenVal = snap.bestValAcc
-            pushConfigToCaller(snap.bestConfig, {
-              candidateId: snap.bestCandidateId,
-              bestValAcc: snap.bestValAcc,
-              reason: 'tile_best'
-            })
-          }
-          setStatusMsg(
-            `${tile.name} Ep ${ep}/${plan.epochs}: ${stepRes.stepped} nets in ${(stepRes.wallMs / 1000).toFixed(2)} s | ` +
-            `Cool ${snap.cool.zeroRaySampled}/${snap.cool.totalSampled} | BestVal ${snap.bestValAcc}%`
-          )
-          await new Promise((r) => setTimeout(r, 0))
-        }
-
-        if (s + 1 < tiles.length && !stopFlagRef.current) {
-          const nextTile = tiles[s + 1]
-          setStatusMsg(`Solved ${tile.name}. Learning Expansion Operator E -> expanding to ${nextTile.name}...`)
-          const exp = await arena.expandBoardToNextTile(tile, nextTile, { keepCount: plan.keepNext })
-          appendLog(`Expanded ${tile.name} -> ${nextTile.name}: ${exp.continued.length} live GPU paths continued`)
-        }
+      while (!stopFlagRef.current) {
+        await executeOneContinuousTick(arena, tiles)
+        await new Promise((r) => setTimeout(r, 0))
       }
-
-      if (!stopFlagRef.current) {
-        const finalTile = tiles[tiles.length - 1]
-        setStatusMsg('Evaluating held-out test leaderboard & Dual/Multi-Brain Golay-24 Superposition on GPU...')
-        const rep = await arena.evaluateFinalAndFuse(finalTile)
-        const snap = arena.getHypervisorSnapshot(finalTile, rep)
-        setSnapshot(snap)
-        rpcHostRef.current?.pushSnapshot(snap)
-        const top = rep.leaderboard[0]
-        const fuseBest = rep.multiBrainFusion?.withBm?.best || rep.dualFusion?.best
-        setStatusMsg(
-          `Expanding Solve complete. Top Test: ${top?.testAcc}% (${top?.species})` +
-          (fuseBest ? ` | Golay-24 Fusion: ${fuseBest.fusedAcc}% (Dual-ECC ${fuseBest.dualEccAcc}% on ${fuseBest.dualEccCov}% cov)` : '')
-        )
-        appendLog(`Completed solve: Best Test ${top?.testAcc}%` + (fuseBest ? ` | Fusion ${fuseBest.fusedAcc}%` : ''))
-        if (autoPushBest && top?.config) {
-          pushConfigToCaller(top.config, {
-            candidateId: top.id,
-            species: top.species,
-            bestValAcc: top.bestVal,
-            testAcc: top.testAcc,
-            dualFusion: rep.dualFusion,
-            multiBrainFusion: rep.multiBrainFusion,
-            reason: 'final_winner'
-          })
-        }
-      }
+      setStatusMsg(`Paused at Phase ${arena.phase}, total ${arena.totalEpochsRun} epochs. Click Resume Continuous to keep pushing mature + fresh models.`)
+      appendLog(`Paused continuous optimization (live GPU weights preserved).`)
     } catch (err) {
       setStatusMsg(`Run error: ${err.message}`)
       appendLog(`Run error: ${err.message}`)
     } finally {
       setIsRunning(false)
     }
-  }, [isRunning, ensureArenaReady, datasetMode, presetMode, popSize, autoPushBest, pushConfigToCaller, appendLog])
+  }, [isRunning, ensureArenaReady, executeOneContinuousTick, appendLog])
 
-  const actionsRef = useRef({ runFullExpandingSolve, stepOneEpoch, expandTileNow })
+  const actionsRef = useRef({ runContinuousSolve, stepOneEpoch, scoreTestAndFuseNow })
   useEffect(() => {
-    actionsRef.current = { runFullExpandingSolve, stepOneEpoch, expandTileNow }
-  }, [runFullExpandingSolve, stepOneEpoch, expandTileNow])
+    actionsRef.current = { runContinuousSolve, stepOneEpoch, scoreTestAndFuseNow }
+  }, [runContinuousSolve, stepOneEpoch, scoreTestAndFuseNow])
 
   // Wire bidirectional RPC Host (iframe postMessage + cross-tab BroadcastChannel)
   useEffect(() => {
@@ -629,11 +630,11 @@ export default function HypervisorApp({
             callerName: payload.callerName || prev.callerName || 'Remote UI',
             callerConfig: payload.config || prev.callerConfig
           }))
-          if (payload.preset === 'heavy' || payload.preset === 'standard') {
+          if (payload.preset === 'penrose' || payload.preset === 'heavy' || payload.preset === 'standard') {
             setPresetMode(payload.preset)
           }
           if (payload.axisLocks) {
-            setAxisLocks((prev) => ({ ...prev, ...payload.axisLocks }))
+            rpcLocksRef.current = { ...rpcLocksRef.current, ...payload.axisLocks }
           }
           if (arenaRef.current && payload.config) {
             arenaRef.current.csp.alignLockedChannelsFromConfig(payload.config)
@@ -644,24 +645,24 @@ export default function HypervisorApp({
         },
         [RPC_MSG.SET_AXIS_LOCKS]: (payload) => {
           if (payload.locks) {
-            setAxisLocks((prev) => ({ ...prev, ...payload.locks }))
+            rpcLocksRef.current = { ...rpcLocksRef.current, ...payload.locks }
             if (arenaRef.current) arenaRef.current.csp.setAxisLocks(payload.locks)
-            appendLog(`RPC SET_AXIS_LOCKS updated (${Object.keys(payload.locks).join(', ')})`)
+            appendLog(`RPC SET_AXIS_LOCKS applied programmatically (${Object.keys(payload.locks).join(', ')})`)
           }
         },
         [RPC_MSG.START_SOLVE]: (payload) => {
-          if (payload?.preset === 'heavy' || payload?.preset === 'standard') setPresetMode(payload.preset)
+          if (payload?.preset === 'penrose' || payload?.preset === 'heavy' || payload?.preset === 'standard') setPresetMode(payload.preset)
           if (payload?.datasetMode === 'full_idx' || payload?.datasetMode === 'compact') setDatasetMode(payload.datasetMode)
           appendLog('RPC START_SOLVE received.')
-          actionsRef.current.runFullExpandingSolve?.()
+          actionsRef.current.runContinuousSolve?.()
         },
         [RPC_MSG.STEP_EPOCH]: () => {
           appendLog('RPC STEP_EPOCH received.')
           actionsRef.current.stepOneEpoch?.()
         },
         [RPC_MSG.EXPAND_TILE]: () => {
-          appendLog('RPC EXPAND_TILE received.')
-          actionsRef.current.expandTileNow?.()
+          appendLog('RPC EXPAND_TILE received (scoring live arena).')
+          actionsRef.current.scoreTestAndFuseNow?.()
         },
         [RPC_MSG.STOP_SOLVE]: () => {
           stopFlagRef.current = true
@@ -684,50 +685,37 @@ export default function HypervisorApp({
     }
   }, [sessionId, onApplyConfig, appendLog])
 
-  const toggleNetworkAxis = (axisName, currentEnabled, lockedCh) => {
-    const nextEnabled = !currentEnabled
-    setAxisLocks((prev) => ({ ...prev, [axisName]: { enabled: nextEnabled, lockedCh } }))
-    if (arenaRef.current) {
-      arenaRef.current.csp.setAxisEnabled(axisName, nextEnabled, lockedCh)
-      setSnapshot(arenaRef.current.getHypervisorSnapshot(tilesRef.current[activeTileIdx] || null))
+  const copyMazeJson = useCallback(async () => {
+    const maze = snapshot?.bestMazeSolution
+    if (!maze) return
+    const payload = JSON.stringify({
+      ...maze.baseConfig,
+      tileChain: maze.tileChain,
+      mazeSchedule: maze.mazeSchedule
+    }, null, 2)
+    try {
+      await navigator.clipboard.writeText(payload)
+      setCopiedMaze(true)
+      appendLog(`Copied Maze Solution JSON (${maze.species}, ${maze.mazeSchedule.length} waypoints) to clipboard.`)
+      setTimeout(() => setCopiedMaze(false), 1800)
+    } catch {
+      appendLog('Clipboard unavailable in this context; Maze Solution is also emitted via RPC.')
     }
-  }
-
-  const selectLockedNetworkChannel = (axisName, chIdx) => {
-    setAxisLocks((prev) => ({ ...prev, [axisName]: { enabled: false, lockedCh: chIdx } }))
-    if (arenaRef.current) {
-      arenaRef.current.csp.setAxisEnabled(axisName, false, chIdx)
-      setSnapshot(arenaRef.current.getHypervisorSnapshot(tilesRef.current[activeTileIdx] || null))
-    }
-  }
-
-  const toggleMetaAxis = (axisName, currentEnabled, activeCh) => {
-    const nextEnabled = !currentEnabled
-    setMetaLocks((prev) => ({ ...prev, [axisName]: { enabled: nextEnabled, lockedCh: activeCh } }))
-    if (arenaRef.current) {
-      arenaRef.current.csp.setAxisEnabled(axisName, nextEnabled, activeCh)
-      setSnapshot(arenaRef.current.getHypervisorSnapshot(tilesRef.current[activeTileIdx] || null))
-    }
-  }
-
-  const selectMetaChannel = (axisName, chIdx) => {
-    setMetaLocks((prev) => ({ ...prev, [axisName]: { enabled: false, lockedCh: chIdx } }))
-    if (arenaRef.current) {
-      arenaRef.current.csp.setAxisEnabled(axisName, false, chIdx)
-      setSnapshot(arenaRef.current.getHypervisorSnapshot(tilesRef.current[activeTileIdx] || null))
-    }
-  }
+  }, [snapshot, appendLog])
 
   const previewAxes = useMemo(
-    () => buildInitialAxesPreview(presetMode, axisLocks, selfTuneMeta, metaLocks),
-    [presetMode, axisLocks, selfTuneMeta, metaLocks]
+    () => buildInitialAxesPreview(presetMode, selfTuneMeta),
+    [presetMode, selfTuneMeta]
   )
   const displayNetworkAxes = snapshot?.networkAxes || previewAxes.networkAxes
   const displayMetaAxes = snapshot?.metaAxes || previewAxes.metaAxes
+  const hasLiveArena = Boolean(snapshot && snapshot.candidates?.length > 0)
 
   const tileLabels = datasetMode === 'full_idx'
     ? ['Tile 0 (4.5k Fast)', 'Tile 1 (13.5k Mid)', 'Tile 2 (54k Full)']
     : ['Tile 0 (1.35k Fast)', 'Tile 1 (2.7k Mid)', 'Tile 2 (4.5k Full)']
+
+  const bestMaze = snapshot?.bestMazeSolution || null
 
   return (
     <div className={`hv-shell ${isEmbed ? 'is-embed' : ''}`}>
@@ -743,7 +731,9 @@ export default function HypervisorApp({
             <span className="hv-pill is-cyan">
               RPC: {rpcState.callerName ? `${rpcState.callerName} (${rpcState.transport})` : rpcState.transport}
             </span>
-            <span className="hv-pill is-gold">Session: {sessionId}</span>
+            <span className="hv-pill is-gold">
+              Phase {snapshot?.phase ?? 0} | Ep {snapshot?.totalEpochsRun ?? 0}
+            </span>
           </div>
           <div className="hv-sub">{statusMsg}</div>
         </div>
@@ -753,9 +743,17 @@ export default function HypervisorApp({
             type="button"
             className="hv-btn is-primary"
             disabled={!gpuStatus.ready || isRunning}
-            onClick={runFullExpandingSolve}
+            onClick={runContinuousSolve}
           >
-            Run Expanding Solve
+            {hasLiveArena ? 'Resume Continuous' : 'Start Continuous'}
+          </button>
+          <button
+            type="button"
+            className="hv-btn is-danger"
+            disabled={!isRunning}
+            onClick={() => { stopFlagRef.current = true }}
+          >
+            Pause
           </button>
           <button
             type="button"
@@ -767,38 +765,14 @@ export default function HypervisorApp({
           </button>
           <button
             type="button"
-            className="hv-btn"
-            disabled={!gpuStatus.ready || isRunning || !snapshot}
-            onClick={expandTileNow}
-          >
-            Expand Tile
-          </button>
-          {isRunning ? (
-            <button
-              type="button"
-              className="hv-btn is-danger"
-              onClick={() => { stopFlagRef.current = true }}
-            >
-              Stop
-            </button>
-          ) : (
-            <button type="button" className="hv-btn" onClick={resetArena} disabled={!snapshot}>
-              Reset
-            </button>
-          )}
-          <button
-            type="button"
             className="hv-btn is-rpc"
-            disabled={!snapshot?.bestConfig}
-            onClick={() => pushConfigToCaller(snapshot.bestConfig, {
-              candidateId: snapshot.bestCandidateId,
-              bestValAcc: snapshot.bestValAcc,
-              dualFusion: snapshot.finalReport?.dualFusion,
-              multiBrainFusion: snapshot.finalReport?.multiBrainFusion,
-              reason: 'manual_push'
-            })}
+            disabled={!gpuStatus.ready || isRunning || !hasLiveArena}
+            onClick={scoreTestAndFuseNow}
           >
-            Push Solved Config via RPC
+            Score Test &amp; Fuse
+          </button>
+          <button type="button" className="hv-btn" onClick={resetArena} disabled={isRunning || !hasLiveArena}>
+            Reset
           </button>
         </div>
       </header>
@@ -813,25 +787,28 @@ export default function HypervisorApp({
           </select>
         </label>
         <label className="hv-field">
-          Species Preset
+          Tile Composition Preset
           <select value={presetMode} disabled={isRunning} onChange={(e) => { setPresetMode(e.target.value); resetArena() }}>
-            <option value="standard">Standard (256x192 / 384x256 / 3L / Deform16 / BM 3136)</option>
-            <option value="heavy">Heavy Wider (512x384 / 384x256 / 3L / Deform24 / BM 6272)</option>
+            <option value="penrose">Penrose Exhaustive (9 Composed Nets, 9 Param Axes)</option>
+            <option value="heavy">Heavy Wider (5 Nets, 5 Axes)</option>
+            <option value="standard">Standard (5 Nets, 5 Axes)</option>
           </select>
         </label>
         <label className="hv-field">
           Population
-          <select value={popSize} disabled={isRunning} onChange={(e) => setPopSize(Number(e.target.value))}>
+          <select value={popSize} disabled={isRunning} onChange={(e) => { setPopSize(Number(e.target.value)); resetArena() }}>
             <option value={6}>6 disparate nets</option>
-            <option value={8}>8 disparate nets</option>
-            <option value={10}>10 disparate nets</option>
+            <option value={9}>9 disparate nets (all 9 Penrose)</option>
+            <option value={12}>12 disparate nets</option>
           </select>
         </label>
         <label className="hv-field">
           GPU Slots
-          <select value={concurrentSlots} disabled={isRunning} onChange={(e) => setConcurrentSlots(Number(e.target.value))}>
+          <select value={concurrentSlots} disabled={isRunning} onChange={(e) => { setConcurrentSlots(Number(e.target.value)); resetArena() }}>
             <option value={2}>2 concurrent (hot-swap)</option>
             <option value={4}>4 concurrent (hot-swap)</option>
+            <option value={6}>6 concurrent (hot-swap)</option>
+            <option value={9}>9 concurrent (all-resident, zero swap)</option>
           </select>
         </label>
         <label className="hv-check">
@@ -851,17 +828,12 @@ export default function HypervisorApp({
             checked={autoPushBest}
             onChange={(e) => setAutoPushBest(e.target.checked)}
           />
-          Auto-Push Best via RPC
+          Auto-Sync Best + Maze via RPC
         </label>
-        {rpcState.callerConfig && (
-          <span className="hv-pill is-violet">
-            Attached Baseline: {rpcState.callerConfig.arch} | B={rpcState.callerConfig.batchSize} | L={rpcState.callerConfig.numLayers}
-          </span>
-        )}
       </section>
 
-      {/* Dynamic Expanding-Board Tile Pipeline & Rarification */}
-      <section className="hv-tile-strip" aria-label="Expanding board tiles">
+      {/* Continuous Parameterized Auto-Tiling & Multi-Phase Strip */}
+      <section className="hv-tile-strip" aria-label="Continuous auto-tiling and multi-phase board">
         {tileLabels.map((lbl, idx) => {
           const isActive = snapshot && activeTileIdx === idx
           const isDone = snapshot && activeTileIdx > idx
@@ -871,63 +843,77 @@ export default function HypervisorApp({
               <div className="hv-tile-head">
                 <span>{lbl}</span>
                 <span className={`hv-pill ${isActive ? 'is-gold' : isDone ? 'is-green' : ''}`}>
-                  {isActive ? `Active Ep ${tileEpoch}` : isDone ? 'Solved -> Expanded' : 'Queued'}
+                  {isActive ? `Ep ${tileEpoch} / Auto ${snapshot?.activeMeta?.tilePatience ?? 3}` : isDone ? 'Solved -> Expanded' : 'Auto-Queued'}
                 </span>
               </div>
               <div className="hv-tile-meta">
-                <span>{hist ? `Elite BestVal: ${hist.bestVal.toFixed(2)}%` : (isActive && snapshot ? `BestVal: ${snapshot.bestValAcc}%` : 'Awaiting continuation')}</span>
+                <span>{hist ? `Elite BestVal: ${hist.bestVal.toFixed(2)}%` : (isActive && snapshot ? `BestVal: ${snapshot.bestValAcc}%` : 'Valid continuation')}</span>
                 <span>
                   {isActive && snapshot
-                    ? `Cool ${snapshot.cool.zeroRaySampled}/${snapshot.cool.totalSampled} | Rays ${snapshot.cool.pairExclusionCount}`
-                    : isDone ? 'E-Rays Projected' : 'Valid prefix'}
+                    ? `Cool ${snapshot.cool.zeroRaySampled}/${snapshot.cool.totalSampled} | Sp-Muted ${snapshot.cool.autoMutedCount}`
+                    : isDone ? 'E-Rays + Fresh Injected' : 'Auto-Tiled'}
                 </span>
               </div>
             </div>
           )
         })}
+        <div className={`hv-tile-card ${(snapshot?.phase ?? 0) >= 3 ? 'is-active' : ''}`}>
+          <div className="hv-tile-head">
+            <span>Phase 3+ Continuous Co-Opt</span>
+            <span className={`hv-pill ${(snapshot?.phase ?? 0) >= 3 ? 'is-violet' : ''}`}>
+              {(snapshot?.phase ?? 0) >= 3 ? `Phase ${snapshot.phase} Live` : 'After Tile 2'}
+            </span>
+          </div>
+          <div className="hv-tile-meta">
+            <span>Fresh Mix: {Math.round((snapshot?.activeMeta?.freshSpawnRatio ?? 0.33) * 100)}%</span>
+            <span>Per-Sp Mute: &lt; {((snapshot?.activeMeta?.autoMuteThreshold ?? 400) / 1597).toFixed(2)}</span>
+          </div>
+        </div>
       </section>
 
       {/* Main Split Workspace */}
       <div className="hv-main-grid">
-        {/* Left Column: Unified State-Space Axes (Network + Self-Tuning Meta-CSP) */}
+        {/* Left Column: Penrose Network State Space + Per-Species Auto-Mute + Self-Tuning Meta-CSP */}
         <div className="hv-col">
           <section className="hv-card" aria-label="Network parameter state space">
             <div className="hv-card-head">
-              <h2 className="hv-card-title">Network State-Space Axes (F_50 / F_25 / F_2)</h2>
-              <span className="hv-card-note">Toggle Tune ON/OFF or click a channel to lock in F_50</span>
+              <h2 className="hv-card-title">Penrose Tiles &amp; Parametric State Space</h2>
+              <span className="hv-card-note">Per-species dual-correlation auto-muting</span>
             </div>
             <div className="hv-axis-list">
               {displayNetworkAxes.map((ax) => (
-                <div key={ax.name} className={`hv-axis-row ${!ax.enabled ? 'is-locked' : ''}`}>
+                <div key={ax.name} className={`hv-axis-row ${ax.mutedSpeciesCount > 0 ? 'is-automuted' : !ax.enabled ? 'is-locked' : ''}`}>
                   <div className="hv-axis-top">
                     <span className="hv-axis-name">
                       {ax.name}
-                      <span className={`hv-band-tag ${ax.enabled ? ax.band : 'fixed'}`}>
-                        {ax.enabled ? (ax.band === 'fixed' ? 'F_50 STRUCT' : 'F_25 TRAJ') : 'F_50 LOCKED'}
+                      <span className={`hv-band-tag ${ax.mutedSpeciesCount > 0 ? 'fixed' : ax.band}`}>
+                        {ax.band === 'fixed' ? 'F_50 PENROSE' : ax.mutedSpeciesCount > 0 ? 'PER-SP MUTED' : 'F_25 PARAM'}
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      className={`hv-toggle ${!ax.enabled ? 'is-off' : ''}`}
-                      onClick={() => toggleNetworkAxis(ax.name, ax.enabled, ax.lockedCh)}
+                    <span
+                      className={`hv-pill ${ax.mutedSpeciesCount > 0 ? 'is-gold' : ax.band === 'fixed' ? 'is-violet' : 'is-cyan'}`}
+                      style={{ fontSize: '10px', padding: '1px 7px' }}
+                      title={ax.mutedSpeciesLabels?.length > 0 ? `Muted on species: ${ax.mutedSpeciesLabels.join(', ')}` : `Max per-species dual r=${ax.dualScore.toFixed(2)}`}
                     >
-                      {ax.enabled ? 'Tuning ON' : 'Locked OFF'}
-                    </button>
+                      {ax.band === 'fixed'
+                        ? `${ax.channels.length} valid tiles`
+                        : ax.mutedSpeciesCount > 0
+                          ? `muted on ${ax.mutedSpeciesCount} sp | r=${ax.dualScore.toFixed(2)}`
+                          : `dual r=${ax.dualScore.toFixed(2)}`}
+                    </span>
                   </div>
                   <div className="hv-ch-wrap">
                     {ax.channels.map((ch) => {
                       const heatCls = ch.fixed ? 'is-fixed' : ch.ray === 0 ? 'is-cool' : ch.ray <= 2 ? 'is-warm' : 'is-hot'
                       return (
-                        <button
+                        <span
                           key={ch.label}
-                          type="button"
-                          className={`hv-ch-chip ${heatCls}`}
-                          title={`Click to lock ${ax.name} = ${ch.label} in F_50`}
-                          onClick={() => selectLockedNetworkChannel(ax.name, ch.idx)}
+                          className={`hv-ch-chip is-readonly ${heatCls}`}
+                          title={ch.tileChain ? `Penrose chain: ${ch.tileChain}` : `${ax.name}=${ch.label} | F_2 rays=${ch.ray}`}
                         >
                           <span>{ch.label}</span>
                           <span className="hv-ray-badge">{ch.fixed ? 'F50' : `r:${ch.ray}`}</span>
-                        </button>
+                        </span>
                       )
                     })}
                   </div>
@@ -938,42 +924,35 @@ export default function HypervisorApp({
 
           <section className="hv-card" aria-label="Self-referential Meta-CSP state space">
             <div className="hv-card-head">
-              <h2 className="hv-card-title">Self-Referential Meta-CSP Axes (Same State Space)</h2>
+              <h2 className="hv-card-title">Self-Referential Meta-CSP (8 Axes)</h2>
               <span className="hv-pill is-violet">
-                {selfTuneMeta ? `Auto-Solving (${snapshot?.metaSteps || 0} steps)` : 'Manual Lock'}
+                {selfTuneMeta ? `Auto-Solving (${snapshot?.metaSteps || 0} steps)` : 'Held Static'}
               </span>
             </div>
             <div className="hv-card-note">
-              The constraint solver solves its own pruning, ray strength, exploration, late-bloomer guard, and expansion shift inside the exact same Fibonacci ray algebra.
+              Hypervisor self-tunes pruning, rays, exploration, late-bloomer guard, expansion shift E, auto-tile horizon, fresh-start mix, and dual-correlation auto-mute threshold.
             </div>
             <div className="hv-axis-list">
               {displayMetaAxes.map((ax) => (
-                <div key={ax.name} className={`hv-axis-row is-meta ${!ax.enabled ? 'is-locked' : ''}`}>
+                <div key={ax.name} className="hv-axis-row is-meta">
                   <div className="hv-axis-top">
                     <span className="hv-axis-name">
                       {ax.label}
                       <span className="hv-band-tag meta">META</span>
                     </span>
-                    <button
-                      type="button"
-                      className={`hv-toggle ${!ax.enabled ? 'is-off' : ''}`}
-                      onClick={() => toggleMetaAxis(ax.name, ax.enabled, ax.activeCh)}
-                    >
-                      {ax.enabled ? 'Self-Tune ON' : 'Locked OFF'}
-                    </button>
+                    <span className="hv-pill is-violet" style={{ fontSize: '10px', padding: '1px 7px' }}>
+                      {ax.activeLabel}
+                    </span>
                   </div>
                   <div className="hv-ch-wrap">
                     {ax.channels.map((ch) => (
-                      <button
+                      <span
                         key={ch.label}
-                        type="button"
-                        className={`hv-ch-chip ${ch.active ? 'is-active' : ch.ray === 0 ? 'is-cool' : 'is-warm'}`}
-                        title={`Click to clamp ${ax.label} = ${ch.label}`}
-                        onClick={() => selectMetaChannel(ax.name, ch.idx)}
+                        className={`hv-ch-chip is-readonly ${ch.active ? 'is-active' : ch.ray === 0 ? 'is-cool' : 'is-warm'}`}
                       >
                         <span>{ch.label}</span>
                         <span className="hv-ray-badge">r:{ch.ray}</span>
-                      </button>
+                      </span>
                     ))}
                   </div>
                 </div>
@@ -992,75 +971,130 @@ export default function HypervisorApp({
           </section>
         </div>
 
-        {/* Right Column: Live Population Arena, Golden Correlator, Learned E, Fusion & RPC Log */}
+        {/* Right Column: Permanent Test & Fusion Scoreboard, Population Arena, Maze Solution, Correlator, Learned E & Log */}
         <div className="hv-col">
-          {/* Dual-Brain & Multi-Brain Golay-24 Fusion Results (when available) */}
-          {(snapshot?.finalReport?.dualFusion || snapshot?.finalReport?.multiBrainFusion) && (
-            <section className="hv-card" aria-label="Golay-24 Dual and Multi-Brain Superposition">
-              <div className="hv-card-head">
-                <h2 className="hv-card-title">Golay-24 ECC Dual &amp; Multi-Brain Superposition</h2>
-                <span className="hv-pill is-gold">Pure-Integer GPU LUT Decode</span>
+          {/* Permanent Held-Out Test & Golay-24 XNOR Scoreboard (never pops in/out or shakes layout) */}
+          <section className="hv-card" aria-label="Held-out Test and Golay-24 XNOR Superposition scoreboard">
+            <div className="hv-card-head">
+              <h2 className="hv-card-title">Held-Out Test &amp; Golay-24 XNOR Scoreboard</h2>
+              <span className="hv-pill is-gold">
+                {snapshot?.finalReport?.leaderboard?.[0]
+                  ? `Top Standalone vs Parallel Fusion (${snapshot.finalReport.leaderboard.length} scored)`
+                  : 'Click Score Test & Fuse or reach Phase 3'}
+              </span>
+            </div>
+            <div className="hv-fusion-grid">
+              {/* Box 1: Top Standalone Network (Val + Test) */}
+              <div className="hv-fusion-box">
+                <span className="hv-card-note">
+                  {snapshot?.finalReport?.leaderboard?.[0]
+                    ? `Top Standalone (#${snapshot.finalReport.leaderboard[0].id} ${snapshot.finalReport.leaderboard[0].species})`
+                    : 'Top Standalone Network'}
+                </span>
+                <span className="hv-big-num">
+                  {snapshot?.finalReport?.leaderboard?.[0]
+                    ? `${snapshot.finalReport.leaderboard[0].testAcc}% Test`
+                    : '-- Test'}
+                </span>
+                <span className="hv-card-note">
+                  {snapshot?.finalReport?.leaderboard?.[0]
+                    ? `Val ${snapshot.finalReport.leaderboard[0].valAcc ?? snapshot.finalReport.leaderboard[0].bestVal}% | ECC ${snapshot.finalReport.leaderboard[0].eccAcc ?? '-'}% (${snapshot.finalReport.leaderboard[0].eccCov ?? '-'}% cov)`
+                    : 'Awaiting held-out Test evaluation'}
+                </span>
               </div>
-              <div className="hv-fusion-grid">
-                {snapshot.finalReport.dualFusion && (
-                  <div className="hv-fusion-box">
-                    <span className="hv-card-note">
-                      Dual-Brain ({snapshot.finalReport.dualFusion.neuralSpecies} || Sculpted BM, {snapshot.finalReport.dualFusion.best.ratio})
-                    </span>
-                    <span className="hv-big-num">{snapshot.finalReport.dualFusion.best.fusedAcc}% Test</span>
-                    <span className="hv-card-note">
-                      ECC {snapshot.finalReport.dualFusion.best.fusedEccAcc}% ({snapshot.finalReport.dualFusion.best.fusedEccCov}% cov) |
-                      Dual-ECC Agree <strong>{snapshot.finalReport.dualFusion.best.dualEccAcc}%</strong> on {snapshot.finalReport.dualFusion.best.dualEccCov}% cov
-                    </span>
-                  </div>
-                )}
-                {snapshot.finalReport.multiBrainFusion?.withBm && (
-                  <div className="hv-fusion-box">
-                    <span className="hv-card-note">
-                      Multi-Brain ({snapshot.finalReport.multiBrainFusion.members.map((m) => `#${m.id}`).join('+')} || BM)
-                    </span>
-                    <span className="hv-big-num">{snapshot.finalReport.multiBrainFusion.withBm.best.fusedAcc}% Test</span>
-                    <span className="hv-card-note">
-                      Neural Cohort Only: {snapshot.finalReport.multiBrainFusion.neuralOnlyAcc}% |
-                      Dual-ECC Agree <strong>{snapshot.finalReport.multiBrainFusion.withBm.best.dualEccAcc}%</strong> on {snapshot.finalReport.multiBrainFusion.withBm.best.dualEccCov}% cov
-                    </span>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
 
-          {/* Parallel Disparate GPU Population Race & Lineage */}
+              {/* Box 2: Dual-Brain (Neural || BM) OR Neural Multi-Brain Cohort when BM absent */}
+              {snapshot?.finalReport?.dualFusion ? (
+                <div className="hv-fusion-box">
+                  <span className="hv-card-note">
+                    Dual-Brain ({snapshot.finalReport.dualFusion.neuralSpecies} || BM, {snapshot.finalReport.dualFusion.best.ratio})
+                  </span>
+                  <span className="hv-big-num">{snapshot.finalReport.dualFusion.best.fusedAcc}% Test</span>
+                  <span className="hv-card-note">
+                    Val <strong>{snapshot.finalReport.dualFusion.best.fusedValAcc}%</strong> | ECC {snapshot.finalReport.dualFusion.best.fusedEccAcc}% |
+                    Dual-ECC <strong>{snapshot.finalReport.dualFusion.best.dualEccAcc}%</strong> ({snapshot.finalReport.dualFusion.best.dualEccCov}% cov)
+                  </span>
+                </div>
+              ) : (
+                <div className="hv-fusion-box">
+                  <span className="hv-card-note">
+                    {snapshot?.finalReport?.multiBrainFusion
+                      ? `Neural Multi-Brain (${snapshot.finalReport.multiBrainFusion.members.map((m) => `#${m.id}`).join('+')})`
+                      : 'Dual-Brain (Neural || BM)'}
+                  </span>
+                  <span className="hv-big-num">
+                    {snapshot?.finalReport?.multiBrainFusion
+                      ? `${snapshot.finalReport.multiBrainFusion.neuralOnlyAcc}% Test`
+                      : '-- Test'}
+                  </span>
+                  <span className="hv-card-note">
+                    {snapshot?.finalReport?.multiBrainFusion
+                      ? `Val ${snapshot.finalReport.multiBrainFusion.neuralOnlyValAcc ?? '-'}% | ECC ${snapshot.finalReport.multiBrainFusion.neuralOnlyEccAcc ?? '-'}% (${snapshot.finalReport.multiBrainFusion.neuralOnlyEccCov ?? '-'}% cov)`
+                      : 'Fuses top Golay-24 Neural with Sculpted BM in parallel'}
+                  </span>
+                </div>
+              )}
+
+              {/* Box 3: Multi-Brain + BM (when available) or Neural Cohort summary */}
+              {snapshot?.finalReport?.multiBrainFusion?.withBm ? (
+                <div className="hv-fusion-box">
+                  <span className="hv-card-note">
+                    Multi-Brain ({snapshot.finalReport.multiBrainFusion.members.map((m) => `#${m.id}`).join('+')} || BM)
+                  </span>
+                  <span className="hv-big-num">{snapshot.finalReport.multiBrainFusion.withBm.best.fusedAcc}% Test</span>
+                  <span className="hv-card-note">
+                    Val <strong>{snapshot.finalReport.multiBrainFusion.withBm.best.fusedValAcc}%</strong> | Neural-Only {snapshot.finalReport.multiBrainFusion.neuralOnlyAcc}% ({snapshot.finalReport.multiBrainFusion.neuralOnlyValAcc}% Val) |
+                    Dual-ECC <strong>{snapshot.finalReport.multiBrainFusion.withBm.best.dualEccAcc}%</strong>
+                  </span>
+                </div>
+              ) : snapshot?.finalReport?.dualFusion && snapshot?.finalReport?.multiBrainFusion ? (
+                <div className="hv-fusion-box">
+                  <span className="hv-card-note">
+                    Neural Cohort ({snapshot.finalReport.multiBrainFusion.members.map((m) => `#${m.id}`).join('+')})
+                  </span>
+                  <span className="hv-big-num">{snapshot.finalReport.multiBrainFusion.neuralOnlyAcc}% Test</span>
+                  <span className="hv-card-note">
+                    Val <strong>{snapshot.finalReport.multiBrainFusion.neuralOnlyValAcc ?? '-'}%</strong> | ECC {snapshot.finalReport.multiBrainFusion.neuralOnlyEccAcc ?? '-'}%
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          {/* Parallel Disparate GPU Population Race & Multi-Phase Lineage */}
           <section className="hv-card" aria-label="Parallel GPU candidate leaderboard">
             <div className="hv-card-head">
               <h2 className="hv-card-title">
-                Parallel Disparate GPU Population ({snapshot?.candidates?.filter((c) => c.alive).length || 0} Alive / {snapshot?.candidates?.length || 0} Total)
+                Multi-Phase GPU Population ({snapshot?.candidates?.filter((c) => c.alive).length || 0} Alive / {snapshot?.candidates?.length || 0} Total)
               </h2>
-              <span className="hv-card-note">Hot-swapped across {concurrentSlots} live GPU slots | 1 epoch per wave</span>
+              <span className="hv-card-note">Mature champions &amp; juvenile-protected fresh Penrose starts optimize together</span>
             </div>
             <div className="hv-table-wrap" tabIndex={0} role="region" aria-label="Candidate leaderboard">
               <table className="hv-table">
                 <thead>
                   <tr>
                     <th>ID / Lineage</th>
-                    <th>Species</th>
+                    <th>Cohort / Age</th>
+                    <th>Penrose Species</th>
                     <th>Batch</th>
-                    <th>StepCap</th>
-                    <th>Ord</th>
-                    <th>Slots</th>
+                    <th>Cap</th>
+                    <th>Ord/M</th>
+                    <th>Slots/W</th>
+                    <th>ReLU</th>
                     <th>Schedule</th>
+                    <th>Maze</th>
                     <th>Trend</th>
                     <th>Val</th>
                     <th>BestVal</th>
+                    <th>Test</th>
                     <th>ECC</th>
-                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(!snapshot || snapshot.candidates.length === 0) ? (
                     <tr>
-                      <td colSpan={12} style={{ color: 'var(--hv-muted)', textAlign: 'center', padding: '18px' }}>
-                        Click Run Expanding Solve or Step 1 Epoch to spawn parallel disparate networks on WebGPU.
+                      <td colSpan={15} style={{ color: 'var(--hv-muted)', textAlign: 'center', padding: '18px' }}>
+                        Click Start Continuous or Step 1 Epoch to spawn all Penrose-composed networks on WebGPU.
                       </td>
                     </tr>
                   ) : snapshot.candidates.map((c, idx) => (
@@ -1069,40 +1103,74 @@ export default function HypervisorApp({
                         #{c.id}{c.parentId ? ` <- #${c.parentId}` : ''}{' '}
                         {!c.alive && <span className="hv-pill is-red" style={{ fontSize: '9.5px', padding: '0 5px' }}>pruned</span>}
                       </th>
-                      <td className="hv-mono">{c.species}</td>
+                      <td>
+                        <span className={`hv-pill ${c.isFreshStart ? 'is-cyan' : 'is-gold'}`} style={{ fontSize: '9.5px', padding: '0 6px' }}>
+                          {c.isFreshStart ? `FRESH ep${c.ageEpochs}` : `MATURE ep${c.ageEpochs}`}
+                        </span>
+                      </td>
+                      <td className="hv-mono" title={c.tileChain}>{c.species}</td>
                       <td className="hv-mono">{c.batchSize}</td>
                       <td className="hv-mono">{c.stepCap}</td>
-                      <td className="hv-mono">F_{c.gradOrd}</td>
-                      <td className="hv-mono">{c.dirtySlots}L</td>
+                      <td className="hv-mono">F_{c.gradOrd}/{c.targetMarginOrd}</td>
+                      <td className="hv-mono">{c.dirtySlots}L/F_{c.maxWeightOrd}</td>
+                      <td className="hv-mono">{c.reluCap}</td>
                       <td className="hv-mono">{c.schedule}</td>
+                      <td className="hv-mono">{c.mazeWaypoints}wp</td>
                       <td><MiniSparkline values={c.valHistory} /></td>
                       <td className="hv-mono">{c.valAcc.toFixed(2)}%</td>
                       <td className="hv-mono" style={{ color: 'var(--hv-gold)', fontWeight: 700 }}>{c.bestValAcc.toFixed(2)}%</td>
+                      <td className="hv-mono" style={{ color: 'var(--hv-green)', fontWeight: 700 }}>{c.testAcc != null ? `${c.testAcc.toFixed(2)}%` : '-'}</td>
                       <td className="hv-mono">{c.eccAcc != null ? `${c.eccAcc}%` : '-'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="hv-btn is-xs is-rpc"
-                          onClick={() => {
-                            const fullCand = arenaRef.current?.candidates?.find((x) => x.id === c.id)
-                            if (fullCand) {
-                              pushConfigToCaller({ ...fullCand.config }, {
-                                candidateId: c.id,
-                                species: c.species,
-                                bestValAcc: c.bestValAcc,
-                                reason: 'candidate_pick'
-                              })
-                            }
-                          }}
-                        >
-                          Apply
-                        </button>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          </section>
+
+          {/* Recorded Parametric Maze Solution Trace */}
+          <section className="hv-card" aria-label="Recorded Maze Solution parametric schedule">
+            <div className="hv-card-head">
+              <h2 className="hv-card-title">Recorded Maze Solution (Parametric Schedule, Zero Adam)</h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {bestMaze && (
+                  <span className="hv-pill is-green">
+                    #{bestMaze.candidateId} {bestMaze.species} | {bestMaze.mazeSchedule.length} waypoints
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="hv-btn is-xs is-rpc"
+                  disabled={!bestMaze}
+                  onClick={copyMazeJson}
+                >
+                  {copiedMaze ? 'Copied JSON' : 'Copy Maze JSON'}
+                </button>
+              </div>
+            </div>
+            {bestMaze ? (
+              <>
+                <div className="hv-card-note hv-mono">
+                  Tiles: {bestMaze.tileChain}
+                </div>
+                <div className="hv-maze-list">
+                  {bestMaze.mazeSchedule.map((wp, idx) => (
+                    <div key={`${wp.epoch}_${wp.event}_${idx}`} className="hv-maze-row">
+                      <span className="hv-pill is-gold">Ep {wp.epoch} (T{wp.tileIdx}/P{wp.phase})</span>
+                      <span className="hv-pill is-cyan">{wp.event}</span>
+                      <span className="hv-mono" style={{ color: 'var(--hv-green)' }}>{wp.valAcc}%</span>
+                      <span className="hv-maze-params">
+                        B={wp.params.batchSize} cap={wp.params.stepCapL1},{wp.params.stepCapL2} ord=F_{wp.params.gradDivL1Ord}/M{wp.params.targetMarginOrd} slots={wp.params.dirtySlots} W=F_{wp.params.maxWeightOrd} relu={wp.params.learnReluCap ? 'PACT' : `F_${wp.params.reluCapOrd}`} {wp.params.scheduleMode}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="hv-card-note">
+                As winning paths clone and cross expanding tiles, their exact pure-integer parametric schedule is recorded here for direct replay.
+              </div>
+            )}
           </section>
 
           {/* Pure-Integer Golden Spearman & Pearson Correlator */}
@@ -1117,7 +1185,7 @@ export default function HypervisorApp({
                   Parameter -&gt; ValAcc (Golden Spearman)
                 </div>
                 <div className="hv-corr-list">
-                  {(snapshot?.outcomeCorrs || []).slice(0, 8).map((r) => (
+                  {(snapshot?.outcomeCorrs || []).slice(0, 10).map((r) => (
                     <CorrBarRow key={r.param} label={r.param} val={r.spearman} note={`Spearman=${r.spearman}, Pearson=${r.pearson} (n=${r.n})`} />
                   ))}
                   {(!snapshot || snapshot.outcomeCorrs.length === 0) && (
@@ -1130,7 +1198,7 @@ export default function HypervisorApp({
                   Elite-Conditioned Couplings (Top 35%)
                 </div>
                 <div className="hv-corr-list">
-                  {(snapshot?.elitePairCorrs || []).slice(0, 8).map((p) => (
+                  {(snapshot?.elitePairCorrs || []).slice(0, 10).map((p) => (
                     <CorrBarRow
                       key={`${p.paramA}_${p.paramB}`}
                       label={`${p.paramA} x ${p.paramB}`}
@@ -1150,7 +1218,7 @@ export default function HypervisorApp({
           <section className="hv-card" aria-label="Learned Board Expansion Operator E">
             <div className="hv-card-head">
               <h2 className="hv-card-title">Learned Board Expansion Operator E (Zero Hardcoded Priors)</h2>
-              <span className="hv-card-note">Induced across solved tiles S_0 -&gt; S_1 -&gt; S_2</span>
+              <span className="hv-card-note">Induced across auto-tiled stages S_0 -&gt; S_1 -&gt; S_2</span>
             </div>
             <div className="hv-exp-grid">
               {snapshot && Object.keys(snapshot.learnedExpansion || {}).length > 0 ? (
@@ -1165,7 +1233,7 @@ export default function HypervisorApp({
                 ))
               ) : (
                 <div className="hv-card-note">
-                  Complete or expand Tile 0 to learn cross-scale conservation and shift rays automatically.
+                  Complete Tile 0 auto-horizon to learn cross-scale conservation and shift rays automatically.
                 </div>
               )}
             </div>

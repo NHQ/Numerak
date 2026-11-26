@@ -96,6 +96,7 @@ export const DEFAULT_GPU_CONFIG = {
   kanBetweenLayers: true,          // Insert an independent KAN-QKV node between every adjacent MLP layer
   kanAfterFinal: false,            // Optional KAN-QKV after the final hidden layer (ideal when final act='none')
   kanBeforeDeform: false,          // Pre-deform dynamic KAN-QKV spatial offset attention (deform_2d)
+  kanMultiHeadRope: true,          // Zero-latency 4-head parallelism + Pure-Integer Pisano-RoPE inside KAN-QKV
   learnGeometry: true,             // Learnable 2D (cx, cy, stride)
   maxCenterDisp: 6,                // 1..14 (14 = full untethered 28x28 canvas)
   bmHiddenSize: 3136,              // 1568 | 3136 | 6272 for unified_bm
@@ -533,6 +534,101 @@ fn layer_token_ch(l: u32) -> u32 {
   return max(1u, layer_dim(l) >> 4u);
 }
 
+// Monotone Lucas proximity weights for non-self Manhattan distances (dist=0 clustered non-self gets +11; a==b self stays 0)
+var<private> LUCAS_PROX: array<i32, 7> = array<i32, 7>(11, 11, 7, 4, 3, 1, 0);
+
+// Pure-integer SO(2) 2x2 Planar Pisano-RoPE table scaled by 16 (theta in -3..+3 -> index 0..6):
+//   0 deg: (16, 0), +-15 deg: (15, +-4) [241~256], +-30 deg: (14, +-8) [260~256], +-45 deg: (11, +-11) [242~256]
+// Keeps >=69% aligned feature correlation even at max corner-to-corner distance while encoding signed direction & chirality.
+var<private> ROPE_COS16: array<i32, 7> = array<i32, 7>(11, 14, 15, 16, 15, 14, 11);
+var<private> ROPE_SIN16: array<i32, 7> = array<i32, 7>(-11, -8, -4, 0, 4, 8, 11);
+
+fn use_kan_mh_rope() -> bool {
+  return (P.kan_layer_mask & 256u) != 0u;
+}
+
+// Channel partition [c0, c1) for head in 0..3 covering 100% of C channels even if C % 4 != 0
+fn kan_head_c0(head: u32, C: u32) -> u32 {
+  return (head * C) >> 2u;
+}
+
+fn kan_head_c1(head: u32, C: u32) -> u32 {
+  return ((head + 1u) * C) >> 2u;
+}
+
+fn kan_head_of_c(c: u32, C: u32) -> u32 {
+  if (c < kan_head_c1(0u, C)) { return 0u; }
+  if (c < kan_head_c1(1u, C)) { return 1u; }
+  if (c < kan_head_c1(2u, C)) { return 2u; }
+  return 3u;
+}
+
+// Branchless O(1) bit-exact rounded division by 7 clamped to [-3..+3] (strictly odd-symmetric)
+fn kan_div7_round3(d_px: i32) -> i32 {
+  let a = abs(d_px);
+  let mag = select(0, select(1, select(2, 3, a >= 18), a >= 11), a >= 4);
+  return select(-mag, mag, d_px >= 0);
+}
+
+// Branchless O(1) bit-exact rounded division by 5 clamped to [-3..+3] (strictly odd-symmetric)
+fn kan_div5_round3(d_px: i32) -> i32 {
+  let a = abs(d_px);
+  let mag = select(0, select(1, select(2, 3, a >= 13), a >= 8), a >= 3);
+  return select(-mag, mag, d_px >= 0);
+}
+
+// Relative 2D token displacement vec4(dx_grid, dy_grid, dx_pisano5, dy_pisano7).
+// Strictly odd-symmetric: d(b, a) == -d(a, b) for exact forward/backward Pisano-RoPE adjoint.
+fn kan_tok_dx_dy(a: u32, b: u32) -> vec4<i32> {
+  if (P.arch == 2u) {
+    let dx_px = w_val[P.off_geom + a] - w_val[P.off_geom + b];
+    let dy_px = w_val[P.off_geom + 16u + a] - w_val[P.off_geom + 16u + b];
+    let dx_g = kan_div7_round3(dx_px);
+    let dy_g = kan_div7_round3(dy_px);
+    let dx_p5 = kan_div5_round3(dx_px);
+    return vec4<i32>(dx_g, dy_g, dx_p5, dy_g);
+  }
+  let dx = i32(a & 3u) - i32(b & 3u);
+  let dy = i32(a >> 2u) - i32(b >> 2u);
+  return vec4<i32>(dx, dy, dx, dy);
+}
+
+// Planar Pisano-RoPE angle index in 0..6 (representing theta in -3..+3) for head in 0..3:
+//   Head 0: theta = 0 (aligned foveal content + neighbor Lucas loop-closure bias)
+//   Head 1: theta = dx_p5 (horizontal Pisano-5 planar RoPE)
+//   Head 2: theta = dy_p7 (vertical Pisano-7 planar RoPE)
+//   Head 3: theta = +-2 (+-30 deg) by sgn(dx * dy) ('\' vs '/' chirality, axis=0)
+fn kan_head_rope_idx(head: u32, d: vec4<i32>) -> u32 {
+  if (head == 1u) { return u32(clamp(d.z, -3, 3) + 3); }
+  if (head == 2u) { return u32(clamp(d.w, -3, 3) + 3); }
+  if (head == 3u) {
+    let prod = d.x * d.y;
+    if (prod > 0) { return 5u; }
+    if (prod < 0) { return 1u; }
+    return 3u;
+  }
+  return 3u;
+}
+
+// Non-self-collapsing Lucas directional / foveal proximity bias for head in 0..3
+fn kan_head_pos_bias(head: u32, a: u32, b: u32, d: vec4<i32>) -> i32 {
+  if (a == b) { return 0; }
+  if (head == 0u) {
+    // Head 0: Foveal Loop-Closure favoring 1-hop / clustered junctions (+11, +11, +7, +4, +3, +1, 0)
+    return LUCAS_PROX[min(6u, u32(abs(d.x) + abs(d.y)))];
+  }
+  if (head == 1u) {
+    // Head 1: Horizontal bar corridor (same row dy==0 across non-self horizontal dx)
+    return select(0, 7, d.y == 0);
+  }
+  if (head == 2u) {
+    // Head 2: Vertical stem corridor (same column dx==0 across non-self vertical dy)
+    return select(0, 7, d.x == 0);
+  }
+  // Head 3: Global diagonal / long-range cross-token bias
+  return select(0, 4, d.x != 0 && d.y != 0);
+}
+
 fn fib_at(k: i32) -> i32 {
   return FIB_TBL[u32(clamp(k, 0, 34))];
 }
@@ -774,6 +870,91 @@ fn eval_kan_spline(role: u32, ch: u32, u_in: i32) -> i32 {
 
 fn eval_kan_slope256(role: u32, ch: u32, u_in: i32) -> i32 {
   return eval_kan_slope256_at(P.off_kan, P.token_channels, role, ch, u_in);
+}
+
+// Computes one 16-entry attention row (head, token a) into act_buf[layer_attn_off(l) + s*1024 + head*256 + a*16].
+// When use_mh == true, all 64 workgroup threads execute 4 independent heads simultaneously (0 idle threads):
+//   Head 0: Foveal Loop-Closure (aligned dot + radial Lucas proximity L_{6 - |dx| - |dy|})
+//   Head 1: Horizontal Pisano-5 Planar RoPE (SO(2) rotation by dx_p5 + horizontal row Lucas corridor)
+//   Head 2: Vertical Pisano-7 Planar RoPE   (SO(2) rotation by dy_p7 + vertical column Lucas corridor)
+//   Head 3: Global Saddle / Chirality RoPE  (SO(2) chiral rotation by clamp(dx * dy, -2, 2))
+fn kan_compute_attn_row(
+  l: u32,
+  s: u32,
+  C: u32,
+  q_base: u32,
+  k_base: u32,
+  head: u32,
+  a: u32,
+  use_mh: bool
+) {
+  let c0 = select(0u, kan_head_c0(head, C), use_mh);
+  let c1 = select(C, kan_head_c1(head, C), use_mh);
+  let c_h = max(1u, c1 - c0);
+  let a_off = a * C + c0;
+  let score_sh = select(8u, 6u, use_mh);
+
+  var sc: array<i32, 16>;
+  var s_max: i32 = -2147483647;
+  for (var b: u32 = 0u; b < 16u; b++) {
+    let b_off = b * C + c0;
+    var dot: i32 = 0;
+    var bias: i32 = 0;
+    if (!use_mh || head == 0u) {
+      for (var c_sub: u32 = 0u; c_sub < c_h; c_sub++) {
+        dot += act_buf[q_base + a_off + c_sub] * act_buf[k_base + b_off + c_sub];
+      }
+      if (use_mh) {
+        let d = kan_tok_dx_dy(a, b);
+        bias = kan_head_pos_bias(0u, a, b, d);
+      }
+    } else {
+      let d = kan_tok_dx_dy(a, b);
+      let r_idx = kan_head_rope_idx(head, d);
+      let cs = ROPE_COS16[r_idx];
+      let sn = ROPE_SIN16[r_idx];
+      for (var p: u32 = 0u; p + 1u < c_h; p += 2u) {
+        let q0 = act_buf[q_base + a_off + p];
+        let q1 = act_buf[q_base + a_off + p + 1u];
+        let k0 = act_buf[k_base + b_off + p];
+        let k1 = act_buf[k_base + b_off + p + 1u];
+        let rk0 = (cs * k0 + sn * k1) >> 4u;
+        let rk1 = (-sn * k0 + cs * k1) >> 4u;
+        dot += q0 * rk0 + q1 * rk1;
+      }
+      if ((c_h & 1u) != 0u) {
+        let last = c_h - 1u;
+        dot += act_buf[q_base + a_off + last] * act_buf[k_base + b_off + last];
+      }
+      bias = kan_head_pos_bias(head, a, b, d);
+    }
+    let val = clamp((dot >> score_sh) + bias, -4096, 4096);
+    sc[b] = val;
+    if (val > s_max) { s_max = val; }
+  }
+
+  var w_arr: array<i32, 16>;
+  var z_sum: i32 = 0;
+  let tau_a = max(2, P.act_tau);
+  for (var b: u32 = 0u; b < 16u; b++) {
+    var wb: i32 = 0;
+    if (P.attn_act == 1u) { wb = golden_exp_decay(s_max - sc[b], tau_a); }
+    else if (P.attn_act == 2u) { wb = golden_sigmoid_256(sc[b], tau_a); }
+    else { wb = max(0, sc[b]); }
+    w_arr[b] = wb;
+    z_sum += wb;
+  }
+
+  let attn_base = layer_attn_off(l) + s * 1024u + head * 256u + a * 16u;
+  if (z_sum <= 0) {
+    for (var b: u32 = 0u; b < 16u; b++) {
+      act_buf[attn_base + b] = select(0, 256, b == a);
+    }
+  } else {
+    for (var b: u32 = 0u; b < 16u; b++) {
+      act_buf[attn_base + b] = mwn_golden_div_i32(w_arr[b] << 8u, z_sum);
+    }
+  }
 }
 
 fn sample_index(s: u32) -> u32 {
@@ -1123,44 +1304,11 @@ fn main(
     }
     workgroupBarrier();
 
-    if (tid < 16u) {
-      let a = tid;
-      let a_off = a * C;
-      var sc: array<i32, 16>;
-      var s_max: i32 = -2147483647;
-      for (var b: u32 = 0u; b < 16u; b++) {
-        let b_off = b * C;
-        var dot: i32 = 0;
-        for (var c: u32 = 0u; c < C; c++) {
-          dot += act_buf[q_base + a_off + c] * act_buf[k_base + b_off + c];
-        }
-        let val = dot >> 8u;
-        sc[b] = val;
-        if (val > s_max) { s_max = val; }
-      }
-
-      var w_arr: array<i32, 16>;
-      var z_sum: i32 = 0;
-      let tau_a = max(2, P.act_tau);
-      for (var b: u32 = 0u; b < 16u; b++) {
-        var wb: i32 = 0;
-        if (P.attn_act == 1u) { wb = golden_exp_decay(s_max - sc[b], tau_a); }
-        else if (P.attn_act == 2u) { wb = golden_sigmoid_256(sc[b], tau_a); }
-        else { wb = max(0, sc[b]); }
-        w_arr[b] = wb;
-        z_sum += wb;
-      }
-
-      let attn_base = layer_attn_off(0u) + s * 256u + a * 16u;
-      if (z_sum <= 0) {
-        for (var b: u32 = 0u; b < 16u; b++) {
-          act_buf[attn_base + b] = select(0, 256, b == a);
-        }
-      } else {
-        for (var b: u32 = 0u; b < 16u; b++) {
-          act_buf[attn_base + b] = mwn_golden_div_i32(w_arr[b] << 8u, z_sum);
-        }
-      }
+    let use_mh = use_kan_mh_rope() && C >= 4u;
+    if (use_mh) {
+      kan_compute_attn_row(0u, s, C, q_base, k_base, tid >> 4u, tid & 15u, true);
+    } else if (tid < 16u) {
+      kan_compute_attn_row(0u, s, C, q_base, k_base, 0u, tid, false);
     }
     workgroupBarrier();
 
@@ -1168,7 +1316,8 @@ fn main(
     for (var h = tid; h < H; h += 64u) {
       let a = h / C;
       let c = h % C;
-      let attn_base = layer_attn_off(0u) + s * 256u + a * 16u;
+      let head = select(0u, kan_head_of_c(c, C), use_mh);
+      let attn_base = layer_attn_off(0u) + s * 1024u + head * 256u + a * 16u;
       var mix: i32 = 0;
       for (var b: u32 = 0u; b < 16u; b++) {
         mix += act_buf[attn_base + b] * act_buf[v_base + b * C + c];
@@ -1319,44 +1468,11 @@ fn run_dense_fwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
     }
     workgroupBarrier();
 
-    if (tid < 16u) {
-      let a = tid;
-      let a_off = a * C;
-      var sc: array<i32, 16>;
-      var s_max: i32 = -2147483647;
-      for (var b: u32 = 0u; b < 16u; b++) {
-        let b_off = b * C;
-        var dot: i32 = 0;
-        for (var c: u32 = 0u; c < C; c++) {
-          dot += act_buf[q_base + a_off + c] * act_buf[k_base + b_off + c];
-        }
-        let val = dot >> 8u;
-        sc[b] = val;
-        if (val > s_max) { s_max = val; }
-      }
-
-      var w_arr: array<i32, 16>;
-      var z_sum: i32 = 0;
-      let tau_a = max(2, P.act_tau);
-      for (var b: u32 = 0u; b < 16u; b++) {
-        var wb: i32 = 0;
-        if (P.attn_act == 1u) { wb = golden_exp_decay(s_max - sc[b], tau_a); }
-        else if (P.attn_act == 2u) { wb = golden_sigmoid_256(sc[b], tau_a); }
-        else { wb = max(0, sc[b]); }
-        w_arr[b] = wb;
-        z_sum += wb;
-      }
-
-      let attn_base = layer_attn_off(l) + s * 256u + a * 16u;
-      if (z_sum <= 0) {
-        for (var b: u32 = 0u; b < 16u; b++) {
-          act_buf[attn_base + b] = select(0, 256, b == a);
-        }
-      } else {
-        for (var b: u32 = 0u; b < 16u; b++) {
-          act_buf[attn_base + b] = mwn_golden_div_i32(w_arr[b] << 8u, z_sum);
-        }
-      }
+    let use_mh = use_kan_mh_rope() && C >= 4u;
+    if (use_mh) {
+      kan_compute_attn_row(l, s, C, q_base, k_base, tid >> 4u, tid & 15u, true);
+    } else if (tid < 16u) {
+      kan_compute_attn_row(l, s, C, q_base, k_base, 0u, tid, false);
     }
     workgroupBarrier();
 
@@ -1364,7 +1480,8 @@ fn run_dense_fwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
     for (var j = tid; j < H_out; j += 64u) {
       let a = j / C;
       let c = j % C;
-      let attn_base = layer_attn_off(l) + s * 256u + a * 16u;
+      let head = select(0u, kan_head_of_c(c, C), use_mh);
+      let attn_base = layer_attn_off(l) + s * 1024u + head * 256u + a * 16u;
       var mix: i32 = 0;
       for (var b: u32 = 0u; b < 16u; b++) {
         mix += act_buf[attn_base + b] * act_buf[v_base + b * C + c];
@@ -1797,7 +1914,7 @@ const WGSL_KAN_BWD_UPD = /* wgsl */ `
 ${WGSL_COMMON}
 
 var<workgroup> wg_g: array<i32, 1024>;
-var<workgroup> wg_dattn: array<i32, 256>;
+var<workgroup> wg_dattn: array<i32, 1024>;
 var<workgroup> wg_red1: array<i32, 64>;
 var<workgroup> wg_red2: array<i32, 64>;
 var<workgroup> wg_missed: i32;
@@ -1817,7 +1934,7 @@ fn run_kan_bwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
 
   let kan_base = layer_kan_off(l);
   let h_pre_base = layer_hpre_off(l) + s * H;
-  let attn_base = layer_attn_off(l) + s * 256u;
+  let attn_base = layer_attn_off(l) + s * 1024u;
   let q_base = P.off_q + s * H;
   let k_base = P.off_k + s * H;
   let v_base = P.off_v + s * H;
@@ -1826,6 +1943,8 @@ fn run_kan_bwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
   let dv_base = P.off_dv + s * H;
   let act_m = layer_act_mode(l);
   let mix_sh = select(10u, 9u, act_m == 3u);
+  let use_mh = use_kan_mh_rope() && C >= 4u;
+  let num_heads_u = select(1u, 4u, use_mh);
 
   for (var h = tid; h < H; h += 64u) {
     wg_g[h] = act_buf[g_base + h];
@@ -1837,21 +1956,27 @@ fn run_kan_bwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
   }
   workgroupBarrier();
 
-  // 1. Compute dAttn[a, b] and apply attention activation Jacobian -> dSc[a, b]
-  for (var ab = tid; ab < 256u; ab += 64u) {
-    let a = ab >> 4u;
-    let b = ab & 15u;
+  // 1. Compute dAttn[head, a, b] across all active heads (total work = 256 * C)
+  let total_hab = num_heads_u * 256u;
+  for (var hab = tid; hab < total_hab; hab += 64u) {
+    let head = hab >> 8u;
+    let a = (hab >> 4u) & 15u;
+    let b = hab & 15u;
+    let c0 = select(0u, kan_head_c0(head, C), use_mh);
+    let c1 = select(C, kan_head_c1(head, C), use_mh);
     var da: i32 = 0;
-    for (var c: u32 = 0u; c < C; c++) {
+    for (var c: u32 = c0; c < c1; c++) {
       da += wg_g[a * C + c] * act_buf[v_base + b * C + c];
     }
-    wg_dattn[ab] = clamp(da >> mix_sh, -4096, 4096);
+    wg_dattn[hab] = clamp(da >> mix_sh, -4096, 4096);
   }
   workgroupBarrier();
 
-  if (tid < 16u) {
-    let a = tid;
-    let row = a * 16u;
+  // Apply attention activation Jacobian across all 64 threads simultaneously when 4-head is active
+  if (use_mh || tid < 16u) {
+    let head = select(0u, tid >> 4u, use_mh);
+    let a = tid & 15u;
+    let row = head * 256u + a * 16u;
     if (P.attn_act == 1u) {
       var avg: i32 = 0;
       for (var b: u32 = 0u; b < 16u; b++) {
@@ -1876,21 +2001,50 @@ fn run_kan_bwd(l: u32, wid: vec3<u32>, lid: vec3<u32>) {
   }
   workgroupBarrier();
 
-  // 2. Compute dV, dQ, dK and accumulate gentle spline-chain gradient into layer g
+  // 2. Compute exact adjoint dV, dQ, dK (2x2 SO(2) planar Pisano-RoPE adjoint) and chain into g
+  let qk_sh = select(8u, 6u, use_mh);
   for (var h = tid; h < H; h += 64u) {
     let tok = h / C;
     let c = h % C;
+    let head = select(0u, kan_head_of_c(c, C), use_mh);
+    let c0 = select(0u, kan_head_c0(head, C), use_mh);
+    let c1 = select(C, kan_head_c1(head, C), use_mh);
+    let c_h = max(1u, c1 - c0);
+    let c_sub = c - c0;
+    let h_off = head * 256u;
+    let has_pair = (c_sub | 1u) < c_h;
+    let is_odd = (c_sub & 1u) != 0u;
+    let peer_c = select(c + 1u, c - 1u, is_odd);
+
     var dv_acc: i32 = 0;
     var dq_acc: i32 = 0;
     var dk_acc: i32 = 0;
     for (var other: u32 = 0u; other < 16u; other++) {
-      dv_acc += act_buf[attn_base + other * 16u + tok] * wg_g[other * C + c];
-      dq_acc += wg_dattn[tok * 16u + other] * act_buf[k_base + other * C + c];
-      dk_acc += wg_dattn[other * 16u + tok] * act_buf[q_base + other * C + c];
+      dv_acc += act_buf[attn_base + h_off + other * 16u + tok] * wg_g[other * C + c];
+      let dsc_q = wg_dattn[h_off + tok * 16u + other];
+      let dsc_k = wg_dattn[h_off + other * 16u + tok];
+      if (!use_mh || head == 0u || !has_pair) {
+        dq_acc += dsc_q * act_buf[k_base + other * C + c];
+        dk_acc += dsc_k * act_buf[q_base + other * C + c];
+      } else {
+        let d_ab = kan_tok_dx_dy(tok, other);
+        let r_idx = kan_head_rope_idx(head, d_ab);
+        let cs = ROPE_COS16[r_idx];
+        let sn = ROPE_SIN16[r_idx];
+        let s_k = select(-sn, sn, head == 3u);
+        let k_self = act_buf[k_base + other * C + c];
+        let k_peer = act_buf[k_base + other * C + peer_c];
+        let q_self = act_buf[q_base + other * C + c];
+        let q_peer = act_buf[q_base + other * C + peer_c];
+        let rk = (cs * k_self + select(sn, -sn, is_odd) * k_peer) >> 4u;
+        let rq = (cs * q_self + select(-s_k, s_k, is_odd) * q_peer) >> 4u;
+        dq_acc += dsc_q * rk;
+        dk_acc += dsc_k * rq;
+      }
     }
     let dv_v = clamp(dv_acc >> mix_sh, -2048, 2048);
-    let dq_v = clamp(dq_acc >> 8u, -2048, 2048);
-    let dk_v = clamp(dk_acc >> 8u, -2048, 2048);
+    let dq_v = clamp(dq_acc >> qk_sh, -2048, 2048);
+    let dk_v = clamp(dk_acc >> qk_sh, -2048, 2048);
     act_buf[dv_base + h] = dv_v;
     act_buf[dq_base + h] = dq_v;
     act_buf[dk_base + h] = dk_v;
@@ -4189,7 +4343,7 @@ export class GoldenNeuralWebGPUEngine {
       offHMid[k] = aOff; aOff += sz;
       offHPreMid[k] = aOff; aOff += hasK ? sz : 16;
       offGMid[k] = aOff; aOff += sz;
-      offAttnMid[k] = aOff; aOff += hasK ? (maxB * 256) : 16;
+      offAttnMid[k] = aOff; aOff += hasK ? (maxB * 1024) : 16;
     }
     const kanScratch = anyKan ? (maxB * maxH) : 16;
     const offQ = aOff; aOff += kanScratch;
@@ -4198,7 +4352,7 @@ export class GoldenNeuralWebGPUEngine {
     const offDQ = aOff; aOff += kanScratch;
     const offDK = aOff; aOff += kanScratch;
     const offDV = aOff; aOff += kanScratch;
-    const offAttn = aOff; aOff += anyKan ? (maxB * 256) : 16;
+    const offAttn = aOff; aOff += anyKan ? (maxB * 1024) : 16;
     const offDynXY = aOff; aOff += (arch === 'deform_2d' && cfg.kanBeforeDeform) ? (maxB * 32) : 16;
     const offShot24 = aOff; aOff += maxB * 24;
     const offErr2 = aOff; aOff += maxB * 24;
@@ -4773,7 +4927,7 @@ export class GoldenNeuralWebGPUEngine {
     u32[132] = specSamplesSeen >>> 0;
     u32[133] = L.outDims;
     u32[134] = L.outHeadMode;
-    u32[135] = L.kanLayerMask;
+    u32[135] = L.kanLayerMask | (cfg.kanMultiHeadRope !== false ? 256 : 0);
   }
 
   /**
@@ -4923,6 +5077,17 @@ export class GoldenNeuralWebGPUEngine {
    * (up to 64 batches per single GPU command buffer submission for high M1 utilization).
    */
   async trainEpoch(epoch, { totalEpochs = null, shouldStop = null } = {}) {
+    // Parametric Maze Solution Replay: apply the latest discovered waypoint for this epoch
+    if (Array.isArray(this.config.mazeSchedule) && this.config.mazeSchedule.length > 0) {
+      let activeWp = null;
+      for (const wp of this.config.mazeSchedule) {
+        if ((wp.epoch | 0) <= epoch) activeWp = wp;
+        else break;
+      }
+      if (activeWp && activeWp.params) {
+        this.updateTrajectoryConfig(activeWp.params);
+      }
+    }
     if (this.config.arch === 'unified_bm') {
       return this._trainBoltzmannEpochGPU(epoch, { totalEpochs, shouldStop });
     }
@@ -5812,13 +5977,19 @@ export class GoldenNeuralWebGPUEngine {
     const allowed = [
       'batchSize', 'stepCapL1', 'stepCapL2', 'stepCapKan', 'stepCapTaper',
       'gradDivL1Ord', 'gradDivL2Ord', 'gradDivKanOrd', 'gradDivPosOrd', 'gradDivStrideOrd',
-      'marginOrd', 'scheduleMode', 'enableFwhtSpectral', 'learnReluCap', 'reluCapOrd',
-      'dirtySlots', 'maxWeightOrd', 'epochs',
+      'targetMarginOrd', 'marginOrd', 'activationTauOrd',
+      'scheduleMode', 'enableFwhtSpectral', 'weightBrakeThreshold', 'weightAccelThreshold',
+      'maxDeltaOrd', 'geomAutoBrake',
+      'learnReluCap', 'reluCapOrd', 'hiddenActivation', 'attnActivation',
+      'dirtySlots', 'maxWeightOrd', 'epochs', 'kanMultiHeadRope', 'mazeSchedule',
       'bmTrainable', 'bmMarginOrd', 'bmGradDivWOrd', 'bmGradDivGainOrd', 'bmGradDivKanOrd',
       'bmTrainKan', 'bmQuantumConserve'
     ];
     for (const k of allowed) {
       if (patch[k] !== undefined) this.config[k] = patch[k];
+    }
+    if (patch.targetMarginOrd === undefined && patch.marginOrd !== undefined) {
+      this.config.targetMarginOrd = patch.marginOrd;
     }
   }
 
@@ -5874,7 +6045,7 @@ export class GoldenNeuralWebGPUEngine {
       return {
         arch: 'unified_bm',
         config: { ...this.config },
-        layoutSig: `${this._layout.totalSlots}_${this._layout.totalWeightCells}_${this._layout.readoutLen}`,
+        layoutSig: `bm_${this._layout.totalSlots}_${this._layout.totalWeightCells}_${this._layout.readoutLen}`,
         buffers: { bmWeightBuf, bmReadoutBuf },
         destroy() {
           bmWeightBuf.destroy();
@@ -5892,7 +6063,7 @@ export class GoldenNeuralWebGPUEngine {
     return {
       arch: this.config.arch,
       config: { ...this.config },
-      layoutSig: `${this._layout.inDim}_${this._layout.numLayers}_${this._layout.totalWeightCells}_${this._layout.outHeadMode}_${this._layout.kanLayerMask}_${b.wValBuf.size}`,
+      layoutSig: `${this.config.arch}_${this._layout.H0}_${this._layout.tokenChannels}_${this._layout.tape1Len}_${this._layout.tapsPerCh}_${this._layout.inDim}_${this._layout.numLayers}_${this._layout.totalWeightCells}_${this._layout.outHeadMode}_${this._layout.kanLayerMask}_${b.wValBuf.size}`,
       specWritePtr: this._specWritePtr,
       specSamplesSeen: this._specSamplesSeen,
       buffers: { wPackedBuf, wValBuf, remBuf, specBuf },
