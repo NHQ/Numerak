@@ -1,0 +1,222 @@
+.ggs-shell {
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 12px;
+  color: #e6edf3;
+  padding: 16px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.ggs-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #21262d;
+}
+
+.ggs-header h2 {
+  margin: 0;
+  font-size: 1.08rem;
+  color: #f0f6fc;
+}
+
+.ggs-sub {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: #8b949e;
+}
+
+.ggs-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ggs-pill {
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #c9d1d9;
+}
+
+.ggs-pill-gold {
+  border-color: rgba(242, 204, 96, 0.48);
+  color: #f2cc60;
+}
+
+.ggs-pill-green {
+  border-color: rgba(63, 185, 80, 0.5);
+  color: #7ee787;
+}
+
+.ggs-pill-blue {
+  border-color: rgba(88, 166, 255, 0.5);
+  color: #79c0ff;
+}
+
+.ggs-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 320px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .ggs-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ggs-controls {
+  background: #161b22;
+  border: 1px solid #262c36;
+  border-radius: 10px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ggs-sec-title {
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b949e;
+  margin-top: 5px;
+}
+
+.ggs-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ggs-btn-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ggs-btn {
+  background: #21262d;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 0.75rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ggs-btn:hover {
+  border-color: #58a6ff;
+}
+
+.ggs-btn.active {
+  background: rgba(242, 204, 96, 0.18);
+  border-color: #f2cc60;
+  color: #f8e3a1;
+}
+
+.ggs-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: #c9d1d9;
+}
+
+.ggs-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: #f2cc60;
+}
+
+.ggs-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.76rem;
+  color: #c9d1d9;
+  cursor: pointer;
+}
+
+.ggs-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ggs-canvas-wrap {
+  position: relative;
+  background: #070a10;
+  border: 1px solid #262c36;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+
+.ggs-canvas {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  display: block;
+  cursor: grab;
+}
+
+.ggs-canvas:active {
+  cursor: grabbing;
+}
+
+.ggs-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.ggs-card {
+  background: #161b22;
+  border: 1px solid #262c36;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.ggs-card-label {
+  font-size: 0.7rem;
+  color: #8b949e;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ggs-card-val {
+  font-size: 1.02rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #f0f6fc;
+  margin-top: 3px;
+}
+
+.ggs-token-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.ggs-tok {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  color: #79c0ff;
+}
