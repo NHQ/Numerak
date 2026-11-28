@@ -132,6 +132,7 @@ export * from './codec/GoldenFibonacciEntropy.js';
 export * from './codec/GoldenSpatiotemporalStreamCodec.js';
 export * from './deep_learning/GoldenLossyEnergyBottleneck.js';
 export * from './deep_learning/GoldenPisanoTransformerSSM.js';
+export * from './deep_learning/GoldenCausalTransformerWebGPU.js';
 export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';
