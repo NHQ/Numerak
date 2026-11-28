@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-gold">
+    <div class="example-info">
+      <h2>Golden GNN Multi-Scale Go Studio (5x5 / 9x9 / 13x13 / 19x19)</h2>
+      <p>Play full interactive Go directly against Numerak's 100% pure-integer weight-tied Dirty Dorf GNN and tree-reusing batched-GPU PUCT MCTS. Load any saved <code>golden_go_gnn_v1.json</code> checkpoint via file picker or drag-and-drop, hot-swap board sizes up to championship 19x19 on the exact same ~18.8K integer weights, inspect live policy heatmaps, Bouzy/Tromp-Taylor territory overlays, 6-ply Principal Variations, SGF export/import, and bit-exact WebGPU or pure-integer CPU execution.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/go-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/go-viz/" class="link-primary btn-gold">Play Go &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-blue">
     <div class="example-info">
       <h2>Golden Dynamic CSP Hypervisor (Parallel GPU + Self-Tuning Meta-CSP + RPC)</h2>

@@ -39,4 +39,8 @@ npx vite build react-apps/neural-graph-viz --base=/examples/neural-graph-viz-app
 echo "-> Building hypervisor-viz"
 npx vite build react-apps/hypervisor-viz --base=/examples/hypervisor-viz-app/ --outDir ../../docs/public/examples/hypervisor-viz-app --emptyOutDir
 
+# Build go-viz
+echo "-> Building go-viz"
+npx vite build react-apps/go-viz --base=/examples/go-viz-app/ --outDir ../../docs/public/examples/go-viz-app --emptyOutDir
+
 echo "Done."

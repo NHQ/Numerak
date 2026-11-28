@@ -1,0 +1,371 @@
+{
+  "format": "numerak-golden-go-gnn-v1",
+  "version": 1,
+  "createdAt": "2026-11-28T09:10:28.092Z",
+  "endianness": "little",
+  "checksum": "bb6d62cf",
+  "architecture": {
+    "hiddenDim": 64,
+    "numNodeFeatures": 32,
+    "numHops": 6,
+    "weightTied": true,
+    "numLayers": 1,
+    "dirtySlots": 8,
+    "maxWeightOrd": 10,
+    "polMargin": 233,
+    "valWeight": 2,
+    "totalWeights": 18819,
+    "offsets": {
+      "offWIn": 0,
+      "offBIn": 2048,
+      "offWMp": 2112,
+      "mpStride": 16448,
+      "offWPol": 18560,
+      "offBPol": 18624,
+      "offWPass": 18625,
+      "offBPass": 18689,
+      "offWValAvg": 18690,
+      "offWValMax": 18754,
+      "offBVal": 18818
+    }
+  },
+  "weightStats": {
+    "totalWeights": 18819,
+    "nonZeroWeights": 8679,
+    "sparsityPct": 53.88,
+    "maxAbsWeight": 79,
+    "avgActiveFibSlots": 1.78
+  },
+  "meta": {
+    "modelId": "numerak-golden-go-v1",
+    "displayName": "Numerak Golden GNN Go v1 (Gen 5, Pure-Integer Multi-Scale)",
+    "supportedBoardSizes": [
+      5,
+      7,
+      9,
+      13,
+      19
+    ],
+    "defaultHopsByBoard": {
+      "5": 4,
+      "7": 4,
+      "9": 4,
+      "13": 5,
+      "19": 6
+    },
+    "featureSchemaVersion": "go-nxn-32bit-v2",
+    "featureSchema": [
+      {
+        "bit": 0,
+        "name": "own_stone",
+        "description": "Friendly stone (current player POV)"
+      },
+      {
+        "bit": 1,
+        "name": "opp_stone",
+        "description": "Opponent stone (current player POV)"
+      },
+      {
+        "bit": 2,
+        "name": "empty_cell",
+        "description": "Empty intersection"
+      },
+      {
+        "bit": 3,
+        "name": "own_lib_1",
+        "description": "Friendly stone in Atari (1 liberty)"
+      },
+      {
+        "bit": 4,
+        "name": "own_lib_2",
+        "description": "Friendly stone with 2 liberties"
+      },
+      {
+        "bit": 5,
+        "name": "own_lib_3plus",
+        "description": "Friendly stone with 3 or more liberties"
+      },
+      {
+        "bit": 6,
+        "name": "opp_lib_1",
+        "description": "Opponent stone in Atari (1 liberty)"
+      },
+      {
+        "bit": 7,
+        "name": "opp_lib_2",
+        "description": "Opponent stone with 2 liberties"
+      },
+      {
+        "bit": 8,
+        "name": "opp_lib_3plus",
+        "description": "Opponent stone with 3 or more liberties"
+      },
+      {
+        "bit": 9,
+        "name": "legal_move",
+        "description": "Legal move for current player (Ko/suicide checked)"
+      },
+      {
+        "bit": 10,
+        "name": "captures_opp",
+        "description": "Empty legal move that immediately captures opponent stone(s)"
+      },
+      {
+        "bit": 11,
+        "name": "saves_own_atari",
+        "description": "Empty legal move rescuing friendly Atari group to >= 2 liberties"
+      },
+      {
+        "bit": 12,
+        "name": "puts_opp_atari",
+        "description": "Empty legal move adjacent to 2-liberty opponent group"
+      },
+      {
+        "bit": 13,
+        "name": "self_atari",
+        "description": "Non-capturing move leaving placed group in Atari (1 liberty)"
+      },
+      {
+        "bit": 14,
+        "name": "own_true_eye",
+        "description": "Exact orthogonal + diagonal friendly true eye"
+      },
+      {
+        "bit": 15,
+        "name": "edge_line_1",
+        "description": "1st line (edge distance 0)"
+      },
+      {
+        "bit": 16,
+        "name": "edge_line_2",
+        "description": "2nd line (edge distance 1)"
+      },
+      {
+        "bit": 17,
+        "name": "edge_line_3",
+        "description": "3rd line (edge distance 2)"
+      },
+      {
+        "bit": 18,
+        "name": "edge_line_4plus",
+        "description": "4th line or center (edge distance >= 3)"
+      },
+      {
+        "bit": 19,
+        "name": "prev_move",
+        "description": "Opponent last played move"
+      },
+      {
+        "bit": 20,
+        "name": "prev_move_orth",
+        "description": "Orthogonally adjacent to opponent last move"
+      },
+      {
+        "bit": 21,
+        "name": "prev_move_diag",
+        "description": "Diagonally adjacent to opponent last move"
+      },
+      {
+        "bit": 22,
+        "name": "adj_own_stone",
+        "description": "Orthogonally adjacent to at least one friendly stone"
+      },
+      {
+        "bit": 23,
+        "name": "adj_opp_stone",
+        "description": "Orthogonally adjacent to at least one opponent stone"
+      },
+      {
+        "bit": 24,
+        "name": "semeai_counter_atari",
+        "description": "Capturing-race move putting enemy in Atari while adjacent to threatened friendly group"
+      },
+      {
+        "bit": 25,
+        "name": "multi_stone_capture",
+        "description": "Empty legal move immediately capturing 2 or more opponent stones"
+      },
+      {
+        "bit": 26,
+        "name": "strong_shape_connect",
+        "description": "Tiger mouth or solid connection under enemy contact with >= 2 liberties"
+      },
+      {
+        "bit": 27,
+        "name": "cut_enemy_stones",
+        "description": "Cutting or peeping point between 2+ opponent stones with >= 2 liberties"
+      },
+      {
+        "bit": 28,
+        "name": "bouzy_own_zone",
+        "description": "2-hop pure-integer Bouzy influence >= +10 (friendly territory/moyo)"
+      },
+      {
+        "bit": 29,
+        "name": "bouzy_opp_zone",
+        "description": "2-hop pure-integer Bouzy influence <= -10 (opponent territory/moyo)"
+      },
+      {
+        "bit": 30,
+        "name": "bouzy_contested_frontier",
+        "description": "Contested territorial boundary near active stones"
+      },
+      {
+        "bit": 31,
+        "name": "fuseki_open_corner",
+        "description": "Unoccupied corner quadrant 4-4 or 3-4 opening point"
+      }
+    ],
+    "mctsDefaults": {
+      "cPuct": 680,
+      "batchLeaves": 4,
+      "tacticalPriorBlend": 1,
+      "gnnPriorWeight": 2,
+      "gnnValueWeight": 1,
+      "adaptiveHalt": true,
+      "reuseTree": true,
+      "seed": 1597
+    },
+    "difficultyPresets": {
+      "instant_1ply": {
+        "id": "instant_1ply",
+        "label": "Instant (Pure GNN 1-Ply)",
+        "mode": "gnn_1ply",
+        "maxSims": 0,
+        "batchLeaves": 1,
+        "adaptiveHalt": true
+      },
+      "fast": {
+        "id": "fast",
+        "label": "Fast (24-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 24,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "standard": {
+        "id": "standard",
+        "label": "Standard (48-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 48,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "strong": {
+        "id": "strong",
+        "label": "Strong (96-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 96,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "deep": {
+        "id": "deep",
+        "label": "Deep (192-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 192,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      }
+    },
+    "trainingProvenance": {
+      "generations": [
+        "gen0_9x9_bootstrap_64g",
+        "gen1_9x9_gnn_rl_16g",
+        "gen1_13x13_gnn_rl_10g",
+        "gen1_19x19_mixed_16g",
+        "gen2_rl_9_19",
+        "gen3_rl_9_19",
+        "gen4_rl_9_19",
+        "gen5_rl_19"
+      ],
+      "metricsByBoardSize": {
+        "9x9": {
+          "numHops": 4,
+          "winAccPct": 51.95,
+          "top1Pct": 57.42,
+          "top3Pct": 76.56,
+          "top5Pct": 81.64,
+          "metalMsPerBoard": 0.5
+        },
+        "13x13": {
+          "numHops": 5,
+          "winAccPct": 50,
+          "top1Pct": 85.71,
+          "top3Pct": 92.86,
+          "top5Pct": 94.05,
+          "metalMsPerBoard": 1.39
+        },
+        "19x19": {
+          "numHops": 6,
+          "winAccPct": 43.06,
+          "top1Pct": 78.01,
+          "top3Pct": 88.89,
+          "top5Pct": 91.9,
+          "metalMsPerBoard": 3.65
+        }
+      },
+      "headToHead": {
+        "9x9_gnn1ply_vs_random": "6-0 (+47.8 pts)",
+        "9x9_mcts_vs_tight_heur": "5-1 (+5.3 pts)",
+        "9x9_mcts_vs_heur_mcts": "6-0 (+18 pts)",
+        "19x19_gnn1ply_vs_random": "2-0 (+60 pts)",
+        "19x19_mcts_vs_tight_heur": "3-1 (+26.3 pts)",
+        "19x19_mcts_vs_heur_mcts": "0-2 (-38 pts)"
+      }
+    },
+    "generation": 5,
+    "cumulativeReplayGames": {
+      "9x9": 80,
+      "13x13": 0,
+      "19x19": 84
+    },
+    "lastArenaResult": {
+      "generation": 5,
+      "score": "4-0",
+      "avgMarginPts": 20.5,
+      "arena9x9": "0-0 (+0 pts)",
+      "arena19x19": "4-0 (+20.5 pts)",
+      "multiScaleValDelta": -6.04
+    },
+    "promotionHistory": [
+      {
+        "generation": 2,
+        "promotedAt": "2026-11-28T08:16:03.514Z",
+        "prevChecksum": "44903fe2",
+        "arenaScore": "6-0",
+        "avgArenaMarginPts": 22.2,
+        "multiScaleValDelta": -13.07,
+        "forced": false
+      },
+      {
+        "generation": 3,
+        "promotedAt": "2026-11-28T08:29:10.704Z",
+        "prevChecksum": "3935cfd6",
+        "arenaScore": "6-2",
+        "avgArenaMarginPts": 17,
+        "multiScaleValDelta": -30.91,
+        "forced": false
+      },
+      {
+        "generation": 4,
+        "promotedAt": "2026-11-28T08:42:06.844Z",
+        "prevChecksum": "f97e2e2d",
+        "arenaScore": "4-4",
+        "avgArenaMarginPts": 6,
+        "multiScaleValDelta": -22.57,
+        "forced": false
+      },
+      {
+        "generation": 5,
+        "promotedAt": "2026-11-28T09:10:28.089Z",
+        "prevChecksum": "443ab22c",
+        "arenaScore": "4-0",
+        "avgArenaMarginPts": 20.5,
+        "multiScaleValDelta": -6.04,
+        "forced": false
+      }
+    ]
+  },
+  "checkpointFile": "golden_go_gnn_v1.json"
+}

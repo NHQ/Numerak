@@ -1985,6 +1985,7 @@ export class GoldenParallelGPUArena {
     this.ageBenchmarkVal = new Map(); // `${tileIdx}:${ageEpochs}` -> elite bestValAcc
     this.phase = 0;
     this.totalEpochsRun = 0;
+    this._epochsInCurrentPhase = 0;
     this._phaseStartBestVal = 0;
     this._stalledPhases = 0;
     this._metaStep = 0;
@@ -2247,6 +2248,7 @@ export class GoldenParallelGPUArena {
     }
 
     this.totalEpochsRun++;
+    this._epochsInCurrentPhase++;
     return {
       stepped: alive.length,
       swaps,
@@ -2343,8 +2345,9 @@ export class GoldenParallelGPUArena {
       return { action: 'continue', reason: 'active', patience, bestVal: check.bestVal };
     }
 
-    // Already on final tile: run continuous multi-phase cycles of `patience` epochs each
-    if (tileEpochsDone > 0 && tileEpochsDone % patience === 0) {
+    // Already on final tile: advance phase whenever epochs in current phase reaches dynamic meta_tilePatience
+    const epInPhase = this._epochsInCurrentPhase > 0 ? this._epochsInCurrentPhase : tileEpochsDone;
+    if (epInPhase >= patience) {
       const alive = this.candidates.filter((c) => c.alive);
       const bestVal = alive.reduce((m, c) => Math.max(m, c.bestValAcc), 0);
       return { action: 'next_phase', reason: 'continuous_phase_cycle', patience, bestVal };
@@ -2358,6 +2361,7 @@ export class GoldenParallelGPUArena {
    */
   advanceContinuousPhase(tile) {
     this.phase++;
+    this._epochsInCurrentPhase = 0;
     const alive = this.candidates.filter((c) => c.alive);
     const curBest = alive.reduce((m, c) => Math.max(m, c.bestValAcc), 0);
     const delta = curBest - this._phaseStartBestVal;
@@ -2664,6 +2668,7 @@ export class GoldenParallelGPUArena {
     );
 
     this.phase++;
+    this._epochsInCurrentPhase = 0;
     const alive = this.candidates.filter((c) => c.alive);
     const ranked = [...alive].sort((a, b) => b.bestValAcc - a.bestValAcc);
 
