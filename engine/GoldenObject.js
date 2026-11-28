@@ -1,5 +1,8 @@
 import { GoldenDorf } from './GoldenDorf.js';
 import { CalculusParser } from './CalculusParser.js';
+import { compressStepsToAST, recoverDorfFromASTPacket } from '../codec/GoldenRecursiveASTCodec.js';
+import { gValuation, lcaTreeMetric, diffuseSubductive } from './GoldenSubductiveDiffusionAndPlanner.js';
+import { applyLucasBitmask } from './LucasDyadicTowerAndSRM.js';
 
 const STATE = {
     ALGEBRAIC: 'ALGEBRAIC', // Contains a GoldenDorf
@@ -85,10 +88,59 @@ class GoldenObject {
      * This forces factorizations to collapse into raw roots.
      * @returns {GoldenDorf}
      */
+    compressToAST(options = {}) {
+        const steps = this.toGeometric();
+        return compressStepsToAST(steps, options);
+    }
+
+    gValuation(k = 5) {
+        const roots = this.toAlgebraic().getRoots();
+        let acc = 0n;
+        let fPrev = 1n;
+        let fCur = 1n;
+        const maxR = roots.length > 0 ? Math.max(...roots) : 0;
+        const fibMap = new Map([[1, 1n], [2, 1n]]);
+        for (let i = 3; i <= maxR; i++) {
+            const fNext = fPrev + fCur;
+            fPrev = fCur;
+            fCur = fNext;
+            fibMap.set(i, fCur);
+        }
+        for (const r of roots) acc += fibMap.get(r) || 0n;
+        return gValuation(acc, k);
+    }
+
+    ultrametricDistance(other, k = 5) {
+        const toBig = (obj) => {
+            const roots = obj.toAlgebraic().getRoots();
+            let fPrev = 1n, fCur = 1n;
+            const maxR = roots.length > 0 ? Math.max(...roots) : 0;
+            const fibMap = new Map([[1, 1n], [2, 1n]]);
+            for (let i = 3; i <= maxR; i++) {
+                const fNext = fPrev + fCur;
+                fPrev = fCur;
+                fCur = fNext;
+                fibMap.set(i, fCur);
+            }
+            return roots.reduce((s, r) => s + (fibMap.get(r) || 0n), 0n);
+        };
+        return lcaTreeMetric(toBig(this), toBig(other), k);
+    }
+
+    diffuseSubductive(steps = 3, options = {}) {
+        return diffuseSubductive(this.toAlgebraic(), steps, options);
+    }
+
+    lucasBitmask() {
+        const roots = this.toAlgebraic().getRoots();
+        const mask = roots.reduce((m, r) => m | (1n << BigInt(r)), 0n);
+        return { mask, value: applyLucasBitmask(mask) };
+    }
+
     toAlgebraic() {
         if (this.state === STATE.ALGEBRAIC) return this.data;
         if (this.state === STATE.GEOMETRIC) {
-            throw new Error("Cannot algebraically compress an un-factorable geometric waveform.");
+            return recoverDorfFromASTPacket(compressStepsToAST(this.data));
         }
 
         // It's DEFERRED. Traverse and evaluate!

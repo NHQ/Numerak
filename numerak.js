@@ -122,7 +122,22 @@ import { MWNGoldenDivideProcess } from './engine/processes/MWNGoldenDivideProces
 import { MWNDivideProcess } from './engine/processes/MWNDivideProcess.js';
 import { MWNAdicProcess } from './engine/processes/MWNAdicProcess.js';
 import { MWNPisanoModProcess } from './engine/processes/MWNPisanoModProcess.js';
+import { GoldenFibonacciEntropyDecodeProcess } from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
+import { SRSZKoggeStoneProcess } from './engine/processes/SRSZKoggeStoneProcess.js';
+import { BoltzmannKanEccProcess } from './deep_learning/GoldenLossyEnergyBottleneck.js';
 import AstrolargeFixedPointAdapter, { deriveGoldenDiscriminant } from './afp.js';
+export * from './codec/GoldenLogBridge.js';
+export * from './codec/GoldenRecursiveASTCodec.js';
+export * from './codec/GoldenFibonacciEntropy.js';
+export * from './codec/GoldenSpatiotemporalStreamCodec.js';
+export * from './deep_learning/GoldenLossyEnergyBottleneck.js';
+export * from './deep_learning/GoldenPisanoTransformerSSM.js';
+export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
+export * from './engine/processes/SRSZKoggeStoneProcess.js';
+export * from './engine/LucasDyadicTowerAndSRM.js';
+export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
+export * from './crypto/GoldenRingLWEAndCommitments.js';
+export * from './math/GAdicHenselDixonSolver.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
@@ -186,6 +201,12 @@ processRegistry.register('Base2DirtyToMWNProcess', Base2DirtyToMWNProcess);
 processRegistry.register('DirtyPbaLog2Process', DirtyPbaLog2Process);
 processRegistry.register('PbaAddProcess', PbaAddProcess);
 processRegistry.register('PbaMultiplyProcess', PbaMultiplyProcess);
+processRegistry.register('GoldenFibonacciEntropyDecodeProcess', GoldenFibonacciEntropyDecodeProcess);
+processRegistry.register('golden_fibonacci_entropy_decode', GoldenFibonacciEntropyDecodeProcess);
+processRegistry.register('BoltzmannKanEccProcess', BoltzmannKanEccProcess);
+processRegistry.register('mwn_boltzmann_kan_ecc', BoltzmannKanEccProcess);
+processRegistry.register('SRSZKoggeStoneProcess', SRSZKoggeStoneProcess);
+processRegistry.register('mwn_srsz_kogge_stone', SRSZKoggeStoneProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -977,6 +998,54 @@ export class NumerakGraph {
         const idB = this._resolveId(tensorDenominator);
         this.nodes.push({ id: nodeId, process: 'PbaZeckendorfDivProcess', inputs: [idA, idB], outputs: `${nodeId}_out`, params: { numElements } });
         return new TensorRef(`${nodeId}_out`);
+    }
+
+    fibonacciEntropyDecode(packedStream, bitOffsets, symbolCount = 8, maxBits = 256, streamWords = 8) {
+        const nodeId = this._generateNodeId('fibEntropyDecode');
+        const idStream = this._resolveId(packedStream);
+        const idOffsets = this._resolveId(bitOffsets);
+        this.nodes.push({
+            id: nodeId,
+            process: 'GoldenFibonacciEntropyDecodeProcess',
+            inputs: [idStream, idOffsets],
+            outputs: `${nodeId}_out`,
+            params: { symbol_count: symbolCount, max_bits: maxBits, stream_words: streamWords }
+        });
+        return new TensorRef(`${nodeId}_out`);
+    }
+
+    boltzmannKanInhibit(probIn, connIn, hiddenSize = 64, gateBits = 1) {
+        const nodeId = this._generateNodeId('boltzmannKanInhibit');
+        const idProb = this._resolveId(probIn);
+        const idConn = this._resolveId(connIn);
+        const hOut = `${nodeId}_h_out`;
+        const gainOut = `${nodeId}_gain_out`;
+        this.nodes.push({
+            id: nodeId,
+            process: 'BoltzmannKanEccProcess',
+            inputs: [idProb, idConn],
+            outputs: [hOut, gainOut],
+            params: { hidden_size: hiddenSize, gate_bits: gateBits }
+        });
+        return { h: new TensorRef(hOut), gain: new TensorRef(gainOut) };
+    }
+
+    srszKoggeStone(posA, negA, posB, negB, wordCount = 8) {
+        const nodeId = this._generateNodeId('srszKoggeStone');
+        const idPosA = this._resolveId(posA);
+        const idNegA = this._resolveId(negA);
+        const idPosB = this._resolveId(posB);
+        const idNegB = this._resolveId(negB);
+        const outPos = `${nodeId}_pos_out`;
+        const outNeg = `${nodeId}_neg_out`;
+        this.nodes.push({
+            id: nodeId,
+            process: 'SRSZKoggeStoneProcess',
+            inputs: [idPosA, idNegA, idPosB, idNegB],
+            outputs: [outPos, outNeg],
+            params: { word_count: wordCount }
+        });
+        return { pos: new TensorRef(outPos), neg: new TensorRef(outNeg) };
     }
 
     // --- High-Level Orchestration Macros ---

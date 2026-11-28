@@ -99,8 +99,8 @@ export class GoldenBoltzmann {
     zeroInit = false,
     backend = 'cpu'
   } = {}) {
-    if (backend !== 'cpu') {
-      throw new Error(`GoldenBoltzmann backend '${backend}' is not yet registered; use backend: 'cpu'.`);
+    if (backend !== 'cpu' && backend !== 'webgpu') {
+      throw new Error(`GoldenBoltzmann backend '${backend}' is not supported; use 'cpu' or 'webgpu'.`);
     }
     this.backend = backend;
     this.inputSize = inputSize | 0;
@@ -1095,5 +1095,38 @@ export class GoldenBoltzmann {
       }
     }
     return { predictedClass: bestClass, scores };
+  }
+
+  /**
+   * Applies Codebook I asymmetric local-peak Zeckendorf inhibition (`h[j] * h[j+1] === 0`)
+   * matching `mwn_boltzmann_kan_ecc.wgsl` across hidden potentials induced by `vBinary`.
+   */
+  inhibitLocalPeaks(vBinary, { gateThresh = 1 } = {}) {
+    const H = this.hiddenSize;
+    const V = this.inputSize;
+    const conn = this._getConnectedMask();
+    const potentials = new Int32Array(H);
+    for (let j = 0; j < H; j++) {
+      potentials[j] = this.hbias[j];
+    }
+    for (let i = 0; i < V; i++) {
+      if (vBinary[i]) {
+        const rowOff = i * H;
+        for (let j = 0; j < H; j++) potentials[j] += this.weights[rowOff + j];
+      }
+    }
+    const h = new Uint8Array(H);
+    const gains = new Int32Array(H);
+    for (let j = 0; j < H; j++) {
+      const pj = potentials[j];
+      if (!conn[j] || pj < gateThresh) continue;
+      const pLeft = j > 0 && conn[j - 1] ? potentials[j - 1] : -2147483648;
+      const pRight = j + 1 < H && conn[j + 1] ? potentials[j + 1] : -2147483648;
+      if (pj > pLeft && pj >= pRight) {
+        h[j] = 1;
+        gains[j] = pj >= gateThresh * 2 ? FIB_I32[8] : FIB_I32[7];
+      }
+    }
+    return { h, gains, potentials };
   }
 }
