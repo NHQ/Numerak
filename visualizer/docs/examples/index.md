@@ -33,6 +33,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
   <div class="example-row accent-gold">
     <div class="example-info">
+      <h2>Golden-Gaussian Wire Codec &amp; Volumetric Splat Renderer (480p / 720p)</h2>
+      <p>100% pure-integer WebGPU tile-sorted Golden-Gaussian splat and volumetric renderer (ONE = F_18 = 2584, zero f32 compute). Compresses 6-channel 3D voxel volumes 41×–58× over the wire via quantx Golden-log ladders, 4D Hurwitz H_4 lattice snapping, and '11'-sync Fibonacci streams, reconstructs close-up surfaces via mass-conserving F_n &rarr; F_{n-1} + F_{n-2} subductive LOD, renders up to 3.85× faster than dense voxel raymarching, and feeds compressed wire tokens directly into GoldenCausalTransformerWebGPU.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/splat-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/splat-viz/" class="link-primary btn-gold">Open Renderer &rarr;</a>
+    </div>
+  </div>
+
+  <div class="example-row accent-gold">
+    <div class="example-info">
       <h2>Golden Numerology WebGPU Raytracer (480p / 720p)</h2>
       <p>100% pure-integer WebGPU compute raytracer (ONE = F_18 = 2584, 2×2 integer SSAA, zero f32 ray operations) featuring a golden sphere, orbiting sapphire moon, 3D Fresnel light orb with volumetric corona, hard shadows, 1-bounce reflections, gLog/gExp specular shading, and live uncapped GPU FPS benchmarking.</p>
     </div>

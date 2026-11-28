@@ -101,6 +101,7 @@ export default defineConfig({
           items: [
             { text: 'Golden Dynamic CSP Hypervisor', link: '/examples/hypervisor-viz/guide' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/guide' },
+            { text: 'Golden-Gaussian Wire Splat Renderer', link: '/examples/splat-viz/guide' },
             { text: 'Golden WebGPU Raytracer', link: '/examples/raytrace-viz/guide' },
             { text: 'Golden State-Space Constraint Solver', link: '/examples/csp-viz/guide' },
             { text: 'Golden Boltzmann MNIST Solver', link: '/examples/boltzmann-viz/guide' },
@@ -114,6 +115,7 @@ export default defineConfig({
           items: [
             { text: 'Golden Dynamic CSP Hypervisor (RPC + Meta-CSP)', link: '/examples/hypervisor-viz/' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/' },
+            { text: 'Golden-Gaussian Wire Splat Renderer (480p / 720p)', link: '/examples/splat-viz/' },
             { text: 'Golden WebGPU Raytracer (480p / 720p)', link: '/examples/raytrace-viz/' },
             { text: 'Golden CSP Solver (Sudoku / N-Queens / Graph / Maze / Adder)', link: '/examples/csp-viz/' },
             { text: 'Golden Boltzmann Classifier', link: '/examples/boltzmann-viz/' },
