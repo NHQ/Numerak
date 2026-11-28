@@ -390,10 +390,10 @@ export default function App() {
   const [statusMsg, setStatusMsg] = useState('Detecting WebGPU and loading bundled Golden Go checkpoint...')
   const [statusIsError, setStatusIsError] = useState(false)
 
-  const [showHeatmap, setShowHeatmap] = useState(true)
-  const [showCandidates, setShowCandidates] = useState(true)
+  const [showHeatmap, setShowHeatmap] = useState(false)
+  const [showCandidates, setShowCandidates] = useState(false)
   const [showOwnership, setShowOwnership] = useState(false)
-  const [showCoords, setShowCoords] = useState(true)
+  const [showCoords, setShowCoords] = useState(false)
 
   const [hoverCell, setHoverCell] = useState(null)
   const [cursorCell, setCursorCell] = useState(null)
@@ -505,7 +505,7 @@ export default function App() {
     if (!sess) return
     setThinking(true)
     setHoveredCandidate(null)
-    setStatus(`Numerak Golden GNN is pondering (${sess.difficulty.label}, ${sess.numHops} hops on ${sess.backend})...`)
+    setStatus(`Numerak Go Engine is pondering (${sess.difficulty.label}, ${sess.numHops} ${sess.checkpoint?.format === 'numerak-golden-bidir-tf-v1' ? 'layers' : 'hops'} on ${sess.backend})...`)
 
     // Yield one frame so the human stone and pondering indicator render immediately
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
@@ -590,6 +590,7 @@ export default function App() {
       checkpointRef.current = ckptObj
       sessionRef.current = sess
       const initState = sess.getState()
+      const isTf = ckptObj.format === 'numerak-golden-bidir-tf-v1'
       setModelLoaded(true)
       setBootingDefault(false)
       setModelFileName(sourceLabel)
@@ -601,13 +602,14 @@ export default function App() {
         sparsityPct: ckptObj.weightStats?.sparsityPct ?? 0,
         numFeatures: ckptObj.architecture?.numNodeFeatures ?? 32,
         weightTied: Boolean(ckptObj.architecture?.weightTied),
-        displayName: ckptObj.meta?.displayName || 'Numerak Golden GNN'
+        archTag: isTf ? 'Bidir DCA TF' : 'Golden GNN',
+        displayName: ckptObj.meta?.displayName || (isTf ? 'Numerak Bidirectional DCA Transformer' : 'Numerak Golden GNN')
       })
       setGameState(initState)
       setLastSearchStats(null)
       setStatus(
-        `Loaded Gen ${ckptObj.meta?.generation ?? 1} [${ckptObj.checksum}] from ${sourceLabel} ` +
-        `(${sess.numHops} hops, ${sess.backend}).`
+        `Loaded ${isTf ? 'Bidir DCA TF' : 'Golden GNN'} Gen ${ckptObj.meta?.generation ?? 1} [${ckptObj.checksum}] from ${sourceLabel} ` +
+        `(${sess.numHops} ${isTf ? 'layers' : 'hops'}, ${sess.backend}).`
       )
 
       if (isAiTurn(initState, targetHumanColor)) {

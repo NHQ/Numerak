@@ -1,0 +1,307 @@
+{
+  "format": "numerak-golden-bidir-tf-v1",
+  "version": 1,
+  "createdAt": "2026-11-28T20:14:47.148Z",
+  "endianness": "little",
+  "checksum": "8217b390",
+  "architecture": {
+    "dModel": 64,
+    "numHeads": 4,
+    "ffnDim": 128,
+    "numLayers": 2,
+    "numNodeFeatures": 32,
+    "enableDCA": true,
+    "enableRelBias": true,
+    "enableAuxHead": true,
+    "dirtySlots": 8,
+    "maxWeightOrd": 10,
+    "actCap": 512,
+    "attnTau": 34,
+    "polMargin": 144,
+    "valWeight": 1,
+    "auxWeight": 2,
+    "totalWeights": 73092
+  },
+  "weightStats": {
+    "totalWeights": 73092,
+    "nonZeroWeights": 65686,
+    "sparsityPct": 10.13,
+    "maxAbsWeight": 68
+  },
+  "meta": {
+    "modelId": "numerak-golden-go-bidir-tf-v1",
+    "displayName": "Numerak Bidirectional Golden DCA Transformer Go v1 (Gen 2)",
+    "generation": 2,
+    "supportedBoardSizes": [
+      5,
+      7,
+      9,
+      13,
+      19
+    ],
+    "mctsDefaults": {
+      "cPuct": 520,
+      "tacticalPriorBlend": 1,
+      "gnnPriorWeight": 4,
+      "gnnValueWeight": 3,
+      "batchLeaves": 4,
+      "adaptiveHalt": true,
+      "reuseTree": true,
+      "seed": 1597
+    },
+    "arenaVsGnn": "2-2 (-2.5 pts)",
+    "defaultHopsByBoard": {
+      "5": 4,
+      "7": 4,
+      "9": 4,
+      "13": 5,
+      "19": 6
+    },
+    "featureSchemaVersion": "go-nxn-32bit-v2",
+    "featureSchema": [
+      {
+        "bit": 0,
+        "name": "own_stone",
+        "description": "Friendly stone (current player POV)"
+      },
+      {
+        "bit": 1,
+        "name": "opp_stone",
+        "description": "Opponent stone (current player POV)"
+      },
+      {
+        "bit": 2,
+        "name": "empty_cell",
+        "description": "Empty intersection"
+      },
+      {
+        "bit": 3,
+        "name": "own_lib_1",
+        "description": "Friendly stone in Atari (1 liberty)"
+      },
+      {
+        "bit": 4,
+        "name": "own_lib_2",
+        "description": "Friendly stone with 2 liberties"
+      },
+      {
+        "bit": 5,
+        "name": "own_lib_3plus",
+        "description": "Friendly stone with 3 or more liberties"
+      },
+      {
+        "bit": 6,
+        "name": "opp_lib_1",
+        "description": "Opponent stone in Atari (1 liberty)"
+      },
+      {
+        "bit": 7,
+        "name": "opp_lib_2",
+        "description": "Opponent stone with 2 liberties"
+      },
+      {
+        "bit": 8,
+        "name": "opp_lib_3plus",
+        "description": "Opponent stone with 3 or more liberties"
+      },
+      {
+        "bit": 9,
+        "name": "legal_move",
+        "description": "Legal move for current player (Ko/suicide checked)"
+      },
+      {
+        "bit": 10,
+        "name": "captures_opp",
+        "description": "Empty legal move that immediately captures opponent stone(s)"
+      },
+      {
+        "bit": 11,
+        "name": "saves_own_atari",
+        "description": "Empty legal move rescuing friendly Atari group to >= 2 liberties"
+      },
+      {
+        "bit": 12,
+        "name": "puts_opp_atari",
+        "description": "Empty legal move adjacent to 2-liberty opponent group"
+      },
+      {
+        "bit": 13,
+        "name": "self_atari",
+        "description": "Non-capturing move leaving placed group in Atari (1 liberty)"
+      },
+      {
+        "bit": 14,
+        "name": "own_true_eye",
+        "description": "Exact orthogonal + diagonal friendly true eye"
+      },
+      {
+        "bit": 15,
+        "name": "edge_line_1",
+        "description": "1st line (edge distance 0)"
+      },
+      {
+        "bit": 16,
+        "name": "edge_line_2",
+        "description": "2nd line (edge distance 1)"
+      },
+      {
+        "bit": 17,
+        "name": "edge_line_3",
+        "description": "3rd line (edge distance 2)"
+      },
+      {
+        "bit": 18,
+        "name": "edge_line_4plus",
+        "description": "4th line or center (edge distance >= 3)"
+      },
+      {
+        "bit": 19,
+        "name": "prev_move",
+        "description": "Opponent last played move"
+      },
+      {
+        "bit": 20,
+        "name": "prev_move_orth",
+        "description": "Orthogonally adjacent to opponent last move"
+      },
+      {
+        "bit": 21,
+        "name": "prev_move_diag",
+        "description": "Diagonally adjacent to opponent last move"
+      },
+      {
+        "bit": 22,
+        "name": "adj_own_stone",
+        "description": "Orthogonally adjacent to at least one friendly stone"
+      },
+      {
+        "bit": 23,
+        "name": "adj_opp_stone",
+        "description": "Orthogonally adjacent to at least one opponent stone"
+      },
+      {
+        "bit": 24,
+        "name": "semeai_counter_atari",
+        "description": "Capturing-race move putting enemy in Atari while adjacent to threatened friendly group"
+      },
+      {
+        "bit": 25,
+        "name": "multi_stone_capture",
+        "description": "Empty legal move immediately capturing 2 or more opponent stones"
+      },
+      {
+        "bit": 26,
+        "name": "strong_shape_connect",
+        "description": "Tiger mouth or solid connection under enemy contact with >= 2 liberties"
+      },
+      {
+        "bit": 27,
+        "name": "cut_enemy_stones",
+        "description": "Cutting or peeping point between 2+ opponent stones with >= 2 liberties"
+      },
+      {
+        "bit": 28,
+        "name": "bouzy_own_zone",
+        "description": "2-hop pure-integer Bouzy influence >= +10 (friendly territory/moyo)"
+      },
+      {
+        "bit": 29,
+        "name": "bouzy_opp_zone",
+        "description": "2-hop pure-integer Bouzy influence <= -10 (opponent territory/moyo)"
+      },
+      {
+        "bit": 30,
+        "name": "bouzy_contested_frontier",
+        "description": "Contested territorial boundary near active stones"
+      },
+      {
+        "bit": 31,
+        "name": "fuseki_open_corner",
+        "description": "Unoccupied corner quadrant 4-4 or 3-4 opening point"
+      }
+    ],
+    "difficultyPresets": {
+      "instant_1ply": {
+        "id": "instant_1ply",
+        "label": "Instant (Pure GNN 1-Ply)",
+        "mode": "gnn_1ply",
+        "maxSims": 0,
+        "batchLeaves": 1,
+        "adaptiveHalt": true
+      },
+      "fast": {
+        "id": "fast",
+        "label": "Fast (24-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 24,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "standard": {
+        "id": "standard",
+        "label": "Standard (48-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 48,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "strong": {
+        "id": "strong",
+        "label": "Strong (96-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 96,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "deep": {
+        "id": "deep",
+        "label": "Deep (192-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 192,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      }
+    },
+    "cumulativeReplayGames": {
+      "9x9": 86,
+      "13x13": 0,
+      "19x19": 516
+    },
+    "lastArenaResult": {
+      "generation": 2,
+      "score": "1-1",
+      "avgMarginPts": 2,
+      "arena9x9": "1-1 (+2 pts)",
+      "arena19x19": "0-0 (+0 pts)",
+      "multiScaleValDelta": 4.44
+    },
+    "trainingProvenance": {
+      "generations": [
+        "gen2_transformer_9"
+      ],
+      "metricsByBoardSize": {
+        "9x9": {
+          "numHops": 2,
+          "winAccPct": 50,
+          "top1Pct": 54.1,
+          "top3Pct": 83.58,
+          "top5Pct": 92.54,
+          "auxAccPct": 50,
+          "metalMsPerBoard": 0.76
+        }
+      }
+    },
+    "promotionHistory": [
+      {
+        "generation": 2,
+        "promotedAt": "2026-11-28T20:14:47.143Z",
+        "prevChecksum": "6c9b4e69",
+        "arenaScore": "1-1",
+        "avgArenaMarginPts": 2,
+        "multiScaleValDelta": 4.44,
+        "forced": false
+      }
+    ]
+  },
+  "checkpointFile": "golden_go_bidir_tf_v1.json"
+}

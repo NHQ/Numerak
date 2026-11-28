@@ -214,6 +214,7 @@ export function analyzeGoldenCorrelations(rows, {
   // 1. Parameter -> Outcome correlations (Golden Spearman + Golden Pearson)
   const outcomeCorrs = [];
   for (const name of featureNames) {
+    if (!rows.every((r) => typeof r.features?.[name] === 'number' && Number.isFinite(r.features[name]))) continue;
     const xs = rows.map((r) => r.features[name]);
     const spearmanScaled = goldenSpearmanScaled(xs, ys);
     const pearsonScaled = goldenPearsonScaled(xs, ys);
@@ -246,12 +247,9 @@ export function analyzeGoldenCorrelations(rows, {
 
   const elitePairCorrs = [];
   if (eliteRows.length >= minSamples) {
-    const coreParams = [
-      'totalSamples', 'batchSize', 'updatesPerEpoch', 'numLayers', 'hiddenDim',
-      'dirtySlots', 'maxWeightOrd', 'stepCapL1', 'stepCapL2', 'stepCapDelta',
-      'gradDivL1Ord', 'gradDivL2Ord', 'targetMarginOrd', 'reluCapOrd',
-      'weightBrakeThreshold', 'activationTauOrd', 'kanMultiHeadRope', 'scheduleId', 'archId'
-    ];
+    const coreParams = featureNames.filter((name) =>
+      eliteRows.every((r) => typeof r.features?.[name] === 'number' && Number.isFinite(r.features[name]))
+    );
     for (let i = 0; i < coreParams.length; i++) {
       const aName = coreParams[i];
       const xa = eliteRows.map((r) => r.features[aName]);

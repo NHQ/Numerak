@@ -13,6 +13,11 @@ import {
     GOLDEN_GNN_CHECKPOINT_FORMAT
 } from './GoldenGraphWebGPU.js';
 import {
+    GoldenBidirectionalTransformerWebGPU,
+    GoldenBidirectionalTransformerCPUInference,
+    GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT
+} from './GoldenBidirectionalTransformerWebGPU.js';
+import {
     EMPTY,
     BLACK,
     WHITE,
@@ -128,8 +133,8 @@ export class GoldenGoSession {
     }
 
     /**
-     * Primary UI entrypoint: loads a saved `numerak-golden-go-gnn-v1` checkpoint JSON object
-     * onto WebGPU (if `device` is provided) or bit-identical pure-integer CPU fallback (`device = null`).
+     * Primary UI entrypoint: loads a saved `numerak-golden-go-gnn-v1` OR `numerak-golden-bidir-tf-v1`
+     * checkpoint JSON object onto WebGPU (if `device` is provided) or bit-identical pure-integer CPU fallback.
      */
     static async fromCheckpoint(checkpoint, {
         device = null,
@@ -138,14 +143,27 @@ export class GoldenGoSession {
         difficulty = 'standard',
         numHops = null
     } = {}) {
-        if (!checkpoint || checkpoint.format !== GOLDEN_GNN_CHECKPOINT_FORMAT) {
-            throw new Error(`GoldenGoSession.fromCheckpoint: invalid checkpoint format (${checkpoint?.format})`);
+        const fmt = checkpoint?.format;
+        const isBidirTf = fmt === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT;
+        const isGnn = fmt === GOLDEN_GNN_CHECKPOINT_FORMAT;
+        if (!checkpoint || (!isBidirTf && !isGnn)) {
+            throw new Error(`GoldenGoSession.fromCheckpoint: invalid checkpoint format (${fmt})`);
         }
         const geom = getGoGeometry(boardSize);
-        const targetHops = numHops ?? defaultHopsForSize(boardSize, checkpoint);
+        const targetHops = isBidirTf
+            ? (checkpoint.architecture?.numLayers ?? 3)
+            : (numHops ?? defaultHopsForSize(boardSize, checkpoint));
         let engine;
         let backend;
-        if (device) {
+        if (isBidirTf) {
+            if (device) {
+                engine = await GoldenBidirectionalTransformerWebGPU.fromCheckpoint(device, checkpoint, geom.topology);
+                backend = 'webgpu';
+            } else {
+                engine = new GoldenBidirectionalTransformerCPUInference(checkpoint, geom.topology);
+                backend = 'cpu-i32';
+            }
+        } else if (device) {
             engine = await GoldenGraphWebGPUEngine.fromCheckpoint(device, checkpoint, geom.topology, {
                 numHops: targetHops
             });
@@ -179,10 +197,13 @@ export class GoldenGoSession {
 
     async setBoardSize(N, { komiHalfPts = null, numHops = null } = {}) {
         const geom = getGoGeometry(N);
-        const targetHops = numHops ?? defaultHopsForSize(N, this.checkpoint);
-        if (this.backend === 'webgpu') {
+        const isBidirTf = this.checkpoint?.format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT;
+        const targetHops = isBidirTf
+            ? (this.checkpoint.architecture?.numLayers ?? 3)
+            : (numHops ?? defaultHopsForSize(N, this.checkpoint));
+        if (typeof this.engine.swapTopologyInference === 'function') {
             await this.engine.swapTopologyInference(geom.topology, { numHops: targetHops });
-        } else {
+        } else if (typeof this.engine.swapTopology === 'function') {
             this.engine.swapTopology(geom.topology, { numHops: targetHops });
         }
         this.boardSize = N;
