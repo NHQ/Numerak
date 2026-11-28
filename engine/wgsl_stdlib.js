@@ -63,6 +63,9 @@ const libraryFiles = [
     'mwn_test_bit.wgsl',
     'mwn_xnor.wgsl',
     'mwn_zero.wgsl',
+    'mwn_fibonacci_entropy_decode.wgsl',
+    'mwn_boltzmann_kan_ecc.wgsl',
+    'mwn_srsz_kogge_stone.wgsl',
     
     // PBA dependencies
     'wgsl/pba_orchestrator.wgsl',
@@ -128,4 +131,3 @@ export async function load_wgsl_stdlib() {
     console.log('WGSL Standard Library loaded successfully.');
     return wgsl_stdlib;
 }
-
