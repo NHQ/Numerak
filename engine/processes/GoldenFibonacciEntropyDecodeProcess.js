@@ -89,6 +89,7 @@ export class GoldenFibonacciEntropyDecodeProcess extends Process {
         const jid = engine.exec(nodes, { in_stream: paddedStream, in_offsets: paddedOffsets }, 'out_syms', 1, true);
         engine.on(jid, (err, res) => {
           if (err) return reject(err);
+          if (Array.isArray(res)) return resolve(res[0].results);
           const idx = res.map.get('out_syms').heap_index;
           resolve(res.heap.slice(idx * limbCount, (idx + symbolSlots) * limbCount));
         });
