@@ -152,41 +152,92 @@ describe('Codebook I Cross-Subsystem Integration & 64..1024-Word Astrolarge Scal
     const symbols = new Int32Array([1, -2, 5, -8, 13, 0, 21, -34]);
     const enc = encodeFibonacciStream(symbols, { signed: true });
 
-    const hasGPU = await initWebGPU();
-    let engine = null;
-    if (hasGPU) {
-      const rt = await getOrInitRuntime();
-      engine = new NumerakEngineV2(rt, { limbCount: 8, fpBits: 128 });
-    } else {
-      // Deterministic NumerakEngineV2 heap adapter exercising the full WebGPU dispatch protocol
-      engine = {
-        device: {},
-        compiler: { options: { limbCount: 8 } },
-        _cb: null,
-        exec(nodes, inputs) {
-          const rawUnsigned = decodeFibonacciLanesParallel(inputs.in_stream, inputs.in_offsets, symbols.length, {
-            signed: false,
-            bitLength: enc.bitLength
-          });
-          const heap = new Uint32Array(16);
-          for (let i = 0; i < rawUnsigned.length; i++) heap[i] = rawUnsigned[i] >>> 0;
-          this._res = { heap, map: new Map([['out_syms', { heap_index: 0 }]]) };
-          return 'job_1';
-        },
-        on(_jid, cb) {
-          cb(null, this._res);
-        }
-      };
-    }
-    const execGpu = await GoldenFibonacciEntropyDecodeProcess.execute(
+    const mockEngine = {
+      device: {},
+      compiler: { options: { limbCount: 8 } },
+      exec(_nodes, inputs) {
+        const rawUnsigned = decodeFibonacciLanesParallel(inputs.in_stream, inputs.in_offsets, symbols.length, {
+          signed: false,
+          bitLength: enc.bitLength
+        });
+        const heap = new Uint32Array(16);
+        for (let i = 0; i < rawUnsigned.length; i++) heap[i] = rawUnsigned[i] >>> 0;
+        this._res = { heap, map: new Map([['out_syms', { heap_index: 0 }]]) };
+        return 'job_mock';
+      },
+      on(_jid, cb) {
+        cb(null, this._res);
+      }
+    };
+    const execMock = await GoldenFibonacciEntropyDecodeProcess.execute(
       enc.words,
       enc.bitOffsets,
       enc.symbolCount,
       enc.bitLength,
-      { engine, signed: true }
+      { engine: mockEngine, signed: true }
     );
-    assert.equal(execGpu.backend, 'webgpu');
-    assert.deepEqual(Array.from(execGpu.decoded), Array.from(symbols));
+    assert.deepEqual(Array.from(execMock.decoded), Array.from(symbols));
+
+    const hasGPU = await initWebGPU();
+    if (hasGPU) {
+      const rt = await getOrInitRuntime();
+      const liveEngine = new NumerakEngineV2(rt, { limbCount: 8, fpBits: 128 });
+      const execLive = await GoldenFibonacciEntropyDecodeProcess.execute(
+        enc.words,
+        enc.bitOffsets,
+        enc.symbolCount,
+        enc.bitLength,
+        { engine: liveEngine, signed: true }
+      );
+      assert.equal(execLive.backend, 'webgpu');
+      assert.deepEqual(Array.from(execLive.decoded), Array.from(symbols));
+
+      // Live hardware dispatch of BoltzmannKanEccProcess + SRSZKoggeStoneProcess on Metal
+      const gpuInhH = await new Promise((resolve, reject) => {
+        const jid = liveEngine.exec(
+          [{
+            id: 'kan_inh',
+            process: new BoltzmannKanEccProcess(),
+            inputs: ['prob_in', 'conn_in'],
+            outputs: ['h_out', 'gain_out'],
+            params: { hidden_size: 8, gate_bits: 10 }
+          }],
+          {
+            prob_in: new Uint32Array([50, 120, 120, 30, 300, 10, 5, 400]),
+            conn_in: new Uint32Array([1, 1, 1, 1, 1, 1, 1, 1])
+          },
+          'h_out',
+          1,
+          true
+        );
+        liveEngine.on(jid, (err, res) => (err ? reject(err) : resolve(res[0].results)));
+      });
+      assert.deepEqual(Array.from(gpuInhH), [0, 1, 0, 0, 1, 0, 0, 1]);
+
+      const gpuSrszPos = await new Promise((resolve, reject) => {
+        const jid = liveEngine.exec(
+          [{
+            id: 'srsz_ks',
+            process: new SRSZKoggeStoneProcess(),
+            inputs: ['pos_a', 'neg_a', 'pos_b', 'neg_b'],
+            outputs: ['out_pos', 'out_neg'],
+            params: { word_count: 8 }
+          }],
+          {
+            pos_a: bigIntToZeckendorfWords(144n, 8),
+            neg_a: new Uint32Array(8),
+            pos_b: bigIntToZeckendorfWords(89n, 8),
+            neg_b: new Uint32Array(8)
+          },
+          'out_pos',
+          1,
+          true
+        );
+        liveEngine.on(jid, (err, res) => (err ? reject(err) : resolve(res[0].results)));
+      });
+      assert.equal(isCanonicalZeckendorfWords(gpuSrszPos), true);
+      assert.equal(evaluateSRSZBigInt(gpuSrszPos, null), 233n);
+    }
     assert.deepEqual(Array.from(decodeFibonacciStream(enc.words, enc.symbolCount, { signed: true, bitLength: enc.bitLength })), Array.from(symbols));
 
     // Unsigned stream & error guard branches
