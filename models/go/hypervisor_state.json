@@ -1,0 +1,4806 @@
+{
+  "format": "numerak-golden-dl-hypervisor-v1",
+  "version": 1,
+  "savedAt": "2026-11-28T22:14:08.008Z",
+  "seed": 2026,
+  "tileIdx": 0,
+  "nextProposalId": 64,
+  "axisNames": [
+    "species",
+    "gradDivHeadOrd",
+    "gradDivBodyOrd",
+    "gradDivInOrd",
+    "stepCap",
+    "maxWeightOrd",
+    "polMargin",
+    "valWeight",
+    "auxWeight",
+    "cPuct",
+    "nnPriorWeight",
+    "nnValueWeight"
+  ],
+  "words": [
+    [
+      "0",
+      "0"
+    ],
+    [
+      "74",
+      "98",
+      "59",
+      "208"
+    ],
+    [
+      "65",
+      "63",
+      "138",
+      "106"
+    ],
+    [
+      "222",
+      "84",
+      "72"
+    ],
+    [
+      "103",
+      "42",
+      "197"
+    ],
+    [
+      "251",
+      "75",
+      "79"
+    ],
+    [
+      "228",
+      "30",
+      "68"
+    ],
+    [
+      "91",
+      "105",
+      "218"
+    ],
+    [
+      "43",
+      "41",
+      "250"
+    ],
+    [
+      "106",
+      "66",
+      "169"
+    ],
+    [
+      "171",
+      "115",
+      "142"
+    ],
+    [
+      "169",
+      "114",
+      "134"
+    ]
+  ],
+  "axisEnabled": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "axisLockedCh": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "speciesAutoMute": [
+    [
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 0,
+        "outcomeSpearman": 0,
+        "outcomePearson": 0,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 901,
+        "outcomeSpearman": -0.564,
+        "outcomePearson": -0.398,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 378,
+        "outcomeSpearman": 0.162,
+        "outcomePearson": 0.237,
+        "maxCoupling": 0,
+        "quietStreak": 27,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 964,
+        "outcomeSpearman": 0.604,
+        "outcomePearson": 0.544,
+        "maxCoupling": 0.318,
+        "quietStreak": 0,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1216,
+        "outcomeSpearman": -0.761,
+        "outcomePearson": -0.576,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 485,
+        "outcomeSpearman": -0.304,
+        "outcomePearson": -0.242,
+        "maxCoupling": 0,
+        "quietStreak": 27,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 696,
+        "outcomeSpearman": -0.436,
+        "outcomePearson": -0.358,
+        "maxCoupling": 0,
+        "quietStreak": 21,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1307,
+        "outcomeSpearman": -0.818,
+        "outcomePearson": -0.655,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 0,
+        "outcomeSpearman": 0,
+        "outcomePearson": 0,
+        "maxCoupling": 0,
+        "quietStreak": 29,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1236,
+        "outcomeSpearman": -0.774,
+        "outcomePearson": -0.573,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 538,
+        "outcomeSpearman": -0.178,
+        "outcomePearson": -0.337,
+        "maxCoupling": 0.436,
+        "quietStreak": 2,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 488,
+        "outcomeSpearman": 0.306,
+        "outcomePearson": 0.148,
+        "maxCoupling": 0,
+        "quietStreak": 4,
+        "consensusCh": 2
+      }
+    ],
+    [
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 0,
+        "outcomeSpearman": 0,
+        "outcomePearson": 0,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 373,
+        "outcomeSpearman": -0.234,
+        "outcomePearson": -0.156,
+        "maxCoupling": 0,
+        "quietStreak": 12,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 319,
+        "outcomeSpearman": 0.065,
+        "outcomePearson": 0.2,
+        "maxCoupling": 0,
+        "quietStreak": 7,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1254,
+        "outcomeSpearman": 0.714,
+        "outcomePearson": 0.785,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 565,
+        "outcomeSpearman": -0.354,
+        "outcomePearson": -0.215,
+        "maxCoupling": 0,
+        "quietStreak": 7,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1201,
+        "outcomeSpearman": 0.559,
+        "outcomePearson": 0.752,
+        "maxCoupling": 0.701,
+        "quietStreak": 0,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 253,
+        "outcomeSpearman": 0.158,
+        "outcomePearson": -0.023,
+        "maxCoupling": 0,
+        "quietStreak": 11,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 937,
+        "outcomeSpearman": -0.51,
+        "outcomePearson": -0.587,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 494,
+        "outcomeSpearman": 0.309,
+        "outcomePearson": 0.241,
+        "maxCoupling": 0,
+        "quietStreak": 5,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 388,
+        "outcomeSpearman": -0.232,
+        "outcomePearson": -0.243,
+        "maxCoupling": 0,
+        "quietStreak": 3,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 652,
+        "outcomeSpearman": 0.408,
+        "outcomePearson": 0.38,
+        "maxCoupling": 0,
+        "quietStreak": 5,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "elite_consensus",
+        "dualScore": 660,
+        "outcomeSpearman": 0.385,
+        "outcomePearson": 0.413,
+        "maxCoupling": 0,
+        "quietStreak": 5,
+        "consensusCh": 2
+      }
+    ]
+  ],
+  "metaWords": [
+    [
+      "10",
+      "75035",
+      "11"
+    ],
+    [
+      "12",
+      "75036",
+      "12"
+    ],
+    [
+      "10",
+      "75035",
+      "11"
+    ],
+    [
+      "75035",
+      "11",
+      "11"
+    ],
+    [
+      "75035",
+      "11",
+      "11"
+    ],
+    [
+      "11",
+      "11",
+      "75035"
+    ],
+    [
+      "11",
+      "11",
+      "75035"
+    ],
+    [
+      "75035",
+      "10",
+      "11"
+    ]
+  ],
+  "metaAxisEnabled": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "metaChoices": [
+    1,
+    1,
+    1,
+    0,
+    0,
+    2,
+    2,
+    0
+  ],
+  "metaHistory": [
+    {
+      "step": 1,
+      "choices": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": 103
+    },
+    {
+      "step": 2,
+      "choices": [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 3,
+      "choices": [
+        1,
+        2,
+        1,
+        0,
+        2,
+        0,
+        0,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": 1104
+    },
+    {
+      "step": 4,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 2138
+    },
+    {
+      "step": 5,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 6,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 1576
+    },
+    {
+      "step": 7,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 8,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 30
+    },
+    {
+      "step": 9,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 10,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 11,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 12,
+      "choices": [
+        1,
+        2,
+        1,
+        0,
+        2,
+        0,
+        0,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 13,
+      "choices": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 14,
+      "choices": [
+        2,
+        1,
+        2,
+        1,
+        1,
+        1,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 15,
+      "choices": [
+        2,
+        2,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 16,
+      "choices": [
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 17,
+      "choices": [
+        2,
+        1,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": 9168
+    },
+    {
+      "step": 18,
+      "choices": [
+        2,
+        1,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": 556
+    },
+    {
+      "step": 19,
+      "choices": [
+        2,
+        1,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 20,
+      "choices": [
+        2,
+        1,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 21,
+      "choices": [
+        2,
+        1,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 22,
+      "choices": [
+        1,
+        1,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 23,
+      "choices": [
+        1,
+        2,
+        2,
+        1,
+        1,
+        1,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 24,
+      "choices": [
+        2,
+        2,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 25,
+      "choices": [
+        2,
+        1,
+        1,
+        2,
+        0,
+        0,
+        1,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 26,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        2,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 6258
+    },
+    {
+      "step": 27,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        2,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 28,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        2,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -370
+    },
+    {
+      "step": 29,
+      "choices": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 30,
+      "choices": [
+        0,
+        1,
+        0,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 31,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        2,
+        0,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 3730
+    },
+    {
+      "step": 32,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        2,
+        0,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -370
+    },
+    {
+      "step": 33,
+      "choices": [
+        1,
+        2,
+        1,
+        2,
+        2,
+        0,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 34,
+      "choices": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        1,
+        0,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -370
+    },
+    {
+      "step": 35,
+      "choices": [
+        2,
+        0,
+        2,
+        1,
+        1,
+        0,
+        1,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -170
+    }
+  ],
+  "pairRays": [
+    [
+      "0:1|1:1",
+      57
+    ],
+    [
+      "0:1|2:1",
+      57
+    ],
+    [
+      "0:1|3:1",
+      57
+    ],
+    [
+      "0:1|4:0",
+      57
+    ],
+    [
+      "0:1|5:1",
+      57
+    ],
+    [
+      "0:1|6:2",
+      57
+    ],
+    [
+      "0:1|7:1",
+      57
+    ],
+    [
+      "0:1|8:0",
+      57
+    ],
+    [
+      "0:1|9:0",
+      57
+    ],
+    [
+      "0:1|10:0",
+      57
+    ],
+    [
+      "0:1|11:0",
+      57
+    ],
+    [
+      "0:0|1:1",
+      29
+    ],
+    [
+      "0:0|2:0",
+      92
+    ],
+    [
+      "0:0|3:2",
+      74
+    ],
+    [
+      "0:0|4:1",
+      92
+    ],
+    [
+      "0:0|5:2",
+      29
+    ],
+    [
+      "0:0|6:0",
+      247
+    ],
+    [
+      "0:0|7:1",
+      40
+    ],
+    [
+      "0:0|8:2",
+      338
+    ],
+    [
+      "0:0|9:2",
+      130
+    ],
+    [
+      "0:0|10:1",
+      92
+    ],
+    [
+      "0:0|11:1",
+      110
+    ],
+    [
+      "1:1|7:1",
+      3
+    ],
+    [
+      "0:0|1:2",
+      73
+    ],
+    [
+      "0:0|3:0",
+      181
+    ],
+    [
+      "0:0|5:0",
+      309
+    ],
+    [
+      "0:0|6:1",
+      81
+    ],
+    [
+      "0:0|7:2",
+      181
+    ],
+    [
+      "0:0|9:1",
+      81
+    ],
+    [
+      "0:0|1:3",
+      119
+    ],
+    [
+      "0:0|2:3",
+      61
+    ],
+    [
+      "0:0|4:2",
+      119
+    ],
+    [
+      "0:0|10:2",
+      193
+    ],
+    [
+      "0:0|11:2",
+      187
+    ],
+    [
+      "2:0|4:1",
+      2
+    ],
+    [
+      "2:0|10:1",
+      2
+    ],
+    [
+      "4:1|8:2",
+      2
+    ],
+    [
+      "4:1|10:1",
+      2
+    ],
+    [
+      "4:1|11:1",
+      2
+    ],
+    [
+      "6:0|8:2",
+      1
+    ],
+    [
+      "6:0|9:2",
+      2
+    ],
+    [
+      "8:2|10:1",
+      2
+    ],
+    [
+      "8:2|11:1",
+      2
+    ],
+    [
+      "10:1|11:1",
+      2
+    ],
+    [
+      "0:1|1:3",
+      65
+    ],
+    [
+      "0:1|2:3",
+      45
+    ],
+    [
+      "0:1|3:0",
+      99
+    ],
+    [
+      "0:1|4:2",
+      99
+    ],
+    [
+      "0:1|5:0",
+      99
+    ],
+    [
+      "0:1|6:0",
+      61
+    ],
+    [
+      "0:1|7:2",
+      65
+    ],
+    [
+      "0:1|8:1",
+      96
+    ],
+    [
+      "0:1|9:2",
+      86
+    ],
+    [
+      "0:1|10:2",
+      96
+    ],
+    [
+      "0:1|11:2",
+      96
+    ],
+    [
+      "1:3|2:3",
+      3
+    ],
+    [
+      "1:3|4:2",
+      4
+    ],
+    [
+      "1:3|9:2",
+      4
+    ],
+    [
+      "1:3|11:2",
+      4
+    ],
+    [
+      "2:3|3:0",
+      3
+    ],
+    [
+      "2:3|4:2",
+      3
+    ],
+    [
+      "2:3|5:0",
+      3
+    ],
+    [
+      "2:3|6:0",
+      3
+    ],
+    [
+      "2:3|7:2",
+      3
+    ],
+    [
+      "2:3|9:2",
+      3
+    ],
+    [
+      "2:3|10:2",
+      3
+    ],
+    [
+      "2:3|11:2",
+      3
+    ],
+    [
+      "4:2|6:0",
+      3
+    ],
+    [
+      "6:0|11:2",
+      2
+    ],
+    [
+      "0:0|2:2",
+      182
+    ],
+    [
+      "1:3|3:0",
+      2
+    ],
+    [
+      "1:3|5:0",
+      2
+    ],
+    [
+      "1:3|6:0",
+      2
+    ],
+    [
+      "1:3|7:2",
+      2
+    ],
+    [
+      "1:3|8:2",
+      2
+    ],
+    [
+      "1:3|10:2",
+      2
+    ],
+    [
+      "2:0|11:1",
+      2
+    ],
+    [
+      "3:0|6:0",
+      2
+    ],
+    [
+      "6:0|7:2",
+      2
+    ],
+    [
+      "1:3|2:2",
+      2
+    ],
+    [
+      "3:0|9:1",
+      2
+    ],
+    [
+      "3:0|11:1",
+      2
+    ],
+    [
+      "5:0|9:1",
+      1
+    ],
+    [
+      "5:0|11:1",
+      2
+    ],
+    [
+      "6:1|9:1",
+      1
+    ],
+    [
+      "6:1|11:1",
+      2
+    ],
+    [
+      "7:2|9:1",
+      2
+    ],
+    [
+      "7:2|11:1",
+      2
+    ],
+    [
+      "8:2|9:1",
+      2
+    ],
+    [
+      "9:1|11:1",
+      2
+    ],
+    [
+      "0:0|1:0",
+      114
+    ],
+    [
+      "0:0|3:1",
+      84
+    ],
+    [
+      "0:0|4:0",
+      126
+    ],
+    [
+      "0:0|6:2",
+      8
+    ],
+    [
+      "0:0|9:0",
+      126
+    ],
+    [
+      "0:0|10:0",
+      50
+    ],
+    [
+      "0:0|11:0",
+      38
+    ],
+    [
+      "3:1|6:2",
+      3
+    ],
+    [
+      "3:1|7:1",
+      3
+    ],
+    [
+      "3:1|10:0",
+      2
+    ],
+    [
+      "3:1|11:0",
+      3
+    ],
+    [
+      "4:0|6:2",
+      3
+    ],
+    [
+      "4:0|7:1",
+      3
+    ],
+    [
+      "4:0|10:0",
+      2
+    ],
+    [
+      "4:0|11:0",
+      3
+    ],
+    [
+      "6:2|7:1",
+      3
+    ],
+    [
+      "6:2|9:0",
+      3
+    ],
+    [
+      "6:2|10:0",
+      3
+    ],
+    [
+      "6:2|11:0",
+      3
+    ],
+    [
+      "7:1|8:2",
+      3
+    ],
+    [
+      "7:1|9:0",
+      3
+    ],
+    [
+      "7:1|10:0",
+      3
+    ],
+    [
+      "7:1|11:0",
+      3
+    ],
+    [
+      "9:0|10:0",
+      2
+    ],
+    [
+      "9:0|11:0",
+      3
+    ],
+    [
+      "10:0|11:0",
+      3
+    ],
+    [
+      "0:1|1:2",
+      34
+    ],
+    [
+      "0:1|2:2",
+      51
+    ],
+    [
+      "0:1|6:1",
+      38
+    ],
+    [
+      "0:1|7:0",
+      34
+    ],
+    [
+      "3:0|8:2",
+      3
+    ],
+    [
+      "4:2|7:2",
+      3
+    ],
+    [
+      "4:2|8:2",
+      3
+    ],
+    [
+      "6:1|8:2",
+      3
+    ],
+    [
+      "7:2|8:2",
+      3
+    ],
+    [
+      "8:2|9:2",
+      3
+    ],
+    [
+      "0:0|7:0",
+      118
+    ],
+    [
+      "2:2|7:2",
+      3
+    ],
+    [
+      "3:0|7:2",
+      3
+    ],
+    [
+      "5:0|7:2",
+      3
+    ],
+    [
+      "6:1|7:2",
+      3
+    ],
+    [
+      "7:2|9:2",
+      3
+    ],
+    [
+      "7:2|10:2",
+      3
+    ],
+    [
+      "7:2|11:2",
+      3
+    ],
+    [
+      "3:0|4:2",
+      2
+    ],
+    [
+      "3:0|5:0",
+      2
+    ],
+    [
+      "3:0|9:2",
+      2
+    ],
+    [
+      "3:0|10:2",
+      2
+    ],
+    [
+      "3:0|11:2",
+      2
+    ],
+    [
+      "4:2|5:0",
+      2
+    ],
+    [
+      "4:2|9:2",
+      2
+    ],
+    [
+      "4:2|10:2",
+      2
+    ],
+    [
+      "4:2|11:2",
+      2
+    ],
+    [
+      "5:0|9:2",
+      2
+    ],
+    [
+      "9:2|10:2",
+      2
+    ],
+    [
+      "9:2|11:2",
+      2
+    ],
+    [
+      "0:1|9:1",
+      13
+    ],
+    [
+      "1:2|3:0",
+      3
+    ],
+    [
+      "1:2|4:2",
+      3
+    ],
+    [
+      "1:2|5:0",
+      3
+    ],
+    [
+      "1:3|8:1",
+      3
+    ],
+    [
+      "2:2|3:0",
+      3
+    ],
+    [
+      "2:2|4:2",
+      3
+    ],
+    [
+      "2:2|9:2",
+      3
+    ],
+    [
+      "3:0|6:1",
+      3
+    ],
+    [
+      "3:0|7:0",
+      3
+    ],
+    [
+      "3:0|8:1",
+      3
+    ],
+    [
+      "4:2|6:1",
+      3
+    ],
+    [
+      "4:2|7:0",
+      3
+    ],
+    [
+      "4:2|8:1",
+      3
+    ],
+    [
+      "5:0|6:1",
+      3
+    ],
+    [
+      "5:0|8:1",
+      3
+    ],
+    [
+      "6:0|8:1",
+      3
+    ],
+    [
+      "7:2|8:1",
+      3
+    ],
+    [
+      "8:1|9:2",
+      3
+    ],
+    [
+      "3:2|4:0",
+      3
+    ],
+    [
+      "3:2|5:0",
+      3
+    ],
+    [
+      "3:2|6:0",
+      3
+    ],
+    [
+      "3:2|8:2",
+      3
+    ],
+    [
+      "3:2|9:0",
+      3
+    ],
+    [
+      "3:2|10:0",
+      3
+    ],
+    [
+      "6:1|9:2",
+      3
+    ]
+  ],
+  "inducedPairKeys": [
+    "1:1|7:1",
+    "0:0|3:0",
+    "0:0|7:2",
+    "0:0|2:0",
+    "0:0|4:1",
+    "0:0|9:2",
+    "0:0|10:1",
+    "0:0|11:1",
+    "2:0|4:1",
+    "2:0|10:1",
+    "4:1|8:2",
+    "4:1|10:1",
+    "4:1|11:1",
+    "6:0|9:2",
+    "8:2|10:1",
+    "8:2|11:1",
+    "10:1|11:1",
+    "1:3|2:3",
+    "2:3|3:0",
+    "2:3|4:2",
+    "2:3|5:0",
+    "2:3|6:0",
+    "2:3|7:2",
+    "2:3|9:2",
+    "2:3|10:2",
+    "2:3|11:2",
+    "4:2|6:0",
+    "1:3|4:2",
+    "1:3|9:2",
+    "1:3|11:2",
+    "0:0|1:3",
+    "0:0|4:2",
+    "1:3|3:0",
+    "1:3|5:0",
+    "1:3|6:0",
+    "1:3|7:2",
+    "1:3|8:2",
+    "1:3|10:2",
+    "2:0|11:1",
+    "3:0|6:0",
+    "6:0|7:2",
+    "0:0|6:1",
+    "0:0|9:1",
+    "1:3|2:2",
+    "3:0|9:1",
+    "3:0|11:1",
+    "5:0|11:1",
+    "6:1|11:1",
+    "7:2|9:1",
+    "7:2|11:1",
+    "8:2|9:1",
+    "9:1|11:1",
+    "0:0|7:1",
+    "3:1|6:2",
+    "3:1|7:1",
+    "3:1|11:0",
+    "4:0|6:2",
+    "4:0|7:1",
+    "4:0|11:0",
+    "6:2|7:1",
+    "6:2|9:0",
+    "6:2|10:0",
+    "6:2|11:0",
+    "7:1|8:2",
+    "7:1|9:0",
+    "7:1|10:0",
+    "7:1|11:0",
+    "9:0|11:0",
+    "10:0|11:0",
+    "3:0|8:2",
+    "4:2|7:2",
+    "4:2|8:2",
+    "6:1|8:2",
+    "7:2|8:2",
+    "8:2|9:2",
+    "2:2|7:2",
+    "3:0|7:2",
+    "5:0|7:2",
+    "6:1|7:2",
+    "7:2|9:2",
+    "7:2|10:2",
+    "7:2|11:2",
+    "3:0|4:2",
+    "3:0|5:0",
+    "3:0|9:2",
+    "3:0|10:2",
+    "3:0|11:2",
+    "4:2|5:0",
+    "4:2|9:2",
+    "4:2|10:2",
+    "4:2|11:2",
+    "5:0|9:2",
+    "9:2|10:2",
+    "9:2|11:2",
+    "0:1|1:3",
+    "0:1|3:0",
+    "0:1|4:2",
+    "0:1|5:0",
+    "0:1|6:0",
+    "0:1|7:2",
+    "0:1|9:2",
+    "1:2|3:0",
+    "1:2|4:2",
+    "1:2|5:0",
+    "1:3|8:1",
+    "2:2|3:0",
+    "2:2|4:2",
+    "2:2|9:2",
+    "3:0|6:1",
+    "3:0|7:0",
+    "3:0|8:1",
+    "4:2|6:1",
+    "4:2|7:0",
+    "4:2|8:1",
+    "5:0|6:1",
+    "5:0|8:1",
+    "6:0|8:1",
+    "7:2|8:1",
+    "8:1|9:2",
+    "0:0|3:2",
+    "3:2|4:0",
+    "3:2|5:0",
+    "3:2|6:0",
+    "3:2|8:2",
+    "3:2|9:0",
+    "3:2|10:0",
+    "6:1|9:2"
+  ],
+  "checkpointsSeen": 33,
+  "bestTrial": {
+    "id": 59,
+    "primaryScore": 230.05,
+    "secondaryScore": -2.03,
+    "choices": [
+      1,
+      2,
+      2,
+      2,
+      1,
+      2,
+      1,
+      0,
+      1,
+      1,
+      2,
+      2
+    ],
+    "speciesIdx": 1,
+    "config": {
+      "arch": "golden_gnn",
+      "weightTied": true,
+      "gradDivHeadOrd": 15,
+      "gradDivAttnOrd": 17,
+      "gradDivMpOrd": 17,
+      "gradDivFfnOrd": 16,
+      "gradDivInOrd": 16,
+      "stepCapHead": 3,
+      "stepCapBody": 2,
+      "stepCapMp": 2,
+      "stepCapIn": 2,
+      "maxWeightOrd": 12,
+      "polMargin": 233,
+      "valWeight": 1,
+      "auxWeight": 1,
+      "cPuct": 680,
+      "gnnPriorWeight": 4,
+      "nnPriorWeight": 4,
+      "gnnValueWeight": 3,
+      "nnValueWeight": 3
+    },
+    "telemetry": {
+      "arch": "golden_gnn",
+      "gen": 27,
+      "promoted": true,
+      "arenaScore": "2-0",
+      "multiScaleValDelta": -2.03
+    }
+  },
+  "trialRows": [
+    {
+      "id": 1,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        0,
+        2,
+        1,
+        2,
+        0,
+        1,
+        2,
+        2,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 144,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 890,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 11370,
+        "secondaryBps": 3208
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 32.08,
+        "top3": 67.92,
+        "win": 50,
+        "aux": 72.13
+      }
+    },
+    {
+      "id": 2,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 520,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 1
+      },
+      "outcomes": {
+        "valBps": 9208,
+        "secondaryBps": 3019
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 30.19,
+        "top3": 63.21,
+        "win": 50.94,
+        "aux": 0
+      }
+    },
+    {
+      "id": 3,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        2,
+        1,
+        2,
+        0,
+        0,
+        0
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 1
+      },
+      "outcomes": {
+        "valBps": 11832,
+        "secondaryBps": 3774
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 37.74,
+        "top3": 72.64,
+        "win": 50,
+        "aux": 55.89
+      }
+    },
+    {
+      "id": 4,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 0,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 12811,
+        "secondaryBps": 5094
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 50.94,
+        "top3": 81.13,
+        "win": 57.55,
+        "aux": 0
+      }
+    },
+    {
+      "id": 5,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        3,
+        2,
+        0,
+        2,
+        0,
+        1,
+        2,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 11827,
+        "secondaryBps": 3868
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 38.68,
+        "top3": 71.7,
+        "win": 50,
+        "aux": 52.71
+      }
+    },
+    {
+      "id": 6,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 13509,
+        "secondaryBps": 5377
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 53.77,
+        "top3": 83.02,
+        "win": 62.26,
+        "aux": 0
+      }
+    },
+    {
+      "id": 7,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        2,
+        0,
+        0,
+        1,
+        0,
+        1,
+        2,
+        2,
+        1,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCap": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 11273,
+        "secondaryBps": 3113
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 31.13,
+        "top3": 68.87,
+        "win": 50,
+        "aux": 71.3
+      }
+    },
+    {
+      "id": 8,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        0,
+        0,
+        2,
+        0,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 13509,
+        "secondaryBps": 5660
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 56.6,
+        "top3": 83.02,
+        "win": 56.6,
+        "aux": 0
+      }
+    },
+    {
+      "id": 9,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        3,
+        3,
+        0,
+        2,
+        0,
+        0,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 18,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 10949,
+        "secondaryBps": 3208
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 32.08,
+        "top3": 66.04,
+        "win": 50,
+        "aux": 58.32
+      }
+    },
+    {
+      "id": 10,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        3,
+        3,
+        0,
+        2,
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 18,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 11472,
+        "secondaryBps": 3868
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 38.68,
+        "top3": 74.53,
+        "win": 64.15,
+        "aux": 0
+      }
+    },
+    {
+      "id": 14,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        3,
+        2,
+        0,
+        2,
+        0,
+        0,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 11526,
+        "secondaryBps": 3585
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 35.85,
+        "top3": 70.75,
+        "win": 50,
+        "aux": 55.74
+      }
+    },
+    {
+      "id": 20,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        3,
+        2,
+        0,
+        2,
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12076,
+        "secondaryBps": 4340
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 43.4,
+        "top3": 75.47,
+        "win": 64.15,
+        "aux": 0
+      }
+    },
+    {
+      "id": 21,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12214,
+        "secondaryBps": 3868
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 38.68,
+        "top3": 74.53,
+        "win": 50,
+        "aux": 63.63
+      }
+    },
+    {
+      "id": 22,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 13396,
+        "secondaryBps": 5377
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 53.77,
+        "top3": 77.36,
+        "win": 64.15,
+        "aux": 0
+      }
+    },
+    {
+      "id": 30,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12214,
+        "secondaryBps": 3868
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 38.68,
+        "top3": 74.53,
+        "win": 50,
+        "aux": 63.63
+      }
+    },
+    {
+      "id": 31,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        3,
+        2,
+        0,
+        2,
+        0,
+        1,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 422,
+        "archId": 1,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12509,
+        "secondaryBps": 4811
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 48.11,
+        "top3": 73.58,
+        "win": 63.21,
+        "aux": 0
+      }
+    },
+    {
+      "id": 32,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1248,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 18003,
+        "secondaryBps": 444
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 2,
+        "promoted": true,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": 4.44
+      }
+    },
+    {
+      "id": 33,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1348,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 18191,
+        "secondaryBps": -445
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -4.45
+      }
+    },
+    {
+      "id": 34,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1348,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 15214,
+        "secondaryBps": 1629
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 26,
+        "promoted": false,
+        "arenaScore": "0-2",
+        "multiScaleValDelta": 16.29
+      }
+    },
+    {
+      "id": 35,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 432,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 13193,
+        "secondaryBps": 4722
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 47.22,
+        "top3": 75,
+        "win": 50,
+        "aux": 61.05
+      }
+    },
+    {
+      "id": 36,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 432,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12000,
+        "secondaryBps": 4815
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 48.15,
+        "top3": 80.56,
+        "win": 50,
+        "aux": 0
+      }
+    },
+    {
+      "id": 44,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 432,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 13193,
+        "secondaryBps": 4722
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "top1": 47.22,
+        "top3": 75,
+        "win": 50,
+        "aux": 61.05
+      }
+    },
+    {
+      "id": 51,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 432,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 12000,
+        "secondaryBps": 4815
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "top1": 48.15,
+        "top3": 80.56,
+        "win": 50,
+        "aux": 0
+      }
+    },
+    {
+      "id": 52,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2936,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 17543,
+        "secondaryBps": 153
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 2,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": 1.53
+      }
+    },
+    {
+      "id": 53,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2936,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 17130,
+        "secondaryBps": -230
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 26,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": -2.3
+      }
+    },
+    {
+      "id": 54,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2948,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 21230,
+        "secondaryBps": 2807
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 2,
+        "promoted": true,
+        "arenaScore": "4-2",
+        "multiScaleValDelta": 28.07
+      }
+    },
+    {
+      "id": 55,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2948,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 15962,
+        "secondaryBps": -275
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 26,
+        "promoted": false,
+        "arenaScore": "1-5",
+        "multiScaleValDelta": -2.75
+      }
+    },
+    {
+      "id": 56,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2960,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 18031,
+        "secondaryBps": -3536
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "4-2",
+        "multiScaleValDelta": -35.36
+      }
+    },
+    {
+      "id": 57,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 2960,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 18935,
+        "secondaryBps": 670
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 26,
+        "promoted": true,
+        "arenaScore": "4-2",
+        "multiScaleValDelta": 6.7
+      }
+    },
+    {
+      "id": 58,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 15,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 20488,
+        "secondaryBps": -838
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -8.38
+      }
+    },
+    {
+      "id": 59,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 23005,
+        "secondaryBps": -203
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 27,
+        "promoted": true,
+        "arenaScore": "2-0",
+        "multiScaleValDelta": -2.03
+      }
+    },
+    {
+      "id": 60,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 1
+      },
+      "outcomes": {
+        "valBps": 21016,
+        "secondaryBps": -2603
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -26.03
+      }
+    },
+    {
+      "id": 61,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 21927,
+        "secondaryBps": -16
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 28,
+        "promoted": true,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -0.16
+      }
+    },
+    {
+      "id": 62,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        2,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 0,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 22126,
+        "secondaryBps": -3003
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "2-0",
+        "multiScaleValDelta": -30.03
+      }
+    },
+    {
+      "id": 63,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 1,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 19079,
+        "secondaryBps": 299
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 29,
+        "promoted": false,
+        "arenaScore": "0-2",
+        "multiScaleValDelta": 2.99
+      }
+    }
+  ],
+  "cohortBuffer": [
+    {
+      "id": 20,
+      "choices": [
+        1,
+        3,
+        2,
+        0,
+        2,
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 16,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 120.76,
+      "bestValAcc": 120.76,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 21,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "numLayers": 2,
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 122.14,
+      "bestValAcc": 122.14,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 22,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 133.96,
+      "bestValAcc": 133.96,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 30,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "numLayers": 2,
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 122.14,
+      "bestValAcc": 122.14,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 31,
+      "choices": [
+        1,
+        3,
+        2,
+        0,
+        2,
+        0,
+        1,
+        2,
+        1,
+        2,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 16,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 3,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 125.09,
+      "bestValAcc": 125.09,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 32,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 180.03,
+      "bestValAcc": 180.03,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 33,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 181.91,
+      "bestValAcc": 181.91,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 34,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 152.14,
+      "bestValAcc": 152.14,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 35,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "numLayers": 2,
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 131.93,
+      "bestValAcc": 131.93,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 36,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 120,
+      "bestValAcc": 120,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 44,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "numLayers": 2,
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 131.93,
+      "bestValAcc": 131.93,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 51,
+      "choices": [
+        1,
+        2,
+        2,
+        0,
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 120,
+      "bestValAcc": 120,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 52,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 175.43,
+      "bestValAcc": 175.43,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 53,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 171.3,
+      "bestValAcc": 171.3,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 54,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 212.3,
+      "bestValAcc": 212.3,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 55,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 159.62,
+      "bestValAcc": 159.62,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 56,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 180.31,
+      "bestValAcc": 180.31,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 57,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 189.35,
+      "bestValAcc": 189.35,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 58,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 204.88,
+      "bestValAcc": 204.88,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 59,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 230.05,
+      "bestValAcc": 230.05,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 60,
+      "choices": [
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 1,
+        "nnValueWeight": 1
+      },
+      "valAcc": 210.16,
+      "bestValAcc": 210.16,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 61,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 219.27,
+      "bestValAcc": 219.27,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 62,
+      "choices": [
+        0,
+        2,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 2,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 144,
+        "valWeight": 1,
+        "auxWeight": 2,
+        "cPuct": 520,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 221.26,
+      "bestValAcc": 221.26,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 63,
+      "choices": [
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "speciesIdx": 1,
+      "config": {
+        "arch": "golden_gnn",
+        "weightTied": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 17,
+        "gradDivMpOrd": 17,
+        "gradDivFfnOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 190.79,
+      "bestValAcc": 190.79,
+      "alive": true,
+      "collapsed": false
+    }
+  ]
+}

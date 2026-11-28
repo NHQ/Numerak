@@ -8,6 +8,7 @@ import { mathjaxPlugin, mathjaxStylesheet } from './mathPlugin.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const shimPath = path.resolve(__dirname, '../../shared/emptyNodeShim.js')
 const dataRoot = path.resolve(__dirname, '../../../data')
+const modelsRoot = path.resolve(__dirname, '../../../models')
 
 const ALLOWED_IDX_FILES = new Set([
   'train-images-idx3-ubyte',
@@ -46,6 +47,32 @@ function serveLocalIdxData() {
   }
 }
 
+function serveLocalGoModels() {
+  const middleware = (req, res, next) => {
+    if (!req.url || !req.url.startsWith('/__numerak_models__/')) return next()
+    const rel = req.url.slice('/__numerak_models__/'.length).split('?')[0]
+    if (rel.includes('..') || !rel.endsWith('.json')) return next()
+    const fullPath = path.join(modelsRoot, rel)
+    if (!fullPath.startsWith(modelsRoot) || !fs.existsSync(fullPath)) {
+      res.statusCode = 404
+      res.end('Not found')
+      return
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-cache')
+    fs.createReadStream(fullPath).pipe(res)
+  }
+  return {
+    name: 'numerak-local-go-models',
+    configureServer(server) {
+      server.middlewares.use(middleware)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware)
+    }
+  }
+}
+
 export default defineConfig({
   title: "Numerak",
   description: "High-Performance Arbitrary Precision WebGPU compute",
@@ -65,12 +92,13 @@ export default defineConfig({
     }
   },
   vite: {
-    plugins: [serveLocalIdxData(), react()],
+    plugins: [serveLocalIdxData(), serveLocalGoModels(), react()],
     resolve: {
       preserveSymlinks: true,
       alias: {
         webgpu: shimPath,
         'node:fs/promises': shimPath,
+        'node:fs': shimPath,
         'node:url': shimPath,
         'node:path': shimPath
       }
@@ -100,6 +128,7 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Golden GNN Multi-Scale Go Studio', link: '/examples/go-viz/guide' },
             { text: 'Golden Dynamic CSP Hypervisor', link: '/examples/hypervisor-viz/guide' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/guide' },
             { text: 'Golden-Gaussian Wire Splat Renderer', link: '/examples/splat-viz/guide' },
@@ -114,6 +143,7 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Golden GNN Go Studio (5x5..19x19)', link: '/examples/go-viz/' },
             { text: 'Golden Dynamic CSP Hypervisor (RPC + Meta-CSP)', link: '/examples/hypervisor-viz/' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/' },
             { text: 'Golden-Gaussian Wire Splat Renderer (480p / 720p)', link: '/examples/splat-viz/' },
