@@ -9,6 +9,7 @@ const shimPath = path.resolve(__dirname, '../../shared/emptyNodeShim.js')
 export default defineConfig({
   plugins: [react()],
   resolve: {
+    preserveSymlinks: true,
     alias: {
       webgpu: shimPath,
       'node:fs/promises': shimPath,
