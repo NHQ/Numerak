@@ -55,6 +55,18 @@ import {
     evaluateLogicLoopTrace,
     synthesizeLogicLoopModel
 } from './deep_learning/GoldenCSP.js';
+import {
+    quantx as codebookQuantx,
+    quantxIndex as codebookQuantxIndex,
+    dequantx as codebookDequantx,
+    fastParabolicGLog,
+    fastParabolicGExp
+} from './codec/GoldenLogBridge.js';
+import { solveGAdicDixon as codebookSolveGAdicDixon } from './math/GAdicHenselDixonSolver.js';
+import {
+    computeDyadicLucas,
+    deconvolveSRM as codebookDeconvolveSRM
+} from './engine/LucasDyadicTowerAndSRM.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -3034,6 +3046,38 @@ export class NumerakMathAPI {
         this._resolveDLBackend(options, 'cspEvaluateLogicLoop');
         const { bitWidth = 8, task = 'adder' } = options;
         return evaluateLogicLoopTrace(pathway, A, B, bitWidth, task);
+    }
+
+    quantx(n, p) {
+        return codebookQuantx(n, p);
+    }
+
+    quantxIndex(n, p) {
+        return codebookQuantxIndex(n, p);
+    }
+
+    dequantx(idx, p) {
+        return codebookDequantx(idx, p);
+    }
+
+    fastGLog(x) {
+        return fastParabolicGLog(x);
+    }
+
+    fastGExp(g) {
+        return fastParabolicGExp(g);
+    }
+
+    solveGAdicDixon(A, b, options = {}) {
+        return codebookSolveGAdicDixon(A, b, options);
+    }
+
+    dyadicLucas(nExp) {
+        return computeDyadicLucas(nExp);
+    }
+
+    deconvolveSRM(series, strideK, options = {}) {
+        return codebookDeconvolveSRM(series, strideK, options);
     }
 }
 
