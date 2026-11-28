@@ -51,6 +51,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const MODELS_DIR = path.join(ROOT_DIR, 'models', 'go');
 const VIZ_MODELS_DIR = path.join(ROOT_DIR, 'visualizer', 'public', 'models', 'go');
 const DOCS_MODELS_DIR = path.join(ROOT_DIR, 'visualizer', 'docs', 'public', 'models', 'go');
+const GO_VIZ_MODELS_DIR = path.join(ROOT_DIR, 'visualizer', 'react-apps', 'go-viz', 'public', 'models', 'go');
 const REPLAY_DIR = path.join(MODELS_DIR, 'replay');
 const HISTORY_DIR = path.join(MODELS_DIR, 'history');
 const PRIMARY_CKPT_PATH = path.join(MODELS_DIR, 'golden_go_gnn_v1.json');
@@ -59,6 +60,8 @@ const VIZ_CKPT_PATH = path.join(VIZ_MODELS_DIR, 'golden_go_gnn_v1.json');
 const VIZ_MANIFEST_PATH = path.join(VIZ_MODELS_DIR, 'golden_go_gnn_v1.manifest.json');
 const DOCS_CKPT_PATH = path.join(DOCS_MODELS_DIR, 'golden_go_gnn_v1.json');
 const DOCS_MANIFEST_PATH = path.join(DOCS_MODELS_DIR, 'golden_go_gnn_v1.manifest.json');
+const GO_VIZ_CKPT_PATH = path.join(GO_VIZ_MODELS_DIR, 'golden_go_gnn_v1.json');
+const GO_VIZ_MANIFEST_PATH = path.join(GO_VIZ_MODELS_DIR, 'golden_go_gnn_v1.manifest.json');
 const SHOWCASE_SGF_PATH = path.join(MODELS_DIR, 'showcase_19x19.sgf');
 const TRAINING_LOG_PATH = path.join(MODELS_DIR, 'training_log.jsonl');
 
@@ -145,7 +148,7 @@ function parseArgs(argv) {
 }
 
 function ensureDirs() {
-    for (const d of [MODELS_DIR, VIZ_MODELS_DIR, DOCS_MODELS_DIR, REPLAY_DIR, HISTORY_DIR]) {
+    for (const d of [MODELS_DIR, VIZ_MODELS_DIR, DOCS_MODELS_DIR, GO_VIZ_MODELS_DIR, REPLAY_DIR, HISTORY_DIR]) {
         fs.mkdirSync(d, { recursive: true });
     }
 }
@@ -498,6 +501,8 @@ function saveCheckpointBundle(checkpoint, { archivePrevCkpt = null, prevGen = 0,
     atomicWriteFile(VIZ_MANIFEST_PATH, manifestJson);
     atomicWriteFile(DOCS_CKPT_PATH, ckptJson);
     atomicWriteFile(DOCS_MANIFEST_PATH, manifestJson);
+    atomicWriteFile(GO_VIZ_CKPT_PATH, ckptJson);
+    atomicWriteFile(GO_VIZ_MANIFEST_PATH, manifestJson);
     if (showcaseSgf) atomicWriteFile(SHOWCASE_SGF_PATH, showcaseSgf);
 
     return +(Buffer.byteLength(ckptJson, 'utf8') / 1024).toFixed(1);

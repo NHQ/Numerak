@@ -9,9 +9,11 @@ import {
 
 const COL_LETTERS = 'ABCDEFGHJKLMNOPQRST'
 const BOARD_SIZES = [19, 13, 9, 5]
+const APP_BASE = (import.meta.env?.BASE_URL || '/').replace(/\/?$/, '/')
 const DEFAULT_MODEL_URLS = [
-  '/__numerak_models__/go/golden_go_gnn_v1.json',
+  `${APP_BASE}models/go/golden_go_gnn_v1.json`,
   '/models/go/golden_go_gnn_v1.json',
+  '/__numerak_models__/go/golden_go_gnn_v1.json',
   './models/go/golden_go_gnn_v1.json'
 ]
 
@@ -151,50 +153,77 @@ function drawGoban(canvas, {
 
   const cells = gameState.cells
 
-  // 5. Optional Territory / Bouzy Ownership Overlay
+  // 5. Optional Territory / Bouzy Ownership Overlay (crisp bordered markers on warm kaya wood)
   if (showOwnership && gameState.ownershipMap) {
     const own = gameState.ownershipMap
-    const sq = Math.max(5, step * 0.34)
+    const sq = Math.max(6, step * 0.38)
     for (let idx = 0; idx < N * N; idx++) {
       const val = own[idx]
-      if (Math.abs(val) < 18) continue
+      if (Math.abs(val) < 16) continue
       const r = (idx / N) | 0
       const c = idx % N
       const x = margin + c * step
       const y = margin + r * step
-      const alpha = Math.min(0.62, (Math.abs(val) / 100) * 0.58)
+      const alpha = Math.min(0.76, 0.24 + (Math.abs(val) / 100) * 0.52)
       ctx.fillStyle = val > 0
         ? `rgba(15, 23, 42, ${alpha.toFixed(2)})`
         : `rgba(255, 255, 255, ${alpha.toFixed(2)})`
       ctx.fillRect(x - sq * 0.5, y - sq * 0.5, sq, sq)
+      ctx.strokeStyle = val > 0 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(15, 23, 42, 0.45)'
+      ctx.lineWidth = 1
+      ctx.strokeRect(x - sq * 0.5, y - sq * 0.5, sq, sq)
     }
   }
 
-  // 6. Optional Neural Policy Heatmap Overlay
+  // 6. High-Contrast Neural Policy Heatmap (emerald -> sapphire -> indigo so it pops crisply on kaya wood)
   if (showHeatmap && analysis?.policyHeatmap && !hoveredCandidate) {
     const hm = analysis.policyHeatmap
+    const hotspots = []
     for (let idx = 0; idx < N * N; idx++) {
       if (cells[idx] !== 0) continue
       const v = hm[idx] || 0
-      if (v < 420) continue
-      const r = (idx / N) | 0
-      const c = idx % N
-      const x = margin + c * step
-      const y = margin + r * step
-      const norm = (v - 420) / 580
-      const rad = stoneR * (0.48 + norm * 0.54)
-      const grad = ctx.createRadialGradient(x, y, rad * 0.1, x, y, rad)
-      if (norm > 0.72) {
-        grad.addColorStop(0, `rgba(74, 222, 128, ${(0.45 + norm * 0.35).toFixed(2)})`)
-        grad.addColorStop(1, 'rgba(74, 222, 128, 0)')
-      } else {
-        grad.addColorStop(0, `rgba(245, 196, 81, ${(0.32 + norm * 0.35).toFixed(2)})`)
-        grad.addColorStop(1, 'rgba(245, 196, 81, 0)')
+      if (v > 0) hotspots.push({ idx, v })
+    }
+    hotspots.sort((a, b) => b.v - a.v)
+    const maxSpots = N >= 19 ? 28 : (N >= 13 ? 22 : (N >= 9 ? 16 : 9))
+    const shown = hotspots.slice(0, maxSpots)
+    if (shown.length > 0) {
+      const topV = shown[0].v
+      const floorV = shown[shown.length - 1].v
+      const span = Math.max(1, topV - floorV)
+      for (let rank = shown.length - 1; rank >= 0; rank--) {
+        const { idx, v } = shown[rank]
+        const r = (idx / N) | 0
+        const c = idx % N
+        const x = margin + c * step
+        const y = margin + r * step
+        // Blend rank prominence + relative score so outliers never hide the rest of the attention field
+        const relScore = (v - floorV) / span
+        const relRank = 1 - (rank / Math.max(1, shown.length))
+        const heat = 0.55 * relScore + 0.45 * relRank
+        const rad = stoneR * (0.58 + heat * 0.36)
+
+        let fillCol
+        let ringCol
+        if (rank < 3) {
+          fillCol = `rgba(16, 185, 129, ${(0.56 + heat * 0.28).toFixed(2)})`
+          ringCol = 'rgba(6, 78, 59, 0.92)'
+        } else if (rank < 10) {
+          fillCol = `rgba(14, 165, 233, ${(0.42 + heat * 0.28).toFixed(2)})`
+          ringCol = 'rgba(7, 89, 133, 0.85)'
+        } else {
+          fillCol = `rgba(99, 102, 241, ${(0.26 + heat * 0.24).toFixed(2)})`
+          ringCol = 'rgba(55, 48, 163, 0.65)'
+        }
+
+        ctx.fillStyle = fillCol
+        ctx.beginPath()
+        ctx.arc(x, y, rad, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.strokeStyle = ringCol
+        ctx.lineWidth = rank < 3 ? 1.8 : 1.2
+        ctx.stroke()
       }
-      ctx.fillStyle = grad
-      ctx.beginPath()
-      ctx.arc(x, y, rad, 0, Math.PI * 2)
-      ctx.fill()
     }
   }
 
@@ -342,6 +371,7 @@ export default function App() {
   const autoplayRef = useRef(false)
 
   const [modelLoaded, setModelLoaded] = useState(false)
+  const [bootingDefault, setBootingDefault] = useState(true)
   const [modelFileName, setModelFileName] = useState('')
   const [modelInfo, setModelInfo] = useState(null)
   const [backendLabel, setBackendLabel] = useState('Detecting...')
@@ -354,9 +384,10 @@ export default function App() {
 
   const [gameState, setGameState] = useState(null)
   const [analysis, setAnalysis] = useState(null)
+  const [lastSearchStats, setLastSearchStats] = useState(null)
   const [thinking, setThinking] = useState(false)
   const [autoplaying, setAutoplaying] = useState(false)
-  const [statusMsg, setStatusMsg] = useState('Detecting WebGPU and checking for saved Golden Go checkpoint...')
+  const [statusMsg, setStatusMsg] = useState('Detecting WebGPU and loading bundled Golden Go checkpoint...')
   const [statusIsError, setStatusIsError] = useState(false)
 
   const [showHeatmap, setShowHeatmap] = useState(true)
@@ -383,6 +414,23 @@ export default function App() {
     if (!st || st.isGameOver || hColor === 'both') return false
     const aiCol = hColor === 'black' ? WHITE : BLACK
     return st.toPlay === aiCol
+  }, [])
+
+  const refreshCurrentAnalysis = useCallback(async (expectedSeq) => {
+    const sess = sessionRef.current
+    if (!sess) return
+    const st = sess.getState()
+    if (st.isGameOver) {
+      setAnalysis((prev) => (prev ? { ...prev, topCandidates: [], policyHeatmap: null } : null))
+      return
+    }
+    try {
+      const live = await sess.quickAnalyzeCurrentPosition()
+      if (searchSeqRef.current !== expectedSeq) return
+      setAnalysis(live)
+    } catch {
+      // Non-fatal preview refresh failure
+    }
   }, [])
 
   const runAutoplayLoop = useCallback(async (expectedSeq) => {
@@ -422,7 +470,7 @@ export default function App() {
         if (searchSeqRef.current !== expectedSeq) break
 
         setGameState(res.state)
-        setAnalysis(res.analysis)
+        setLastSearchStats(res.analysis.stats)
         const capNote = res.captured.length > 0 ? ` (captured ${res.captured.length})` : ''
         const s = res.analysis.stats
         setStatus(
@@ -433,8 +481,12 @@ export default function App() {
         if (res.state.isGameOver) {
           const score = formatScoreHalfPts(res.state.trompTaylorScoreHalfPts, res.state.komiHalfPts)
           setStatus(`Autoplay finished by double pass. Exact Tromp-Taylor result: ${score}.`)
+          setAnalysis((prev) => (prev ? { ...prev, topCandidates: [], policyHeatmap: null } : null))
           break
         }
+
+        // Refresh live legal heatmap & candidates for the NEXT side to move
+        await refreshCurrentAnalysis(expectedSeq)
       }
     } catch (err) {
       if (searchSeqRef.current === expectedSeq) {
@@ -446,7 +498,7 @@ export default function App() {
         setThinking(false)
       }
     }
-  }, [setStatus, stopAutoplay])
+  }, [refreshCurrentAnalysis, setStatus, stopAutoplay])
 
   const triggerAiTurn = useCallback(async (expectedSeq) => {
     const sess = sessionRef.current
@@ -464,13 +516,18 @@ export default function App() {
       const res = await sess.thinkAndPlay()
       if (searchSeqRef.current !== expectedSeq) return
       setGameState(res.state)
-      setAnalysis(res.analysis)
+      setLastSearchStats(res.analysis.stats)
       const capNote = res.captured.length > 0 ? ` (captured ${res.captured.length})` : ''
       const s = res.analysis.stats
       setStatus(
         `AI played ${res.coord}${capNote} in ${s.elapsedMs} ms ` +
         `(${s.simsDone} sims, ${s.reusedVisits} reused, ${s.backend}).`
       )
+
+      // Immediately refresh heatmap + Top Candidates for the CURRENT player to move (never stale White moves)
+      await refreshCurrentAnalysis(expectedSeq)
+      if (searchSeqRef.current !== expectedSeq) return
+
       if (autoplayRef.current && !res.state.isGameOver) {
         chainAutoplay = true
       } else if (res.state.isGameOver) {
@@ -490,7 +547,7 @@ export default function App() {
     if (chainAutoplay && searchSeqRef.current === expectedSeq) {
       await runAutoplayLoop(expectedSeq)
     }
-  }, [runAutoplayLoop, setStatus, stopAutoplay])
+  }, [refreshCurrentAnalysis, runAutoplayLoop, setStatus, stopAutoplay])
 
   const mountCheckpointObject = useCallback(async (ckptObj, sourceLabel, optsOverride = {}) => {
     stopAutoplay()
@@ -498,6 +555,7 @@ export default function App() {
     const seq = searchSeqRef.current
     setThinking(false)
     setHoveredCandidate(null)
+    setCursorCell(null)
 
     const targetSize = optsOverride.boardSize ?? boardSize
     const targetDiff = optsOverride.difficulty ?? difficulty
@@ -533,6 +591,7 @@ export default function App() {
       sessionRef.current = sess
       const initState = sess.getState()
       setModelLoaded(true)
+      setBootingDefault(false)
       setModelFileName(sourceLabel)
       setBackendLabel(sess.backend === 'webgpu' ? 'WebGPU Compute (i32)' : 'Pure-Integer CPU (i32)')
       setModelInfo({
@@ -545,8 +604,7 @@ export default function App() {
         displayName: ckptObj.meta?.displayName || 'Numerak Golden GNN'
       })
       setGameState(initState)
-      setAnalysis(null)
-      setCursorCell(Math.floor((targetSize * targetSize) / 2))
+      setLastSearchStats(null)
       setStatus(
         `Loaded Gen ${ckptObj.meta?.generation ?? 1} [${ckptObj.checksum}] from ${sourceLabel} ` +
         `(${sess.numHops} hops, ${sess.backend}).`
@@ -554,11 +612,14 @@ export default function App() {
 
       if (isAiTurn(initState, targetHumanColor)) {
         void triggerAiTurn(seq)
+      } else {
+        void refreshCurrentAnalysis(seq)
       }
     } catch (err) {
+      setBootingDefault(false)
       setStatus(`Failed to load weights file: ${err?.message || String(err)}`, true)
     }
-  }, [boardSize, difficulty, backendPref, humanColor, isAiTurn, setStatus, stopAutoplay, triggerAiTurn])
+  }, [boardSize, difficulty, backendPref, humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
 
   const loadDefaultRepoCheckpoint = useCallback(async ({ silentIfMissing = false } = {}) => {
     for (const url of DEFAULT_MODEL_URLS) {
@@ -572,6 +633,7 @@ export default function App() {
         // Try next URL candidate
       }
     }
+    setBootingDefault(false)
     if (!silentIfMissing) {
       setStatus('Bundled checkpoint not reachable at default URL. Use Load Weights (.json) to pick models/go/golden_go_gnn_v1.json.', true)
     } else {
@@ -580,7 +642,7 @@ export default function App() {
     return false
   }, [mountCheckpointObject, setStatus])
 
-  // Initial mount: detect WebGPU and try loading saved checkpoint automatically
+  // Initial mount: detect WebGPU and load bundled checkpoint automatically
   useEffect(() => {
     let active = true
     ;(async () => {
@@ -671,7 +733,6 @@ export default function App() {
     searchSeqRef.current += 1
     const seq = searchSeqRef.current
     setGameState(res.state)
-    setAnalysis(null)
     setHoveredCandidate(null)
     const capTxt = res.captured.length > 0 ? ` (captured ${res.captured.length})` : ''
     setStatus(`Played ${res.coord}${capTxt}.`)
@@ -679,13 +740,16 @@ export default function App() {
     if (res.state.isGameOver) {
       const score = formatScoreHalfPts(res.state.trompTaylorScoreHalfPts, res.state.komiHalfPts)
       setStatus(`Game finished by double pass. Exact Tromp-Taylor result: ${score}.`)
+      setAnalysis((prev) => (prev ? { ...prev, topCandidates: [], policyHeatmap: null } : null))
       return
     }
 
     if (isAiTurn(res.state, humanColor)) {
       await triggerAiTurn(seq)
+    } else {
+      await refreshCurrentAnalysis(seq)
     }
-  }, [thinking, humanColor, isAiTurn, setStatus, triggerAiTurn])
+  }, [thinking, humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, triggerAiTurn])
 
   const handleBoardSizeChange = useCallback(async (nextN) => {
     setBoardSize(nextN)
@@ -696,15 +760,18 @@ export default function App() {
     const seq = searchSeqRef.current
     setThinking(false)
     setHoveredCandidate(null)
+    setCursorCell(null)
+    setHoverCell(null)
     const st = await sess.setBoardSize(nextN)
     setGameState(st)
-    setAnalysis(null)
-    setCursorCell(Math.floor((nextN * nextN) / 2))
+    setLastSearchStats(null)
     setStatus(`Hot-swapped same Dirty Dorf weights to ${nextN}x${nextN} (${sess.numHops} pondering hops, Komi ${(st.komiHalfPts / 2).toFixed(1)}).`)
     if (isAiTurn(st, humanColor)) {
       void triggerAiTurn(seq)
+    } else {
+      void refreshCurrentAnalysis(seq)
     }
-  }, [humanColor, isAiTurn, setStatus, stopAutoplay, triggerAiTurn])
+  }, [humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
 
   const handleDifficultyChange = useCallback((nextDiff) => {
     setDifficulty(nextDiff)
@@ -743,20 +810,24 @@ export default function App() {
     const seq = searchSeqRef.current
     setThinking(false)
     setHoveredCandidate(null)
+    setCursorCell(null)
     const st = sess.newGame({ boardSize })
     setGameState(st)
-    setAnalysis(null)
+    setLastSearchStats(null)
     setStatus(`Started fresh ${boardSize}x${boardSize} game (Komi ${(st.komiHalfPts / 2).toFixed(1)}).`)
     if (isAiTurn(st, humanColor)) {
       void triggerAiTurn(seq)
+    } else {
+      void refreshCurrentAnalysis(seq)
     }
-  }, [boardSize, humanColor, isAiTurn, setStatus, stopAutoplay, triggerAiTurn])
+  }, [boardSize, humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
 
   const handleUndo = useCallback(() => {
     const sess = sessionRef.current
     if (!sess) return
     stopAutoplay()
     searchSeqRef.current += 1
+    const seq = searchSeqRef.current
     setThinking(false)
     setHoveredCandidate(null)
 
@@ -772,9 +843,9 @@ export default function App() {
       if (u2.ok) curState = u2.state
     }
     setGameState(curState)
-    setAnalysis(null)
     setStatus(`Rewound to ply ${curState.plies}.`)
-  }, [humanColor, isAiTurn, setStatus, stopAutoplay])
+    void refreshCurrentAnalysis(seq)
+  }, [humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay])
 
   const handleAnalyze = useCallback(async () => {
     const sess = sessionRef.current
@@ -789,6 +860,7 @@ export default function App() {
       const res = await sess.analyzePosition()
       if (searchSeqRef.current !== seq) return
       setAnalysis(res)
+      setLastSearchStats(res.stats)
       const s = res.stats
       setStatus(
         `Analysis complete in ${s.elapsedMs} ms: best ${res.bestCoord} ` +
@@ -817,9 +889,11 @@ export default function App() {
     if (autoplayRef.current) {
       stopAutoplay()
       searchSeqRef.current += 1
+      const seq = searchSeqRef.current
       setThinking(false)
       const cur = sess.getState()
       setStatus(`Autoplay stopped at ply ${cur.plies} (${cur.toPlayName === 'BLACK' ? 'Black' : 'White'} to move).`)
+      void refreshCurrentAnalysis(seq)
       return
     }
 
@@ -834,7 +908,7 @@ export default function App() {
       searchSeqRef.current += 1
       void runAutoplayLoop(searchSeqRef.current)
     }
-  }, [runAutoplayLoop, setStatus, stopAutoplay, thinking])
+  }, [refreshCurrentAnalysis, runAutoplayLoop, setStatus, stopAutoplay, thinking])
 
   const handleExportSgf = useCallback(() => {
     const sess = sessionRef.current
@@ -857,18 +931,19 @@ export default function App() {
     if (!file || !sess) return
     stopAutoplay()
     searchSeqRef.current += 1
+    const seq = searchSeqRef.current
     setThinking(false)
     try {
       const text = await file.text()
       const res = await sess.loadSGF(text)
       setBoardSize(res.boardSize)
       setGameState(res.state)
-      setAnalysis(null)
       setStatus(`Loaded ${res.movesLoaded} moves on ${res.boardSize}x${res.boardSize} from ${file.name}.`)
+      void refreshCurrentAnalysis(seq)
     } catch (err) {
       setStatus(`Failed to load SGF: ${err?.message || String(err)}`, true)
     }
-  }, [setStatus, stopAutoplay])
+  }, [refreshCurrentAnalysis, setStatus, stopAutoplay])
 
   const pointerToCell = useCallback((evt) => {
     const canvas = canvasRef.current
@@ -881,12 +956,12 @@ export default function App() {
     const step = N > 1 ? gridSpan / (N - 1) : gridSpan
     const x = evt.clientX - rect.left
     const y = evt.clientY - rect.top
-    const c = Math.round((x - margin) / step)
-    const r = Math.round((y - margin) / step)
-    if (r < 0 || r >= N || c < 0 || c >= N) return null
-    const dx = x - (margin + c * step)
-    const dy = y - (margin + r * step)
-    if (dx * dx + dy * dy > (step * 0.48) * (step * 0.48)) return null
+    const pad = step * 0.48
+    if (x < margin - pad || x > margin + gridSpan + pad || y < margin - pad || y > margin + gridSpan + pad) {
+      return null
+    }
+    const c = Math.max(0, Math.min(N - 1, Math.round((x - margin) / step)))
+    const r = Math.max(0, Math.min(N - 1, Math.round((y - margin) / step)))
     return r * N + c
   }, [gameState, showCoords])
 
@@ -935,7 +1010,7 @@ export default function App() {
     : 'Even'
 
   const turnLabel = !modelLoaded
-    ? 'Load a weights file to begin playing'
+    ? (bootingDefault ? 'Loading bundled Golden Go weights...' : 'Load a weights file to begin playing')
     : gameState?.isGameOver
       ? `Game Over (${formatScoreHalfPts(gameState.trompTaylorScoreHalfPts, gameState.komiHalfPts)})`
       : autoplaying
@@ -943,6 +1018,9 @@ export default function App() {
         : thinking
           ? `${gameState?.toPlayName === 'BLACK' ? 'Black' : 'White'} AI pondering...`
           : `${gameState?.toPlayName === 'BLACK' ? 'Black' : 'White'} to move`
+
+  const searchMetric = lastSearchStats || analysis?.stats || null
+  const activeSideLabel = gameState?.toPlayName === 'WHITE' ? 'White' : 'Black'
 
   return (
     <div
@@ -981,7 +1059,9 @@ export default function App() {
           <span className={`go-pill ${modelLoaded ? 'is-ready' : 'is-warn'}`} role="status">
             {modelLoaded
               ? `Gen ${modelInfo?.generation ?? 1} · ${modelInfo?.checksum}`
-              : 'No Weights Loaded'}
+              : bootingDefault
+                ? 'Loading Default Weights...'
+                : 'No Weights Loaded'}
           </span>
           <span className={`go-pill ${backendLabel.includes('WebGPU') ? 'is-gpu' : 'is-gold'}`}>
             {backendLabel}
@@ -1049,13 +1129,18 @@ export default function App() {
               tabIndex={0}
               role="application"
               aria-label="Interactive Go board. Click an intersection or use arrow keys and Enter to place a stone."
-              onMouseMove={(e) => setHoverCell(pointerToCell(e))}
+              onMouseMove={(e) => {
+                if (cursorCell !== null) setCursorCell(null)
+                const nextCell = pointerToCell(e)
+                setHoverCell((prev) => (prev === nextCell ? prev : nextCell))
+              }}
               onMouseLeave={() => setHoverCell(null)}
+              onBlur={() => setCursorCell(null)}
               onClick={handleCanvasClick}
               onKeyDown={handleCanvasKeyDown}
             />
 
-            {!modelLoaded && (
+            {!modelLoaded && !bootingDefault && (
               <div className="go-empty-overlay">
                 <h2>Load Golden GNN Weights to Play</h2>
                 <p>
@@ -1277,8 +1362,10 @@ export default function App() {
               <div>
                 <dt>Search</dt>
                 <dd>
-                  {analysis?.stats
-                    ? `${analysis.stats.elapsedMs} ms (${analysis.stats.simsDone}s)`
+                  {searchMetric
+                    ? (searchMetric.simsDone > 0
+                      ? `${searchMetric.elapsedMs} ms (${searchMetric.simsDone}s)`
+                      : `${searchMetric.elapsedMs} ms (1-ply)`)
                     : '--'}
                 </dd>
               </div>
@@ -1286,34 +1373,43 @@ export default function App() {
           </article>
 
           <article className="go-card">
-            <h2>Top Candidates &amp; PV</h2>
+            <h2>Top Candidates &amp; PV ({activeSideLabel})</h2>
             <p className="go-card-hint">
-              Hover a candidate to preview its Principal Variation on the goban. Click to play.
+              Hover a candidate to preview its Principal Variation on the goban. Click any row to play.
             </p>
-            {analysis?.topCandidates?.length > 0 ? (
-              <ol className="go-cand-list">
-                {analysis.topCandidates.slice(0, 6).map((c, idx) => (
-                  <li key={`${c.move}-${idx}`}>
-                    <button
-                      type="button"
-                      className={`go-cand-btn ${hoveredCandidate?.move === c.move ? 'is-hovered' : ''}`}
-                      onMouseEnter={() => setHoveredCandidate(c)}
-                      onMouseLeave={() => setHoveredCandidate(null)}
-                      onFocus={() => setHoveredCandidate(c)}
-                      onBlur={() => setHoveredCandidate(null)}
-                      onClick={() => void handlePlayMoveIdx(c.move)}
-                    >
-                      <span className="go-cand-coord">{c.coord}</span>
-                      <span className="go-cand-visits">{c.visits}v</span>
-                      <span className="go-cand-win">{(c.winratePermille / 10).toFixed(1)}%</span>
-                      <span className="go-cand-pv">{c.pvCoords.join(' ')}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="go-empty-note">Play a move or click Analyze to inspect GNN candidate moves and PV lines.</p>
-            )}
+            <div className="go-cand-panel">
+              {analysis?.topCandidates?.length > 0 ? (
+                <ol className={`go-cand-list ${thinking || autoplaying ? 'is-stale' : ''}`}>
+                  {analysis.topCandidates.slice(0, 6).map((c, idx) => (
+                    <li key={`${c.move}-${idx}`}>
+                      <button
+                        type="button"
+                        className={`go-cand-btn ${hoveredCandidate?.move === c.move ? 'is-hovered' : ''}`}
+                        disabled={thinking || autoplaying || Boolean(gameState?.isGameOver)}
+                        onMouseEnter={() => setHoveredCandidate(c)}
+                        onMouseLeave={() => setHoveredCandidate(null)}
+                        onFocus={() => setHoveredCandidate(c)}
+                        onBlur={() => setHoveredCandidate(null)}
+                        onClick={() => void handlePlayMoveIdx(c.move)}
+                      >
+                        <span className="go-cand-coord">{c.coord}</span>
+                        <span className="go-cand-visits">
+                          {c.visits > 0 ? `${c.visits}v` : `${(c.priorPermille / 10).toFixed(1)}%`}
+                        </span>
+                        <span className="go-cand-win">{(c.winratePermille / 10).toFixed(1)}%</span>
+                        <span className="go-cand-pv">{c.pvCoords.join(' ')}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="go-empty-note">
+                  {bootingDefault
+                    ? 'Loading neural policy priors and candidate lines...'
+                    : 'Play a move or click Analyze to inspect GNN candidate moves and PV lines.'}
+                </p>
+              )}
+            </div>
           </article>
 
           <article className="go-card">
@@ -1324,7 +1420,7 @@ export default function App() {
                 <div><dt>Checksum</dt><dd>{modelInfo?.checksum || '--'}</dd></div>
                 <div><dt>Weights</dt><dd>{modelInfo ? `${modelInfo.totalWeights.toLocaleString()} (${modelInfo.sparsityPct}% sparse)` : '--'}</dd></div>
                 <div><dt>Hops / Feats</dt><dd>{gameState ? `${gameState.numHops} hops · ${modelInfo?.numFeatures ?? 32}-bit` : '--'}</dd></div>
-                <div><dt>Tree Reuse</dt><dd>{analysis?.stats ? `${analysis.stats.reusedVisits} visits` : '--'}</dd></div>
+                <div><dt>Tree Reuse</dt><dd>{searchMetric ? `${searchMetric.reusedVisits ?? 0} visits` : '--'}</dd></div>
                 <div><dt>Source File</dt><dd>{modelFileName || 'None'}</dd></div>
               </dl>
             </details>

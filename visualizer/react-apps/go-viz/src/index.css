@@ -633,22 +633,35 @@
   text-overflow: ellipsis;
 }
 
-/* Candidates & PV */
+/* Candidates & PV (fixed min-height eliminates layout jumping between empty and populated states) */
+.go-cand-panel {
+  min-height: 216px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
 .go-cand-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   gap: 5px;
+  transition: opacity 0.14s ease;
+}
+
+.go-cand-list.is-stale {
+  opacity: 0.48;
 }
 
 .go-cand-btn {
   width: 100%;
+  height: 31px;
   display: grid;
   grid-template-columns: 44px 52px 54px minmax(0, 1fr);
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
+  padding: 0 8px;
   border-radius: 7px;
   border: 1px solid var(--go-border);
   background: var(--go-panel-alt);
@@ -659,10 +672,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.go-cand-btn:hover,
-.go-cand-btn.is-hovered {
+.go-cand-btn:hover:not(:disabled),
+.go-cand-btn.is-hovered:not(:disabled) {
   border-color: var(--go-gold);
-  background: rgba(245, 196, 81, 0.12);
+  background: rgba(245, 196, 81, 0.14);
+}
+
+.go-cand-btn:disabled {
+  cursor: not-allowed;
 }
 
 .go-cand-btn:focus-visible {

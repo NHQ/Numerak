@@ -370,6 +370,101 @@ export class GoldenGoSession {
     }
 
     /**
+     * Fast single-pass (~3 ms WebGPU) live evaluation for the CURRENT board position & player to move.
+     * Reuses any already-explored MCTS subtree children (for real multi-ply PV lines and visit counts)
+     * while guaranteeing every returned candidate move is 100% legal and clickable right now.
+     */
+    async quickAnalyzeCurrentPosition() {
+        const t0 = performance.now();
+        const N = this.board.N;
+        const numA = this.board.numCells + 1;
+        const samp = extractGoNxNGraphSample(this.board, { historySet: this.history });
+        const ev = await this.engine.inferBatch([samp]);
+        const logits = ev.polLogitsFlat;
+        const heatmap = new Int32Array(numA);
+        const priors = this.mcts._buildPriors(this.board, logits, this.history, heatmap);
+
+        const rootVal = this.mcts._combineLeafValue(this.board, ev.valPreds[0]);
+        const bVal = this.board.toPlay === BLACK ? rootVal : -rootVal;
+        let winrateBlackPermille = Math.max(1, Math.min(999, 500 + Math.trunc((bVal * 490) / 512)));
+
+        const merged = [];
+        const seen = new Set();
+
+        // Pull already-explored legal children & PVs from reused MCTS subtree when available
+        const root = this.mcts._root;
+        if (root && this.mcts._rootHash === this.board.hash && root.expanded && root.children && root.toPlay === this.board.toPlay) {
+            if (root.visits > 1) {
+                const rQ = Math.trunc(root.valueSum / root.visits);
+                const rB = this.board.toPlay === BLACK ? rQ : -rQ;
+                winrateBlackPermille = Math.max(1, Math.min(999, 500 + Math.trunc((rB * 490) / 512)));
+            }
+            const sortedTree = [...root.children].sort((a, b) => (b.node.visits - a.node.visits) || (b.prior - a.prior));
+            for (const ch of sortedTree) {
+                if (ch.node.visits <= 0 || seen.has(ch.move)) continue;
+                if (ch.move !== this.board.passMove && !this.isLegalMove(ch.move)) continue;
+                seen.add(ch.move);
+                const qVal = -Math.trunc(ch.node.valueSum / ch.node.visits);
+                const pvMoves = this.mcts._extractPV(ch, 6);
+                merged.push({
+                    move: ch.move,
+                    coord: formatGoCoord(ch.move, N),
+                    visits: ch.node.visits,
+                    priorPermille: Math.trunc((ch.prior * 1000) / 1024),
+                    qVal,
+                    winratePermille: Math.max(1, Math.min(999, 500 + Math.trunc((qVal * 490) / 512))),
+                    pvMoves,
+                    pvCoords: pvMoves.map((m) => formatGoCoord(m, N))
+                });
+                if (merged.length >= 8) break;
+            }
+        }
+
+        // Fill remaining candidate slots from live GNN+tactical legal priors for the current turn
+        for (const p of priors) {
+            if (merged.length >= 8) break;
+            if (seen.has(p.move)) continue;
+            if (p.move !== this.board.passMove && !this.isLegalMove(p.move)) continue;
+            seen.add(p.move);
+            const priorPermille = Math.trunc((p.prior * 1000) / 1024);
+            merged.push({
+                move: p.move,
+                coord: formatGoCoord(p.move, N),
+                visits: 0,
+                priorPermille,
+                qVal: rootVal,
+                winratePermille: Math.max(1, Math.min(999, 500 + Math.trunc((rootVal * 490) / 512))),
+                pvMoves: [p.move],
+                pvCoords: [formatGoCoord(p.move, N)]
+            });
+        }
+
+        const bestMove = merged.length > 0 ? merged[0].move : this.board.passMove;
+        const analysis = {
+            bestMove,
+            bestCoord: formatGoCoord(bestMove, N),
+            rootVal,
+            winrateBlackPermille,
+            scoreLeadHalfPts: this.board.evaluatePositionHalfPts(),
+            topCandidates: merged,
+            policyHeatmap: heatmap,
+            ownershipMap: this.board.getOwnershipMap(),
+            stats: {
+                mode: 'live_preview',
+                simsDone: 0,
+                reusedVisits: root && this.mcts._rootHash === this.board.hash ? Math.max(0, root.visits - 1) : 0,
+                gpuBatches: 1,
+                haltedEarly: true,
+                elapsedMs: +(performance.now() - t0).toFixed(2),
+                backend: this.backend,
+                numHops: this.numHops
+            }
+        };
+        this.lastAnalysis = analysis;
+        return analysis;
+    }
+
+    /**
      * Computes the AI's move and applies it directly to the active game board.
      */
     async thinkAndPlay(overrides = {}) {
