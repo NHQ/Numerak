@@ -67,6 +67,7 @@ export default defineConfig({
   vite: {
     plugins: [serveLocalIdxData(), react()],
     resolve: {
+      preserveSymlinks: true,
       alias: {
         webgpu: shimPath,
         'node:fs/promises': shimPath,
