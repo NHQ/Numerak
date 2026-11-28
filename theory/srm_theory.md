@@ -39,3 +39,24 @@ The process of finding the shape factor `S` and the remainder `R = V / S` is a *
 2.  Design the deconvolution algorithm and its corresponding structuring element for the `srm_convolve_transform.wgsl` shader.
 3.  Implement the analysis kernel `srm_analyze_shape.wgsl` to apply the formula from step 1.
 4.  Implement the main iterative loop in `engine.js` based on this multiplicative decomposition.
+
+## 5. Resolving the Two Open SRM Problems in `srm_theory.md`
+
+*(1) the exact formula for `log2(S)` where `S` is a Pyramid of Square Powers*, and *(2) how to deconvolve `R = V / S` on WebGPU without full multi-word division*. Both in exact closed form:
+
+* **Exact Pyramid Identity & Quadratic-Converging `log2`:** Convolving a flat $k$-bin block $\sum_{j=0}^{k-1} 2^j = 2^k - 1$ with itself yields the $(2k-1)$-bin symmetric **Pyramid of Square Powers**:
+  $$P_k(E) = \sum_{m=0}^{2k-2} \big(k - |m - (k-1)|\big)\, 2^{2E+m} = 2^{2E}(2^k - 1)^2$$
+  *(Check $k=3, E=0$: $[1,2,3,2,1] \cdot [1,2,4,8,16] = 49 = 7^2$; $k=4$: $225 = 15^2$.)* Its exact binary logarithm is:
+  $$\log_2 P_k(E) = 2(E + k) - \frac{2}{\ln 2} \sum_{r=1}^{\infty} \frac{2^{-rk}}{r}$$
+  At $k = 16$, $2(E+k)$ alone is already accurate to $1.4 \times 10^{-5}$ bits; one shift term gives 32-bit accuracy.
+
+* **Zero-Division `O(log N)` GPU Deconvolution:** Because $(2^k - 1)^{-1} = 2^{-k}(1 + 2^{-k} + 2^{-2k} + \dots)$ from MSB downward, dividing an $N$-bin PBA $V$ by the Pyramid $(2^k - 1)^2$ requires **zero division ALUs** — it executes in **two parallel Kogge–Stone suffix-add scans at stride $k$**:
+  $$Q_1[i] = V[i+k] + Q_1[i+k], \qquad R_{\text{deconv}}[i] = Q_1[i+k] + R_{\text{deconv}}[i+k]$$
+  And in Fibonacci ordinal space (`GMT` / `GoldenDorf`), a flat $k$-ordinal run telescopes in $O(1)$ to just two boundary ordinals: $\sum_{j=0}^{k-1} C F_{E+j} = C(F_{E+k+1} - F_{E+1})$.
+
+Next questions:
+Can the base of the pyramid be any arbitrary power?
+does the pyramid algorithms transfer to base phi / golden log?
+what are the maths of this identity, in base 2 or phi, bc it assumes a flat single bin, only 2^0 could contain any possible value, ergo multiple pyramids ergo the maths of pyramids
+this surely leads into multidimenison topological theory, groups, etc
+

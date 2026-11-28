@@ -172,19 +172,20 @@ async function runTests() {
   let observedPhase3 = false;
   let observedThaw = false;
 
-  // Run continuous auto-tiling loop for 10 total global epochs (drives Tile 0 -> Tile 1 -> Tile 2 -> Phase 3+)
-  for (let globalStep = 1; globalStep <= 10; globalStep++) {
+  // Run continuous auto-tiling loop (up to 16 global epochs to accommodate dynamic meta_tilePatience 2/3/5)
+  for (let globalStep = 1; globalStep <= 16; globalStep++) {
     const tile = tiles[activeTileIdx];
-    await arena.stepAllAliveOneEpoch(tile, { totalEpochsHint: 14 });
+    await arena.stepAllAliveOneEpoch(tile, { totalEpochsHint: 16 });
     tileEp++;
 
     if (tileEp % 2 === 0 || globalStep === 2) {
       const pc = await arena.pruneAndCloneAtCheckpoint(tile, { preserveSpeciesDiversity: true, allowFreshStarts: true });
       if (pc.freshSpawned && pc.freshSpawned.length > 0) observedFreshSpawn = true;
-      for (let p = 0; p < arena.csp.axes.length; p++) {
-        if (arena.csp.autoMuteState[p]?.autoMuted) {
+      for (let p = 1; p < arena.csp.axes.length; p++) {
+        const agg = arena.csp.autoMuteState[p];
+        if (agg?.autoMuted && agg.mutedSpeciesCount > 0) {
           observedAutoMute = true;
-          autoMutedAxisNames.add(`${arena.csp.axes[p].name}(${arena.csp.autoMuteState[p].reason})`);
+          autoMutedAxisNames.add(`${arena.csp.axes[p].name}[${agg.mutedSpeciesLabels.join('+')}]`);
         }
       }
     }
@@ -204,6 +205,10 @@ async function runTests() {
       if (ph.phase >= 3) observedPhase3 = true;
       if (ph.thawed.length > 0) observedThaw = true;
       console.log(`  [Multi-Phase] Entered Phase ${ph.phase} on ${tile.name} (bestVal=${ph.curBest.toFixed(2)}%, delta=${ph.delta.toFixed(2)}%, thawed=${ph.thawed.length})`);
+    }
+
+    if (activeTileIdx === 2 && observedPhase3 && observedAutoMute && globalStep >= 10) {
+      break;
     }
   }
 
