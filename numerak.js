@@ -133,6 +133,21 @@ export * from './codec/GoldenSpatiotemporalStreamCodec.js';
 export * from './deep_learning/GoldenLossyEnergyBottleneck.js';
 export * from './deep_learning/GoldenPisanoTransformerSSM.js';
 export * from './deep_learning/GoldenCausalTransformerWebGPU.js';
+export {
+    DEFAULT_BIDIR_TF_CONFIG,
+    GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT,
+    GoldenBidirectionalTransformerWebGPU,
+    GoldenBidirectionalTransformerCPUInference,
+    buildGrid2DRelativeIndex,
+    resolveRelativeIndexMatrix,
+    packBidirDataset
+} from './deep_learning/GoldenBidirectionalTransformerWebGPU.js';
+export {
+    GoldenDLHypervisor,
+    makeStandardOptimAxes,
+    makeMultiTaskLossAxes,
+    makeSearchPolicyAxes
+} from './deep_learning/GoldenDLHypervisor.js';
 export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';

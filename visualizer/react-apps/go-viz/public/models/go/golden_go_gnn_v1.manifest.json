@@ -1,9 +1,9 @@
 {
   "format": "numerak-golden-go-gnn-v1",
   "version": 1,
-  "createdAt": "2026-11-28T17:18:33.410Z",
+  "createdAt": "2026-11-28T22:05:32.913Z",
   "endianness": "little",
-  "checksum": "121cbc0f",
+  "checksum": "b637ad3b",
   "architecture": {
     "hiddenDim": 64,
     "numNodeFeatures": 32,
@@ -11,9 +11,9 @@
     "weightTied": true,
     "numLayers": 1,
     "dirtySlots": 8,
-    "maxWeightOrd": 10,
+    "maxWeightOrd": 12,
     "polMargin": 233,
-    "valWeight": 2,
+    "valWeight": 1,
     "totalWeights": 18819,
     "offsets": {
       "offWIn": 0,
@@ -31,14 +31,14 @@
   },
   "weightStats": {
     "totalWeights": 18819,
-    "nonZeroWeights": 8797,
-    "sparsityPct": 53.25,
-    "maxAbsWeight": 61,
-    "avgActiveFibSlots": 1.84
+    "nonZeroWeights": 8826,
+    "sparsityPct": 53.1,
+    "maxAbsWeight": 158,
+    "avgActiveFibSlots": 1.86
   },
   "meta": {
     "modelId": "numerak-golden-go-v1",
-    "displayName": "Numerak Golden GNN Go v1 (Gen 25, Pure-Integer Multi-Scale)",
+    "displayName": "Numerak Golden GNN Go v1 (Gen 28, Pure-Integer Multi-Scale)",
     "supportedBoardSizes": [
       5,
       7,
@@ -220,8 +220,8 @@
       "cPuct": 680,
       "batchLeaves": 4,
       "tacticalPriorBlend": 1,
-      "gnnPriorWeight": 2,
-      "gnnValueWeight": 1,
+      "gnnPriorWeight": 4,
+      "gnnValueWeight": 3,
       "adaptiveHalt": true,
       "reuseTree": true,
       "seed": 1597
@@ -297,16 +297,20 @@
         "gen22_rl_19",
         "gen23_rl_19",
         "gen24_rl_19",
-        "gen25_rl_19"
+        "gen25_rl_19",
+        "gen26_gnn_9_19",
+        "gen27_gnn_19",
+        "gen28_gnn_19"
       ],
       "metricsByBoardSize": {
         "9x9": {
           "numHops": 4,
-          "winAccPct": 51.95,
-          "top1Pct": 57.42,
-          "top3Pct": 76.56,
-          "top5Pct": 81.64,
-          "metalMsPerBoard": 0.5
+          "winAccPct": 54.78,
+          "top1Pct": 52.94,
+          "top3Pct": 71.69,
+          "top5Pct": 75.74,
+          "auxAccPct": 0,
+          "metalMsPerBoard": 0.53
         },
         "13x13": {
           "numHops": 5,
@@ -318,11 +322,12 @@
         },
         "19x19": {
           "numHops": 6,
-          "winAccPct": 56.94,
-          "top1Pct": 72.69,
-          "top3Pct": 86.11,
-          "top5Pct": 87.04,
-          "metalMsPerBoard": 3.38
+          "winAccPct": 67.82,
+          "top1Pct": 75.69,
+          "top3Pct": 90.97,
+          "top5Pct": 92.13,
+          "auxAccPct": 0,
+          "metalMsPerBoard": 5.4
         }
       },
       "headToHead": {
@@ -334,19 +339,19 @@
         "19x19_mcts_vs_heur_mcts": "0-2 (-38 pts)"
       }
     },
-    "generation": 25,
+    "generation": 28,
     "cumulativeReplayGames": {
-      "9x9": 80,
+      "9x9": 128,
       "13x13": 0,
-      "19x19": 516
+      "19x19": 556
     },
     "lastArenaResult": {
-      "generation": 25,
-      "score": "12-0",
-      "avgMarginPts": 60,
+      "generation": 28,
+      "score": "1-1",
+      "avgMarginPts": 29.5,
       "arena9x9": "0-0 (+0 pts)",
-      "arena19x19": "12-0 (+60 pts)",
-      "multiScaleValDelta": -7.25
+      "arena19x19": "1-1 (+29.5 pts)",
+      "multiScaleValDelta": -0.16
     },
     "promotionHistory": [
       {
@@ -563,6 +568,33 @@
         "arenaScore": "12-0",
         "avgArenaMarginPts": 60,
         "multiScaleValDelta": -7.25,
+        "forced": false
+      },
+      {
+        "generation": 26,
+        "promotedAt": "2026-11-28T21:09:01.650Z",
+        "prevChecksum": "121cbc0f",
+        "arenaScore": "4-2",
+        "avgArenaMarginPts": 5.2,
+        "multiScaleValDelta": 6.7,
+        "forced": false
+      },
+      {
+        "generation": 27,
+        "promotedAt": "2026-11-28T21:56:00.250Z",
+        "prevChecksum": "2570e987",
+        "arenaScore": "2-0",
+        "avgArenaMarginPts": 49,
+        "multiScaleValDelta": -2.03,
+        "forced": false
+      },
+      {
+        "generation": 28,
+        "promotedAt": "2026-11-28T22:05:32.909Z",
+        "prevChecksum": "4abefd33",
+        "arenaScore": "1-1",
+        "avgArenaMarginPts": 29.5,
+        "multiScaleValDelta": -0.16,
         "forced": false
       }
     ]

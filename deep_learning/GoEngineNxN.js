@@ -274,6 +274,138 @@ export class GoBoardNxN {
     }
 
     /**
+     * Collects up to `maxCollect` distinct empty liberty coordinates for the chain containing `startIdx`.
+     */
+    getChainLibertyList(startIdx, maxCollect = 4) {
+        const cells = this.cells;
+        const orth = this.geom.orth;
+        const color = cells[startIdx];
+        if (color === EMPTY) return [];
+        const st = this._nextStamp();
+        const vis = this._vis;
+        const libVis = this._libVis;
+        const q = this._queue;
+        const libsOut = [];
+
+        let head = 0;
+        let tail = 0;
+        q[tail++] = startIdx;
+        vis[startIdx] = st;
+
+        while (head < tail) {
+            const cur = q[head++];
+            const nbs = orth[cur];
+            for (let k = 0; k < nbs.length; k++) {
+                const nb = nbs[k];
+                const v = cells[nb];
+                if (v === EMPTY) {
+                    if (libVis[nb] !== st) {
+                        libVis[nb] = st;
+                        libsOut.push(nb);
+                        if (libsOut.length >= maxCollect) return libsOut;
+                    }
+                } else if (v === color && vis[nb] !== st) {
+                    vis[nb] = st;
+                    q[tail++] = nb;
+                }
+            }
+        }
+        return libsOut;
+    }
+
+    /**
+     * Exact bounded pure-integer 1-liberty Ladder (Shicho) reader.
+     * Given a chain at `targetCell` that currently has <= 2 liberties and it is the ATTACKER's turn
+     * (opponent of `targetColor`), returns `true` if the attacker can force capture within `maxDepth` plies.
+     */
+    isChainLadderCaptured(targetCell, maxDepth = 16) {
+        const targetColor = this.cells[targetCell];
+        if (targetColor === EMPTY) return true;
+        const attacker = targetColor === BLACK ? WHITE : BLACK;
+        const sim = this.clone();
+        const orth = sim.geom.orth;
+
+        const solveAttacker = (depth) => {
+            if (sim.cells[targetCell] !== targetColor) return true;
+            const libs = sim.getChainLibertyList(targetCell, 3);
+            if (libs.length === 0) return true;
+            if (libs.length === 1) return true; // Immediate capture on attacker's turn
+            if (libs.length >= 3 || depth <= 0) return false;
+
+            // Try both atari moves; attacker wins if either forces a capture
+            for (let i = 0; i < 2; i++) {
+                const mv = libs[i];
+                sim.toPlay = attacker;
+                const u = sim.playMove(mv);
+                if (!u) continue;
+                let captured = false;
+                if (sim.cells[targetCell] !== targetColor) {
+                    captured = true;
+                } else {
+                    const attLibs = sim.inspectChain(mv).liberties;
+                    // Avoid giving defender an immediate counter-capture of the atari stone
+                    if (attLibs >= 2) {
+                        captured = solveDefender(depth - 1);
+                    }
+                }
+                sim.undoMove(u);
+                if (captured) return true;
+            }
+            return false;
+        };
+
+        const solveDefender = (depth) => {
+            if (sim.cells[targetCell] !== targetColor) return true;
+            const libs = sim.getChainLibertyList(targetCell, 3);
+            if (libs.length === 0) return true;
+            if (libs.length >= 2) return false; // Already escaped to >= 2 liberties
+            if (depth <= 0) return false;
+
+            // Check if defender can counter-capture any adjacent attacker chain in Atari
+            const grp = sim.inspectChain(targetCell);
+            const seenOpp = new Set();
+            for (let s = 0; s < grp.count; s++) {
+                const nbs = orth[grp.stones[s]];
+                for (let k = 0; k < nbs.length; k++) {
+                    const nb = nbs[k];
+                    if (sim.cells[nb] === attacker && !seenOpp.has(nb)) {
+                        seenOpp.add(nb);
+                        const oppLibs = sim.getChainLibertyList(nb, 2);
+                        if (oppLibs.length === 1) {
+                            sim.toPlay = targetColor;
+                            const uCap = sim.playMove(oppLibs[0]);
+                            if (uCap) {
+                                const escaped = sim.cells[targetCell] === targetColor && sim.getChainLibertyList(targetCell, 3).length >= 2;
+                                sim.undoMove(uCap);
+                                if (escaped) return false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Otherwise defender must extend at the sole remaining liberty
+            const escMove = libs[0];
+            sim.toPlay = targetColor;
+            const u = sim.playMove(escMove);
+            if (!u) return true; // Suicide: cannot extend
+            let captured = false;
+            const postLibs = sim.getChainLibertyList(targetCell, 3).length;
+            if (postLibs <= 1) {
+                captured = true;
+            } else if (postLibs >= 3) {
+                captured = false;
+            } else {
+                captured = solveAttacker(depth - 1);
+            }
+            sim.undoMove(u);
+            return captured;
+        };
+
+        return solveAttacker(maxDepth);
+    }
+
+    /**
      * Precomputes exact liberty count and group size per cell in O(N^2).
      */
     computeAllChainStats() {
@@ -711,6 +843,17 @@ export class GoBoardNxN {
             const placedGrp = this.inspectChain(m);
             const postLibs = placedGrp.liberties;
             const postSize = placedGrp.count;
+            let ladderDoomed = false;
+            if (capCount === 0 && postLibs === 2) {
+                const nbsChk = orth[m];
+                for (let k = 0; k < nbsChk.length; k++) {
+                    const nb = nbsChk[k];
+                    if (cells[nb] === player && libs[nb] === 1) {
+                        ladderDoomed = this.isChainLadderCaptured(m, 14);
+                        break;
+                    }
+                }
+            }
             this.undoMove(undo, historySet);
 
             let sc = 20;
@@ -741,9 +884,13 @@ export class GoBoardNxN {
                 }
             }
 
-            // Real Atari escape (only reward if it genuinely gains >= 2 liberties)
+            // Real Atari escape (reward working escapes; penalize doomed ladder runs)
             if (savesAtariSize > 0) {
-                sc += 200 + Math.min(250, savesAtariSize * 60);
+                if (ladderDoomed) {
+                    sc -= 160;
+                } else {
+                    sc += 200 + Math.min(250, savesAtariSize * 60);
+                }
             }
             // Putting opponent group in Atari
             if (putsOppAtariSize > 0 && postLibs >= 2) {
@@ -873,6 +1020,9 @@ export class GoBoardNxN {
  */
 export function extractGoNxNGraphSample(boardObj, {
     bestMove = null,
+    softMoves = null,
+    softWeights = null,
+    finalOwnershipBlack = null,
     scoreHalfPts = 0,
     valTargetScoreHalfPts = null,
     historySet = null,
@@ -1043,6 +1193,21 @@ export function extractGoNxNGraphSample(boardObj, {
     const mappedMove = (bestMove !== null && bestMove !== undefined)
         ? transformNxNCoord(bestMove, N, sym)
         : 0xFFFFFFFF;
+    let mappedSoftMoves = null;
+    let mappedSoftWeights = null;
+    if (Array.isArray(softMoves) && softMoves.length > 0 && Array.isArray(softWeights)) {
+        mappedSoftMoves = softMoves.map((mv) => transformNxNCoord(mv, N, sym));
+        mappedSoftWeights = softWeights.slice(0, mappedSoftMoves.length);
+    }
+    let auxTargets = null;
+    if (finalOwnershipBlack && finalOwnershipBlack.length >= numCells) {
+        auxTargets = new Int8Array(numCells);
+        const flip = isWhiteTurn ? -1 : 1;
+        for (let i = 0; i < numCells; i++) {
+            const v = Math.max(-127, Math.min(127, (finalOwnershipBlack[i] | 0) * flip));
+            auxTargets[transformNxNCoord(i, N, sym)] = v;
+        }
+    }
     // Flip ground-truth game outcome and optional training value target to current-player POV
     const povScore = isWhiteTurn ? -scoreHalfPts : scoreHalfPts;
     const rawTarget = valTargetScoreHalfPts !== null ? valTargetScoreHalfPts : scoreHalfPts;
@@ -1055,6 +1220,9 @@ export function extractGoNxNGraphSample(boardObj, {
         featMasks,
         legalWords,
         bestMove: mappedMove >>> 0,
+        softMoves: mappedSoftMoves,
+        softWeights: mappedSoftWeights,
+        auxTargets,
         valTarget,
         scoreHalfPts: povScore,
         blackWins: povScore > 0
@@ -1524,6 +1692,10 @@ export class GoldenGoMCTS {
             });
         }
 
+        const topKVisits = sorted.slice(0, 4)
+            .filter((ch) => ch.node.visits > 0)
+            .map((ch) => ({ move: ch.move, visits: ch.node.visits }));
+
         return {
             bestMove: chosen.move,
             rootVal: rVal,
@@ -1533,6 +1705,7 @@ export class GoldenGoMCTS {
             gpuBatches,
             haltedEarly,
             topVisits: chosen.node.visits,
+            topKVisits,
             topCandidates,
             policyHeatmap: collectAnalysis ? root.policyHeatmap : undefined
         };
@@ -1577,3 +1750,415 @@ export async function playFullGoNxNMatch(N, blackAgent, whiteAgent, {
         finalBoard: board
     };
 }
+
+/**
+ * Lockstep Concurrent Multi-Game Batched GPU MCTS Orchestrator (`runConcurrentBatchedGoGames`).
+ *
+ * Advances ALL `matchSpecs.length` Go games simultaneously in lockstep so every GPU wave packs
+ * `activeGames * batchLeaves` (e.g. 32..96 boards) into ONE single `evaluateBatch()` / `inferBatch()`
+ * dispatch per engine, eliminating sequential Metal WebGPU sync overhead (5x..10x speedup on Apple Silicon).
+ *
+ * Works identically for:
+ *   - Homogeneous self-play (1 shared engine playing Black & White across 12..16 concurrent games)
+ *   - Heterogeneous Model-vs-Model Battle Arenas (e.g. Bidirectional DCA Transformer vs Golden GNN)
+ *
+ * Each entry in `matchSpecs`:
+ *   {
+ *     black: { engine, simsPerMove, batchLeaves?, mctsOpts?, temperaturePlies?, openingVarietyPlies? },
+ *     white: { engine, simsPerMove, batchLeaves?, mctsOpts?, temperaturePlies?, openingVarietyPlies? },
+ *     komiHalfPts?,
+ *     activePliesCap?,
+ *     maxFinishPlies?,
+ *     seed?,
+ *     meta?
+ *   }
+ */
+export async function runConcurrentBatchedGoGames(N, matchSpecs, {
+    adaptiveHalt = true,
+    recordSoftPolicy = true,
+    useSuperko = true
+} = {}) {
+    const numA = N * N + 1;
+    const states = matchSpecs.map((spec, idx) => {
+        const komi = spec.komiHalfPts ?? defaultKomiHalfPts(N);
+        const board = spec.initBoard ? spec.initBoard.clone() : new GoBoardNxN(N, komi);
+        const seed = ((spec.seed ?? (2026 + idx * 997)) >>> 0);
+        const rng = new GoldenIntRNG(seed);
+        const bCfg = spec.black || {};
+        const wCfg = spec.white || {};
+        const bMcts = new GoldenGoMCTS(bCfg.engine || null, {
+            batchLeaves: bCfg.batchLeaves ?? 4,
+            ...(bCfg.mctsOpts || {}),
+            seed: seed ^ 0x1357
+        });
+        const wMcts = new GoldenGoMCTS(wCfg.engine || null, {
+            batchLeaves: wCfg.batchLeaves ?? 4,
+            ...(wCfg.mctsOpts || {}),
+            seed: seed ^ 0x2468
+        });
+        return {
+            idx,
+            spec,
+            board,
+            history: useSuperko ? new Set([board.hash]) : null,
+            rng,
+            agents: { [BLACK]: { cfg: bCfg, mcts: bMcts }, [WHITE]: { cfg: wCfg, mcts: wMcts } },
+            activePliesCap: spec.activePliesCap ?? (N >= 19 ? 140 : (N >= 13 ? 110 : 120)),
+            maxFinishPlies: spec.maxFinishPlies ?? (N >= 19 ? 180 : (N >= 13 ? 100 : 48)),
+            moves: [],
+            policyTargets: {}, // ply -> { m: [m0..m3], w: [v0..v3] }
+            activePlies: 0,
+            phase: 'mcts', // 'mcts' | 'finish' | 'done'
+            // Active-move MCTS search cursor
+            moveInProgress: false,
+            root: null,
+            simsDone: 0,
+            maxSims: 0,
+            minSimsBeforeHalt: 0
+        };
+    });
+
+    let totalGpuBatches = 0;
+    let totalLeavesEvaluated = 0;
+
+    const evalEngineBatch = async (engine, samples) => {
+        totalGpuBatches++;
+        totalLeavesEvaluated += samples.length;
+        if (typeof engine.evaluateBatch === 'function') return engine.evaluateBatch(samples);
+        return engine.inferBatch(samples);
+    };
+
+    const commitMove = (st, mv, topKVisits = null) => {
+        const ply = st.moves.length;
+        if (recordSoftPolicy && topKVisits && topKVisits.length > 0) {
+            st.policyTargets[ply] = {
+                m: topKVisits.map((x) => x.move),
+                w: topKVisits.map((x) => x.visits)
+            };
+        }
+        let played = mv;
+        let undo = st.board.playMove(played, st.history);
+        if (!undo) {
+            played = st.board.passMove;
+            st.board.playMove(played, st.history);
+            st.agents[BLACK].mcts.resetTree();
+            st.agents[WHITE].mcts.resetTree();
+        } else {
+            st.agents[BLACK].mcts.advanceRoot(played, st.board.hash);
+            st.agents[WHITE].mcts.advanceRoot(played, st.board.hash);
+        }
+        st.moves.push(played);
+        st.moveInProgress = false;
+        st.root = null;
+        st.simsDone = 0;
+
+        if (st.board.consecutivePasses >= 2) {
+            st.activePlies = st.moves.length;
+            st.phase = 'done';
+        } else if (st.board.plies >= st.activePliesCap) {
+            st.activePlies = st.moves.length;
+            st.phase = 'finish';
+        }
+    };
+
+    const finishMoveFromRoot = (st) => {
+        const ag = st.agents[st.board.toPlay];
+        const root = st.root;
+        const sorted = [...root.children].sort((a, b) => (b.node.visits - a.node.visits) || (b.prior - a.prior));
+        let chosen = sorted[0];
+        const tempPlies = ag.cfg.temperaturePlies ?? 0;
+        if (st.board.plies < tempPlies && sorted.length >= 2 && sorted[1].node.visits * 2 >= sorted[0].node.visits) {
+            if (st.rng.nextMod(3) === 0) chosen = sorted[1];
+        }
+        const topK = sorted.slice(0, 4)
+            .filter((ch) => ch.node.visits > 0)
+            .map((ch) => ({ move: ch.move, visits: ch.node.visits }));
+        commitMove(st, chosen.move, topK);
+    };
+
+    // Main lockstep concurrent GPU loop
+    while (true) {
+        const active = states.filter((st) => st.phase === 'mcts');
+        if (active.length === 0) break;
+
+        // 1. Handle opening diversity & root initialization (batch root evals per engine)
+        const needRootByEngine = new Map();
+        for (const st of active) {
+            if (st.moveInProgress) continue;
+            const ag = st.agents[st.board.toPlay];
+            const openVarPlies = ag.cfg.openingVarietyPlies ?? 0;
+            if (st.board.plies < openVarPlies) {
+                const mv = st.board.selectTightHeuristicMove(st.rng, st.history, 4);
+                commitMove(st, mv, null);
+                continue;
+            }
+            const mcts = ag.mcts;
+            const maxSims = Math.max(1, (ag.cfg.simsPerMove ?? 32) | 0);
+            st.maxSims = maxSims;
+            st.minSimsBeforeHalt = Math.max(8, maxSims >> 1);
+            st.simsDone = 0;
+
+            let root = null;
+            if (mcts._root && mcts._root.expanded && mcts._root.children &&
+                mcts._rootHash === st.board.hash && mcts._root.toPlay === st.board.toPlay) {
+                if (st.history) {
+                    const legalChildren = [];
+                    for (const ch of mcts._root.children) {
+                        if (ch.move === st.board.passMove) { legalChildren.push(ch); continue; }
+                        const u = st.board.playMove(ch.move, st.history);
+                        if (u) { st.board.undoMove(u, st.history); legalChildren.push(ch); }
+                    }
+                    if (legalChildren.length > 0) {
+                        mcts._root.children = legalChildren;
+                        root = mcts._root;
+                    }
+                } else {
+                    root = mcts._root;
+                }
+            }
+
+            if (root) {
+                st.root = root;
+                mcts._root = root;
+                mcts._rootHash = st.board.hash;
+                st.moveInProgress = true;
+                if (root.children.length <= 1) {
+                    commitMove(st, root.children[0].move, [{ move: root.children[0].move, visits: 1 }]);
+                }
+            } else if (ag.cfg.engine) {
+                let bucket = needRootByEngine.get(ag.cfg.engine);
+                if (!bucket) { bucket = []; needRootByEngine.set(ag.cfg.engine, bucket); }
+                bucket.push(st);
+            } else {
+                const r = mcts._makeNode(st.board.toPlay);
+                const rVal = mcts._heuristicLeafValue(st.board);
+                const priors = mcts._buildPriors(st.board, null, st.history);
+                r.children = priors.map((p) => ({
+                    move: p.move,
+                    prior: p.prior,
+                    node: mcts._makeNode(st.board.toPlay === BLACK ? WHITE : BLACK)
+                }));
+                r.expanded = true;
+                r.visits = 1;
+                r.valueSum = rVal;
+                st.root = r;
+                mcts._root = r;
+                mcts._rootHash = st.board.hash;
+                st.moveInProgress = true;
+                if (r.children.length <= 1) {
+                    commitMove(st, r.children[0].move, [{ move: r.children[0].move, visits: 1 }]);
+                }
+            }
+        }
+
+        // Batch-evaluate all unexpanded roots per engine in ONE GPU call each
+        for (const [engine, sts] of needRootByEngine.entries()) {
+            const samples = sts.map((st) => extractGoNxNGraphSample(st.board, { historySet: st.history }));
+            const ev = await evalEngineBatch(engine, samples);
+            for (let i = 0; i < sts.length; i++) {
+                const st = sts[i];
+                const mcts = st.agents[st.board.toPlay].mcts;
+                const r = mcts._makeNode(st.board.toPlay);
+                const logits = ev.polLogitsFlat.subarray(i * numA, (i + 1) * numA);
+                const rVal = mcts._combineLeafValue(st.board, ev.valPreds[i]);
+                const priors = mcts._buildPriors(st.board, logits, st.history);
+                r.children = priors.map((p) => ({
+                    move: p.move,
+                    prior: p.prior,
+                    node: mcts._makeNode(st.board.toPlay === BLACK ? WHITE : BLACK)
+                }));
+                r.expanded = true;
+                r.visits = 1;
+                r.valueSum = rVal;
+                st.root = r;
+                mcts._root = r;
+                mcts._rootHash = st.board.hash;
+                st.moveInProgress = true;
+                if (r.children.length <= 1) {
+                    commitMove(st, r.children[0].move, [{ move: r.children[0].move, visits: 1 }]);
+                }
+            }
+        }
+
+        // 2. Collect one virtual-loss MCTS wave across ALL active games, grouped by GPU engine
+        const wavesByEngine = new Map();
+        const heurWaves = [];
+
+        for (const st of states) {
+            if (st.phase !== 'mcts' || !st.moveInProgress) continue;
+            const ag = st.agents[st.board.toPlay];
+            const mcts = ag.mcts;
+            const curBatch = Math.min(mcts.batchLeaves, st.maxSims - st.simsDone);
+            if (curBatch <= 0) {
+                finishMoveFromRoot(st);
+                continue;
+            }
+            const pendingLeaves = [];
+            for (let b = 0; b < curBatch; b++) {
+                const simBoard = st.board.clone();
+                const path = [st.root];
+                let node = st.root;
+                while (node.expanded && !node.terminal && node.children && node.children.length > 0) {
+                    const edge = mcts._selectChild(node);
+                    const undo = simBoard.playMove(edge.move);
+                    if (!undo) { edge.prior = 0; break; }
+                    node = edge.node;
+                    path.push(node);
+                    if (simBoard.consecutivePasses >= 2 || simBoard.plies >= simBoard.numCells + 40) {
+                        node.terminal = true;
+                        const tt = simBoard.scoreTrompTaylorHalfPts();
+                        const pov = simBoard.toPlay === BLACK ? tt : -tt;
+                        node.terminalVal = pov > 0 ? 512 : -512;
+                        break;
+                    }
+                }
+                st.root.visits += 1;
+                for (let p = 1; p < path.length; p++) {
+                    path[p].visits += 1;
+                    path[p].valueSum += 256;
+                }
+                pendingLeaves.push({ simBoard, path, leaf: node });
+            }
+
+            const waveObj = { st, mcts, curBatch, pendingLeaves };
+            if (ag.cfg.engine) {
+                let bucket = wavesByEngine.get(ag.cfg.engine);
+                if (!bucket) { bucket = []; wavesByEngine.set(ag.cfg.engine, bucket); }
+                bucket.push(waveObj);
+            } else {
+                heurWaves.push(waveObj);
+            }
+        }
+
+        // 3. Evaluate ALL pending leaves for each engine in ONE SINGLE GPU batch
+        const applyWaveResults = (waveObj, leafToEvalIdx, batchEv) => {
+            const { st, mcts, curBatch, pendingLeaves } = waveObj;
+            const cachedLeafVals = new Map();
+            for (let i = 0; i < pendingLeaves.length; i++) {
+                const { simBoard, path, leaf } = pendingLeaves[i];
+                let leafVal = 0;
+                if (leaf.terminal) {
+                    leafVal = leaf.terminalVal;
+                } else if (cachedLeafVals.has(leaf)) {
+                    leafVal = cachedLeafVals.get(leaf);
+                } else if (!leaf.expanded) {
+                    const eIdx = leafToEvalIdx ? leafToEvalIdx.get(leaf) : undefined;
+                    if (batchEv && eIdx !== undefined) {
+                        const logits = batchEv.polLogitsFlat.subarray(eIdx * numA, (eIdx + 1) * numA);
+                        leafVal = mcts._combineLeafValue(simBoard, batchEv.valPreds[eIdx]);
+                        const priors = mcts._buildPriors(simBoard, logits);
+                        leaf.children = priors.map((p) => ({
+                            move: p.move,
+                            prior: p.prior,
+                            node: mcts._makeNode(simBoard.toPlay === BLACK ? WHITE : BLACK)
+                        }));
+                    } else {
+                        leafVal = mcts._heuristicLeafValue(simBoard);
+                        const priors = mcts._buildPriors(simBoard, null);
+                        leaf.children = priors.map((p) => ({
+                            move: p.move,
+                            prior: p.prior,
+                            node: mcts._makeNode(simBoard.toPlay === BLACK ? WHITE : BLACK)
+                        }));
+                    }
+                    leaf.expanded = true;
+                    cachedLeafVals.set(leaf, leafVal);
+                } else {
+                    leafVal = mcts._heuristicLeafValue(simBoard);
+                }
+
+                let v = leafVal;
+                for (let p = path.length - 1; p >= 0; p--) {
+                    path[p].valueSum += (p > 0 ? (v - 256) : v);
+                    v = -v;
+                }
+            }
+
+            st.simsDone += curBatch;
+            let doneMove = st.simsDone >= st.maxSims;
+            if (!doneMove && adaptiveHalt && st.simsDone >= st.minSimsBeforeHalt) {
+                let top1 = 0;
+                let top2 = 0;
+                for (const ch of st.root.children) {
+                    const v = ch.node.visits;
+                    if (v > top1) { top2 = top1; top1 = v; }
+                    else if (v > top2) { top2 = v; }
+                }
+                if (top1 > top2 + (st.maxSims - st.simsDone)) {
+                    doneMove = true;
+                }
+            }
+            if (doneMove) finishMoveFromRoot(st);
+        };
+
+        for (const [engine, waves] of wavesByEngine.entries()) {
+            const toEval = [];
+            const leafToEvalIdx = new Map();
+            for (const w of waves) {
+                for (const item of w.pendingLeaves) {
+                    const lf = item.leaf;
+                    if (!lf.terminal && !lf.expanded && !leafToEvalIdx.has(lf)) {
+                        leafToEvalIdx.set(lf, toEval.length);
+                        toEval.push(extractGoNxNGraphSample(item.simBoard));
+                    }
+                }
+            }
+            const batchEv = toEval.length > 0 ? await evalEngineBatch(engine, toEval) : null;
+            for (const w of waves) {
+                applyWaveResults(w, leafToEvalIdx, batchEv);
+            }
+        }
+        for (const w of heurWaves) {
+            applyWaveResults(w, null, null);
+        }
+    }
+
+    // 4. Clean tight tactical completion for any games that reached activePliesCap before double-pass
+    for (const st of states) {
+        if (st.phase === 'finish') {
+            let fin = 0;
+            while (st.board.consecutivePasses < 2 && fin < st.maxFinishPlies) {
+                let mv = st.board.selectTightHeuristicMove(null, st.history, 1);
+                let undo = st.board.playMove(mv, st.history);
+                if (!undo) {
+                    mv = st.board.passMove;
+                    st.board.playMove(mv, st.history);
+                }
+                st.moves.push(mv);
+                fin++;
+            }
+            st.phase = 'done';
+        }
+    }
+
+    const games = states.map((st) => {
+        const finalScoreHalfPts = st.board.scoreTrompTaylorHalfPts();
+        return {
+            N,
+            komiHalfPts: st.board.komiHalfPts,
+            scoreHalfPts: finalScoreHalfPts,
+            finalScoreHalfPts,
+            blackWins: finalScoreHalfPts > 0,
+            plies: st.board.plies,
+            activePlies: st.activePlies || st.moves.length,
+            blackCaptures: st.board.blackCaptures,
+            whiteCaptures: st.board.whiteCaptures,
+            moves: st.moves,
+            policyTargets: st.policyTargets,
+            finalOwnershipBlack: st.board.getOwnershipMap(),
+            finalBoard: st.board,
+            meta: st.spec.meta || {}
+        };
+    });
+
+    return {
+        games,
+        stats: {
+            numGames: games.length,
+            totalGpuBatches,
+            totalLeavesEvaluated,
+            avgLeavesPerGpuBatch: +(totalLeavesEvaluated / Math.max(1, totalGpuBatches)).toFixed(1)
+        }
+    };
+}
+

@@ -1175,9 +1175,11 @@ export class GoldenGraphWebGPUEngine {
         const actL = this._computeActLayout(N, L.D, numHops, B, cfg.maxEvalChunk ?? null);
 
         const b = this._buffers;
-        for (const k of ['topoBuf', 'actBuf', 'dsTrainBuf', 'dsValBuf', 'dsTestBuf']) {
+        for (const k of ['topoBuf', 'actBuf', 'dsTrainBuf', 'dsValBuf', 'dsTestBuf', 'inferDsBuf', 'readPolBuf', 'readValBuf']) {
             if (b[k]?.destroy) b[k].destroy();
+            b[k] = null;
         }
+        b.bgInfer = null;
         // Zero remainders cleanly when switching board scale
         dev.queue.writeBuffer(b.remBuf, 0, new Int32Array(L.totalWeights));
 
@@ -1215,6 +1217,10 @@ export class GoldenGraphWebGPUEngine {
         this._buffers = {
             ...b,
             topoBuf, actBuf, dsTrainBuf, dsValBuf, dsTestBuf,
+            inferDsBuf: null,
+            bgInfer: null,
+            readPolBuf: null,
+            readValBuf: null,
             bgTrain: makeBg(dsTrainBuf),
             bgVal: makeBg(dsValBuf),
             bgTest: makeBg(dsTestBuf),
@@ -1358,6 +1364,16 @@ export class GoldenGraphWebGPUEngine {
         await dev.queue.onSubmittedWorkDone();
     }
 
+    applyHyperparams(patch = {}) {
+        const mutableKeys = [
+            'polMargin', 'valWeight', 'gradDivHeadOrd', 'gradDivMpOrd', 'gradDivInOrd',
+            'stepCapHead', 'stepCapMp', 'stepCapIn', 'dirtySlots', 'maxWeightOrd'
+        ];
+        for (const k of mutableKeys) {
+            if (patch[k] !== undefined) this.config[k] = patch[k];
+        }
+    }
+
     async inferBatch(customSamples) {
         const dev = this.device;
         const L = this._layout;
@@ -1366,16 +1382,21 @@ export class GoldenGraphWebGPUEngine {
         if (M === 0) return { polLogitsFlat: new Int32Array(0), valPreds: new Int32Array(0), inferMs: 0 };
 
         const dsData = packGraphDataset(customSamples, L.N);
-        const tempDs = dev.createBuffer({
-            size: Math.max(16, dsData.byteLength),
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        dev.queue.writeBuffer(tempDs, 0, dsData);
-        const tempBg = b.makeBg(tempDs);
+        const needBytes = Math.max(16, (dsData.byteLength + 15) & ~15);
+        if (!b.inferDsBuf || b.inferDsBuf.size < needBytes) {
+            if (b.inferDsBuf?.destroy) b.inferDsBuf.destroy();
+            b.inferDsBuf = dev.createBuffer({
+                size: needBytes,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+            });
+            b.bgInfer = b.makeBg(b.inferDsBuf);
+        }
+        dev.queue.writeBuffer(b.inferDsBuf, 0, dsData);
+        return this._runEvalPass(b.bgInfer, M);
+    }
 
-        const res = await this._runEvalPass(tempBg, M);
-        tempDs.destroy();
-        return res;
+    async evaluateBatch(customSamples) {
+        return this.inferBatch(customSamples);
     }
 
     async evaluate(split = 'test') {
@@ -1439,9 +1460,20 @@ export class GoldenGraphWebGPUEngine {
 
         const polLogitsFlat = new Int32Array(totalSamples * A);
         const valPreds = new Int32Array(totalSamples);
-        const readPol = dev.createBuffer({ size: chunkMax * A * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        const readVal = dev.createBuffer({ size: chunkMax * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        const ringHost = new Uint32Array((32 * PARAMS_SLOT_BYTES) / 4);
+        const needPolBytes = Math.max(16, chunkMax * A * 4);
+        const needValBytes = Math.max(16, chunkMax * 4);
+        if (!b.readPolBuf || b.readPolBuf.size < needPolBytes) {
+            if (b.readPolBuf?.destroy) b.readPolBuf.destroy();
+            b.readPolBuf = dev.createBuffer({ size: needPolBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        }
+        if (!b.readValBuf || b.readValBuf.size < needValBytes) {
+            if (b.readValBuf?.destroy) b.readValBuf.destroy();
+            b.readValBuf = dev.createBuffer({ size: needValBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        }
+        const readPol = b.readPolBuf;
+        const readVal = b.readValBuf;
+        if (!this._evalRingHost) this._evalRingHost = new Uint32Array((32 * PARAMS_SLOT_BYTES) / 4);
+        const ringHost = this._evalRingHost;
 
         const t0 = performance.now();
         for (let start = 0; start < totalSamples; start += chunkMax) {
@@ -1492,8 +1524,6 @@ export class GoldenGraphWebGPUEngine {
             readVal.unmap();
         }
         const inferMs = performance.now() - t0;
-        readPol.destroy();
-        readVal.destroy();
         return { polLogitsFlat, valPreds, inferMs };
     }
 
@@ -1676,7 +1706,10 @@ export class GoldenGraphWebGPUEngine {
     releaseBuffers() {
         const b = this._buffers;
         if (b) {
-            for (const k of ['topoBuf', 'wPackedBuf', 'wValBuf', 'remBuf', 'actBuf', 'paramsRingBuf', 'dsTrainBuf', 'dsValBuf', 'dsTestBuf']) {
+            for (const k of [
+                'topoBuf', 'wPackedBuf', 'wValBuf', 'remBuf', 'actBuf', 'paramsRingBuf',
+                'dsTrainBuf', 'dsValBuf', 'dsTestBuf', 'inferDsBuf', 'readPolBuf', 'readValBuf'
+            ]) {
                 if (b[k]?.destroy) b[k].destroy();
             }
         }
