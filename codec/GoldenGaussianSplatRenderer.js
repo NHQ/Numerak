@@ -997,7 +997,8 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
     r_px_est = (((s.radius * FOCAL) / vz_est) * half_h) / ONE;
   }
 
-  if (u.enable_subduct_lod == 1u && tier == 1u && r_px_est >= u.lod_px_thresh) {
+  let lod_thresh_eff: i32 = max(5, (u.lod_px_thresh * i32(u.height)) / 480);
+  if (u.enable_subduct_lod == 1u && tier == 1u && r_px_est >= lod_thresh_eff) {
     // Construct an orthogonal surface tangent T perpendicular to normal N
     var tx: i32 = -nz;
     var ty: i32 = 0;
