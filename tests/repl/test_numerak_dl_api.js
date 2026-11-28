@@ -20,11 +20,12 @@ assert.throws(
   () => math.goldenBoltzmann(64, 128, { backend: 'webgpu' }),
   /reserved for upcoming MWN WebGPU kernels/
 );
+assert.equal(new GoldenBoltzmann(64, 128, { backend: 'webgpu' }).backend, 'webgpu');
 assert.throws(
-  () => new GoldenBoltzmann(64, 128, { backend: 'webgpu' }),
-  /not yet registered/
+  () => new GoldenBoltzmann(64, 128, { backend: 'quantum' }),
+  /is not supported/
 );
-console.log('[PASS 1] Backend option validated (`cpu` active, `webgpu` cleanly reserved for MWN kernels).');
+console.log('[PASS 1] Backend option validated (`cpu` & `webgpu` active on GoldenBoltzmann; invalid backend rejected).');
 
 // 2. Golden Sigmoid & Golden-KAN Spline API
 const sig0 = math.goldenSigmoid(0);
