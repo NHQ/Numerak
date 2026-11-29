@@ -171,7 +171,8 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
  */
 export function ingestVoxelVolumeToGoldenSplats(volume, {
   superductThreshold = 26,
-  cullInterior = true
+  cullInterior = true,
+  vertexStretchCore = false
 } = {}) {
   const D = volume.dim | 0;
   const data = volume.data;
@@ -184,6 +185,7 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
   };
 
   const activeMask = new Uint8Array(D * D * D);
+  const interiorMask = new Uint8Array(D * D * D);
   const normals = new Int16Array(D * D * D * 3);
 
   for (let z = 0; z < D; z++) {
@@ -201,8 +203,9 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
         const zm = densAt(x, y, z - 1);
         const zp = densAt(x, y, z + 1);
 
-        if (cullInterior && dens >= 235 && xm >= 235 && xp >= 235 && ym >= 235 && yp >= 235 && zm >= 235 && zp >= 235) {
-          continue;
+        if (dens >= 235 && xm >= 235 && xp >= 235 && ym >= 235 && yp >= 235 && zm >= 235 && zp >= 235) {
+          interiorMask[idx] = 1;
+          if (cullInterior || vertexStretchCore) continue;
         }
 
         activeMask[idx] = 1;
@@ -238,6 +241,113 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
   // opacity scales by 32/D to keep integrated optical depth invariant across 32^3, 48^3, and 64^3!
   const volScale = Math.min(1.0, Math.sqrt(32 / D));
 
+  if (vertexStretchCore) {
+    // 1. Sparse Vertex/Crease + BCC Stretched Surface Skin: keep sharp polyhedral vertices/edges
+    //    plus a 1-in-4 Body-Centered Cubic (BCC) anchor lattice stretched 2.3x along the tangent plane!
+    const invOne2 = 1 / (GOLDEN_SPLAT_ONE * GOLDEN_SPLAT_ONE);
+    for (let z = 0; z < D; z++) {
+      for (let y = 0; y < D; y++) {
+        for (let x = 0; x < D; x++) {
+          const idx = (z * D + y) * D + x;
+          if (!activeMask[idx]) continue;
+          const off = idx * VOXEL_CHANNELS;
+          const d = data[off + 3];
+          if (d < 225) continue; // Volumetrics handled below via normal superduction
+          consumed[idx] = 1;
+
+          const mnx = normals[idx * 3 + 0], mny = normals[idx * 3 + 1], mnz = normals[idx * 3 + 2];
+          let minDot = 1.0;
+          let surfNeighbors = 0;
+          const nbs = [
+            [x - 1, y, z], [x + 1, y, z],
+            [x, y - 1, z], [x, y + 1, z],
+            [x, y, z - 1], [x, y, z + 1]
+          ];
+          for (let k = 0; k < 6; k++) {
+            const nxCell = nbs[k][0], nyCell = nbs[k][1], nzCell = nbs[k][2];
+            if (nxCell < 0 || nxCell >= D || nyCell < 0 || nyCell >= D || nzCell < 0 || nzCell >= D) continue;
+            const nIdx = (nzCell * D + nyCell) * D + nxCell;
+            if (activeMask[nIdx] && data[nIdx * VOXEL_CHANNELS + 3] >= 225) {
+              surfNeighbors++;
+              const dot = (mnx * normals[nIdx * 3 + 0] + mny * normals[nIdx * 3 + 1] + mnz * normals[nIdx * 3 + 2]) * invOne2;
+              if (dot < minDot) minDot = dot;
+            }
+          }
+          const isVertexOrCrease = minDot < 0.32 || surfNeighbors === 0;
+          const onSparseAnchor = ((x * 3 + y * 5 + z * 7) % 6) === 0;
+          if (!isVertexOrCrease && !onSparseAnchor) continue;
+
+          const stretchScale = isVertexOrCrease ? 1.95 : 2.65;
+          splats.push({
+            wx: Math.round((x - half) * cellWorld),
+            wy: Math.round((y - half) * cellWorld),
+            wz: Math.round((z - half) * cellWorld),
+            radius: Math.round(cellWorld * stretchScale),
+            r: data[off + 0],
+            g: data[off + 1],
+            b: data[off + 2],
+            opacity: GOLDEN_SPLAT_ONE,
+            emissive: data[off + 4],
+            roughness: data[off + 5],
+            nx: mnx,
+            ny: mny,
+            nz: mnz,
+            aniso: 1,
+            tier: 0,
+            coreVib: 0
+          });
+        }
+      }
+    }
+
+    // 2. Thick Vibrating Interior Core: 4x4x4 superducted deep-interior mass blobs
+    for (let bz = 0; bz < D; bz += 4) {
+      for (let by = 0; by < D; by += 4) {
+        for (let bx = 0; bx < D; bx += 4) {
+          let count = 0;
+          let rSum = 0, gSum = 0, bSum = 0, eSum = 0;
+          let cxSum = 0, cySum = 0, czSum = 0;
+          for (let dz = 0; dz < 4 && bz + dz < D; dz++) {
+            for (let dy = 0; dy < 4 && by + dy < D; dy++) {
+              for (let dx = 0; dx < 4 && bx + dx < D; dx++) {
+                const x = bx + dx, y = by + dy, z = bz + dz;
+                const idx = (z * D + y) * D + x;
+                if (!interiorMask[idx]) continue;
+                const off = idx * VOXEL_CHANNELS;
+                count++;
+                rSum += data[off + 0];
+                gSum += data[off + 1];
+                bSum += data[off + 2];
+                eSum += data[off + 4];
+                cxSum += x; cySum += y; czSum += z;
+              }
+            }
+          }
+          if (count >= 6) {
+            splats.push({
+              wx: Math.round(((cxSum / count) - half) * cellWorld),
+              wy: Math.round(((cySum / count) - half) * cellWorld),
+              wz: Math.round(((czSum / count) - half) * cellWorld),
+              radius: Math.round(cellWorld * 3.35),
+              r: clamp(Math.round((rSum / count) * 0.94), 0, 255),
+              g: clamp(Math.round((gSum / count) * 0.90), 0, 255),
+              b: clamp(Math.round((bSum / count) * 0.96), 0, 255),
+              opacity: Math.round(GOLDEN_SPLAT_ONE * 0.88),
+              emissive: clamp(Math.round((eSum / count) + 38), 0, 255),
+              roughness: 180,
+              nx: 0,
+              ny: GOLDEN_SPLAT_ONE,
+              nz: 0,
+              aniso: 0,
+              tier: 1,
+              coreVib: 1
+            });
+          }
+        }
+      }
+    }
+  }
+
   if (superductThreshold > 0) {
     for (let bz = 0; bz + 1 < D; bz += 2) {
       for (let by = 0; by + 1 < D; by += 2) {
@@ -255,7 +365,7 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
               for (let dx = 0; dx < 2; dx++) {
                 const x = bx + dx, y = by + dy, z = bz + dz;
                 const idx = (z * D + y) * D + x;
-                if (!activeMask[idx]) continue;
+                if (!activeMask[idx] || consumed[idx]) continue;
                 const off = idx * VOXEL_CHANNELS;
                 const r = data[off], g = data[off + 1], b = data[off + 2];
                 const d = data[off + 3], e = data[off + 4], ro = data[off + 5];
@@ -475,7 +585,7 @@ export function encodeGoldenGaussianWire(ingested, {
     const eq = Math.max(0, quantxIndex(clamp(s.emissive / 256, 0, 0.999999), Math.max(4, p >> 1)));
     const nIdx = quantizeNormalIdx(s.nx, s.ny, s.nz, normBook);
     const roughQ2 = clamp(Math.round((s.roughness ?? 128) / 64), 0, 3);
-    const flags = (posHalfCoset << 5) | (colHalfCoset << 4) | (roughQ2 << 2) | ((s.tier & 1) << 1) | (s.aniso & 1);
+    const flags = ((s.coreVib ? 1 : 0) << 6) | (posHalfCoset << 5) | (colHalfCoset << 4) | (roughQ2 << 2) | ((s.tier & 1) << 1) | (s.aniso & 1);
 
     const base = i * SYMS_PER_SPLAT;
     streamSyms[base + 0] = qx - prevX;
@@ -581,6 +691,9 @@ export function decodeGoldenGaussianWire(packet, {
     const colOff = (useH4Lattice && ((flags >> 4) & 1)) ? 0.5 : 0;
     const nVec = normBook[nIdx];
     const roughQ2 = (flags >> 2) & 3;
+    const isAniso = flags & 1;
+    const isCoreVib = (flags >> 6) & 1;
+    const rawOp = clamp(Math.round(dequantxFractional(oq + colOff, p) * GOLDEN_SPLAT_ONE), 48, GOLDEN_SPLAT_ONE);
 
     splats[i] = {
       wx: Math.round((qx + posOff) * posStep - bound),
@@ -590,14 +703,15 @@ export function decodeGoldenGaussianWire(packet, {
       r: clamp(Math.round(dequantxFractional(rq + colOff, p) * 255), 0, 255),
       g: clamp(Math.round(dequantxFractional(gq + colOff, p) * 255), 0, 255),
       b: clamp(Math.round(dequantxFractional(bq + colOff, p) * 255), 0, 255),
-      opacity: clamp(Math.round(dequantxFractional(oq + colOff, p) * GOLDEN_SPLAT_ONE), 48, GOLDEN_SPLAT_ONE),
+      opacity: (isAniso && oq >= p - 2) ? GOLDEN_SPLAT_ONE : rawOp,
       emissive: eq === 0 ? 0 : clamp(Math.round(dequantxMid(eq, emisP) * 255), 0, 255),
       roughness: roughQ2 * 64 + 28,
       nx: nVec[0],
       ny: nVec[1],
       nz: nVec[2],
-      aniso: flags & 1,
-      tier: (flags >> 1) & 1
+      aniso: isAniso,
+      tier: (flags >> 1) & 1,
+      coreVib: isCoreVib
     };
   }
 
@@ -779,7 +893,7 @@ export function packSplatsForGPU(splats) {
     const nx8 = clamp(Math.round((s.nx * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
     const ny8 = clamp(Math.round((s.ny * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
     const nz8 = clamp(Math.round((s.nz * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
-    const flags8 = ((s.tier & 1) << 1) | (s.aniso & 1);
+    const flags8 = ((s.coreVib ? 1 : 0) << 2) | ((s.tier & 1) << 1) | (s.aniso & 1);
     u32[off + 6] = (nx8 | (ny8 << 8) | (nz8 << 16) | (flags8 << 24)) >>> 0;
     buf[off + 7] = s.roughness | 0;
   }
@@ -833,10 +947,10 @@ struct RenderUniforms {
   band_res: u32,            // 1..252 Base-Phi gLog sub-band resolution
   bg_mode: u32,
   hybrid_mode: u32,         // 1=Analytical Crisp Raytrace + Volumetric Golden Diffusion
-  scene_id: u32,            // 0=temple_aurora, 1=crystal_nebula, 2=torus_reactor
+  scene_phase_pack: u32,    // bits 0..7=scene_id, bits 8..17=seed_phase (0..1023)
   bell_freq: i32,           // 0..48 Ringing Golden-Bell radial oscillator frequency
   bell_amp: i32,            // 0..2584 Ringing Golden-Bell amplitude & negative side-lobe gain
-  seed_phase: i32,          // 0..1023 integer phase
+  bell_delta: i32,          // -160..+200 radial center offset for Ringing Golden-Bell
 };
 
 struct InputSplat {
@@ -1085,52 +1199,63 @@ fn intersect_aabb(
   return vec4<i32>(t_near, nx, ny, nz);
 }
 
+// Cancellation-free 1x world-unit closest-approach ray-sphere intersection:
+// eliminates >>3 quantization and b^2 - c truncation fuzz on silhouettes & normals!
 fn intersect_sphere(
   rox: i32, roy: i32, roz: i32,
   rdx: i32, rdy: i32, rdz: i32,
   cx: i32, cy: i32, cz: i32, rad: i32
 ) -> i32 {
-  let ox: i32 = (rox - cx) >> 3;
-  let oy: i32 = (roy - cy) >> 3;
-  let oz: i32 = (roz - cz) >> 3;
-  let rs: i32 = rad >> 3;
-  let b_half: i32 = (ox * rdx + oy * rdy + oz * rdz) / ONE;
-  let c_val: i32 = ox * ox + oy * oy + oz * oz - rs * rs;
-  let disc: i32 = b_half * b_half - c_val;
+  let ox: i32 = rox - cx;
+  let oy: i32 = roy - cy;
+  let oz: i32 = roz - cz;
+  let t_ca: i32 = -dot_fp(ox, oy, oz, rdx, rdy, rdz);
+  if (t_ca + rad <= 120 || t_ca > 90000) { return -1; }
+  let px: i32 = ox + (rdx * t_ca) / ONE;
+  let py: i32 = oy + (rdy * t_ca) / ONE;
+  let pz: i32 = oz + (rdz * t_ca) / ONE;
+  if (abs(px) > rad + 32 || abs(py) > rad + 32 || abs(pz) > rad + 32) { return -1; }
+  let d2: i32 = px * px + py * py + pz * pz;
+  let disc: i32 = rad * rad - d2;
   if (disc < 0) { return -1; }
-  let root: i32 = i32(isqrt_u32(u32(disc)));
-  let t0: i32 = (-b_half - root) << 3;
+  let thc: i32 = i32(isqrt_u32(u32(disc)));
+  let t0: i32 = t_ca - thc;
   if (t0 > 120) { return t0; }
-  let t1: i32 = (-b_half + root) << 3;
+  let t1: i32 = t_ca + thc;
   return select(-1, t1, t1 > 120);
 }
 
+// Cancellation-free 2D XZ cross-product / closest-approach cylinder intersection at full 1x precision:
+// zero i32 overflow at any zoom AND zero b_half^2 staircase fuzz on fluted marble columns!
 fn intersect_cylinder_y(
   rox: i32, roy: i32, roz: i32,
   rdx: i32, rdy: i32, rdz: i32,
   cx: i32, cz: i32, rad: i32, y_min: i32, y_max: i32
 ) -> vec4<i32> {
-  var best_t: i32 = 999999;
+  var best_t: i32 = 90000;
   var bnx: i32 = 0; var bny: i32 = 0; var bnz: i32 = 0;
 
-  // Side wall quadratic in XZ (shifted >> 3 for overflow immunity)
-  let ox: i32 = (rox - cx) >> 3;
-  let oz: i32 = (roz - cz) >> 3;
-  let rs: i32 = rad >> 3;
-  let a_q: i32 = (rdx * rdx + rdz * rdz) / ONE;
-  if (a_q > 16) {
-    let b_half: i32 = (ox * rdx + oz * rdz) / ONE;
-    let c_val: i32 = ox * ox + oz * oz - rs * rs;
-    let disc: i32 = b_half * b_half - (a_q * c_val) / ONE;
-    if (disc >= 0) {
-      let root: i32 = i32(isqrt_u32(u32(disc)));
-      let t_cand: i32 = (((-b_half - root) * ONE) / a_q) << 3;
+  let ox: i32 = rox - cx;
+  let oz: i32 = roz - cz;
+  let d2_xz: i32 = rdx * rdx + rdz * rdz;
+  if (d2_xz > 4096) {
+    let d_xz: i32 = max(1, i32(isqrt_u32(u32(d2_xz))));
+    let ox_q: i32 = ox / d_xz; let ox_r: i32 = ox - ox_q * d_xz;
+    let oz_q: i32 = oz / d_xz; let oz_r: i32 = oz - oz_q * d_xz;
+    let cross_q: i32 = ox_q * rdz - oz_q * rdx + (ox_r * rdz - oz_r * rdx) / d_xz;
+    if (abs(cross_q) <= rad) {
+      let disc: i32 = rad * rad - cross_q * cross_q;
+      let thc_xz: i32 = i32(isqrt_u32(u32(max(0, disc))));
+      let s_ca: i32 = -(ox_q * rdx + oz_q * rdz + (ox_r * rdx + oz_r * rdz) / d_xz);
+      let t0_cand: i32 = safe_div_fp(s_ca - thc_xz, d_xz);
+      let t1_cand: i32 = safe_div_fp(s_ca + thc_xz, d_xz);
+      let t_cand: i32 = select(t1_cand, t0_cand, t0_cand > 120);
       if (t_cand > 120 && t_cand < best_t) {
         let hy: i32 = roy + (rdy * t_cand) / ONE;
         if (hy >= y_min && hy <= y_max) {
           best_t = t_cand;
-          let hx: i32 = rox + (rdx * t_cand) / ONE - cx;
-          let hz: i32 = roz + (rdz * t_cand) / ONE - cz;
+          let hx: i32 = ox + (rdx * t_cand) / ONE;
+          let hz: i32 = oz + (rdz * t_cand) / ONE;
           bnx = (hx * ONE) / max(1, rad);
           bny = 0;
           bnz = (hz * ONE) / max(1, rad);
@@ -1138,15 +1263,15 @@ fn intersect_cylinder_y(
       }
     }
   }
-  // Top & bottom caps
+  // Top & bottom caps at full 1x precision
   if (abs(rdy) >= 8) {
     for (var cap: i32 = 0; cap < 2; cap = cap + 1) {
       let y_plane: i32 = select(y_min, y_max, cap == 1);
       let tc: i32 = safe_div_fp(y_plane - roy, rdy);
       if (tc > 120 && tc < best_t) {
-        let hx: i32 = (rox + (rdx * tc) / ONE - cx) >> 3;
-        let hz: i32 = (roz + (rdz * tc) / ONE - cz) >> 3;
-        if (hx * hx + hz * hz <= rs * rs) {
+        let hx: i32 = ox + (rdx * tc) / ONE;
+        let hz: i32 = oz + (rdz * tc) / ONE;
+        if (abs(hx) <= rad && abs(hz) <= rad && hx * hx + hz * hz <= rad * rad) {
           best_t = tc;
           bnx = 0;
           bny = select(-ONE, ONE, cap == 1);
@@ -1155,7 +1280,7 @@ fn intersect_cylinder_y(
       }
     }
   }
-  if (best_t >= 999999) { return vec4<i32>(-1, 0, 0, 0); }
+  if (best_t >= 90000) { return vec4<i32>(-1, 0, 0, 0); }
   return vec4<i32>(best_t, bnx, bny, bnz);
 }
 
@@ -1294,7 +1419,7 @@ fn raytrace_analytical(
     let rx_raw: i32 = (sx * u.right_x + sy * u.up_x + FOCAL * u.fwd_x) / ONE;
     let ry_raw: i32 = (sx * u.right_y + sy * u.up_y + FOCAL * u.fwd_y) / ONE;
     let rz_raw: i32 = (sx * u.right_z + sy * u.up_z + FOCAL * u.fwd_z) / ONE;
-    let r_len: i32 = max(1, i32(isqrt_u32(u32((rx_raw >> 2) * (rx_raw >> 2) + (ry_raw >> 2) * (ry_raw >> 2) + (rz_raw >> 2) * (rz_raw >> 2)))) << 2);
+    let r_len: i32 = max(1, i32(isqrt_u32(u32(rx_raw * rx_raw + ry_raw * ry_raw + rz_raw * rz_raw))));
     let rdx: i32 = (rx_raw * ONE) / r_len;
     let rdy: i32 = (ry_raw * ONE) / r_len;
     let rdz: i32 = (rz_raw * ONE) / r_len;
@@ -1309,8 +1434,10 @@ fn raytrace_analytical(
     var mat_r: i32 = 200; var mat_g: i32 = 200; var mat_b: i32 = 200;
     var mat_emis: i32 = 0; var mat_rough: i32 = 128;
     var prim_id: i32 = -1;
+    let scene_id: u32 = u.scene_phase_pack & 255u;
+    let seed_phase: i32 = i32((u.scene_phase_pack >> 8u) & 1023u);
 
-    if (u.scene_id == 0u) {
+    if (scene_id == 0u) {
       // 1. Lower stepped marble plinth
       let b1: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4250, -5060, -4250), vec3<i32>(4250, -2631, 4250));
       if (b1.x > 0 && b1.x < best_t) {
@@ -1389,7 +1516,7 @@ fn raytrace_analytical(
         let lit = shade_analytical_point(wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz, mat_r, mat_g, mat_b, mat_emis, mat_rough, shadow);
         final_r = lit.x; final_g = lit.y; final_b = lit.z;
       }
-    } else if (u.scene_id == 1u) {
+    } else if (scene_id == 1u) {
       // Exact 24-facet sapphire-emerald crystal polytope
       let cr: vec4<i32> = intersect_24facet_crystal(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz);
       if (cr.x > 0) {
@@ -1397,7 +1524,7 @@ fn raytrace_analytical(
         let wx: i32 = u.cam_x + (rdx * best_t) / ONE;
         let wy: i32 = u.cam_y + (rdy * best_t) / ONE;
         let wz: i32 = u.cam_z + (rdz * best_t) / ONE;
-        let ph: i32 = ((wx * 4 - wy * 3 + wz * 4) * 163) / SCENE_SCALE + u.seed_phase;
+        let ph: i32 = ((wx * 4 - wy * 3 + wz * 4) * 163) / SCENE_SCALE + seed_phase;
         let band: i32 = (ONE + icos_1024(ph)) >> 1; // 0..ONE
         mat_r = 52 + (82 * band) / ONE;
         mat_g = 172 + (74 * band) / ONE;
@@ -1446,7 +1573,7 @@ fn raytrace_analytical(
           let s2: i32 = (2 * c_th * s_th) / ONE;
           let c6: i32 = (c2 * ((4 * ((c2 * c2) / ONE) - 3 * ONE))) / ONE;
           let s6: i32 = (s2 * ((3 * ONE - 4 * ((s2 * s2) / ONE)))) / ONE;
-          let rot6: i32 = (c6 * icos_1024(u.seed_phase) - s6 * isin_1024(u.seed_phase)) / ONE;
+          let rot6: i32 = (c6 * icos_1024(seed_phase) - s6 * isin_1024(seed_phase)) / ONE;
           let stripe: i32 = select(-10, 25, rot6 > 0);
           mat_r = 232 + stripe; mat_g = 178 + stripe; mat_b = 74; mat_emis = 28; mat_rough = 36;
         }
@@ -1492,11 +1619,12 @@ fn emit_single_projected(
   aniso: u32,
   rgbe: u32,
   roughness: i32,
-  is_subduct_child: u32
+  is_subduct_child: u32,
+  is_core_vib: u32
 ) {
-  // In Hybrid Raytrace + Golden Diffusion mode, crisp solid geometry is rendered analytically;
-  // keep only diffusive/translucent Golden splats (aurora, nebula, plasma)!
-  if (u.hybrid_mode == 1u && aniso == 1u && opacity >= 2200) {
+  // In Hybrid Raytrace + Golden Diffusion mode, ALL solid surface & interior core splats are replaced
+  // by crisp analytical raytracing — never leak H4-quantized surface splats as fuzzy gas!
+  if (u.hybrid_mode == 1u && (aniso == 1u || is_core_vib == 1u)) {
     proj_splats[out_slot].active_flags = 0u;
     return;
   }
@@ -1522,7 +1650,7 @@ fn emit_single_projected(
   let sy_q2: i32 = half_h * 4 - (proj_y * half_h * 4) / ONE;
 
   let rad_proj: i32 = (radius * FOCAL) / vz;
-  let rq2_maj: i32 = clamp((rad_proj * half_h * 4) / ONE, 4, 256);
+  let rq2_maj: i32 = clamp((rad_proj * half_h * 4) / ONE, 4, 320);
 
   let margin_q2: i32 = rq2_maj * 3;
   if (sx_q2 + margin_q2 < 0 || sx_q2 - margin_q2 >= i32(u.width) * 4 ||
@@ -1646,16 +1774,38 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
   let flags: u32 = (s.norm_flags >> 24u) & 255u;
   let aniso: u32 = flags & 1u;
   let tier: u32 = (flags >> 1u) & 1u;
+  let core_vib: u32 = (flags >> 2u) & 1u;
 
-  let vz_est: i32 = dot_fp(s.wx - u.cam_x, s.wy - u.cam_y, s.wz - u.cam_z, u.fwd_x, u.fwd_y, u.fwd_z);
+  var wx_s: i32 = s.wx;
+  var wy_s: i32 = s.wy;
+  var wz_s: i32 = s.wz;
+  var rad_s: i32 = s.radius;
+  var rgbe_s: u32 = s.rgbe;
+  if (core_vib == 1u) {
+    let vib_ph: i32 = i32((u.scene_phase_pack >> 18u) & 1023u);
+    let sp_h: i32 = ((s.wx * 7 + s.wy * 13 + s.wz * 19) >> 3) & 1023;
+    let wx_osc: i32 = icos_1024(vib_ph + sp_h);
+    let wy_osc: i32 = isin_1024(vib_ph * 2 + sp_h * 3);
+    let wz_osc: i32 = icos_1024(vib_ph + sp_h * 5 + 341);
+    let j_amp: i32 = max(12, s.radius / 6);
+    wx_s = s.wx + (wx_osc * j_amp) / ONE;
+    wy_s = s.wy + (wy_osc * j_amp) / ONE;
+    wz_s = s.wz + (wz_osc * j_amp) / ONE;
+    rad_s = (s.radius * (ONE + (wx_osc * 420) / ONE)) / ONE;
+    let base_em: i32 = i32((s.rgbe >> 24u) & 255u);
+    let pulse_em: u32 = u32(clamp(base_em + 24 + (wy_osc * 36) / ONE, 0, 255));
+    rgbe_s = (s.rgbe & 0x00FFFFFFu) | (pulse_em << 24u);
+  }
+
+  let vz_est: i32 = dot_fp(wx_s - u.cam_x, wy_s - u.cam_y, wz_s - u.cam_z, u.fwd_x, u.fwd_y, u.fwd_z);
   let half_h: i32 = i32(u.height) / 2;
   var r_px_est: i32 = 0;
   if (vz_est > 520) {
-    r_px_est = (((s.radius * FOCAL) / vz_est) * half_h) / ONE;
+    r_px_est = (((rad_s * FOCAL) / vz_est) * half_h) / ONE;
   }
 
   let lod_thresh_eff: i32 = max(4, (u.lod_px_thresh * i32(u.height)) / 480);
-  if (u.enable_subduct_lod == 1u && (tier == 1u || r_px_est >= lod_thresh_eff + 3) && r_px_est >= lod_thresh_eff) {
+  if (u.enable_subduct_lod == 1u && core_vib == 0u && (tier == 1u || r_px_est >= lod_thresh_eff + 3) && r_px_est >= lod_thresh_eff) {
     var tx: i32 = -nz;
     var ty: i32 = 0;
     var tz: i32 = nx;
@@ -1667,8 +1817,8 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
     tz = (tz * ONE) / t_len;
 
     // Golden Fibonacci partition: 1597 + 987 = 2584 + subtle normal curvature fanning (+/- F_14 = 377)
-    let disp_maj: i32 = (s.radius * FIB_MIN) / (ONE * 2);
-    let disp_min: i32 = (s.radius * FIB_MAJ) / (ONE * 2);
+    let disp_maj: i32 = (rad_s * FIB_MIN) / (ONE * 2);
+    let disp_min: i32 = (rad_s * FIB_MAJ) / (ONE * 2);
     let op_maj: i32 = select(max(48, (s.opacity * FIB_MAJ) / ONE), max(1800, s.opacity), aniso == 1u);
     let op_min: i32 = select(max(48, (s.opacity * FIB_MIN) / ONE), max(1750, s.opacity), aniso == 1u);
 
@@ -1685,30 +1835,30 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     emit_single_projected(
       i * 2u,
-      s.wx - (tx * disp_maj) / ONE,
-      s.wy - (ty * disp_maj) / ONE,
-      s.wz - (tz * disp_maj) / ONE,
-      (s.radius * 1950) / ONE,
+      wx_s - (tx * disp_maj) / ONE,
+      wy_s - (ty * disp_maj) / ONE,
+      wz_s - (tz * disp_maj) / ONE,
+      (rad_s * 1950) / ONE,
       op_maj,
       (nx1_r * ONE) / n1_l, (ny1_r * ONE) / n1_l, (nz1_r * ONE) / n1_l,
-      aniso, s.rgbe, s.roughness, 1u
+      aniso, rgbe_s, s.roughness, 1u, 0u
     );
     emit_single_projected(
       i * 2u + 1u,
-      s.wx + (tx * disp_min) / ONE,
-      s.wy + (ty * disp_min) / ONE,
-      s.wz + (tz * disp_min) / ONE,
-      (s.radius * FIB_MAJ) / ONE,
+      wx_s + (tx * disp_min) / ONE,
+      wy_s + (ty * disp_min) / ONE,
+      wz_s + (tz * disp_min) / ONE,
+      (rad_s * FIB_MAJ) / ONE,
       op_min,
       (nx2_r * ONE) / n2_l, (ny2_r * ONE) / n2_l, (nz2_r * ONE) / n2_l,
-      aniso, s.rgbe, s.roughness, 1u
+      aniso, rgbe_s, s.roughness, 1u, 0u
     );
   } else {
     emit_single_projected(
       i * 2u,
-      s.wx, s.wy, s.wz,
-      s.radius, s.opacity,
-      nx, ny, nz, aniso, s.rgbe, s.roughness, 0u
+      wx_s, wy_s, wz_s,
+      rad_s, s.opacity,
+      nx, ny, nz, aniso, rgbe_s, s.roughness, 0u, core_vib
     );
     proj_splats[i * 2u + 1u].active_flags = 0u;
   }
@@ -1940,18 +2090,21 @@ fn rasterize_tiles(
         if (q_dist >= 1220u) { continue; }
 
         let is_aniso: bool = (sp.active_flags & 4u) != 0u;
-        let raw_w: i32 = gexp_neg_q(q_dist);
+        let r_norm: i32 = i32(isqrt_u32(q_dist * 64u)); // 0..279 across support
+        let eff_delta: i32 = select(0, u.bell_delta, is_aniso);
+        let dr_bell: i32 = r_norm - eff_delta;
+        let q_eff: u32 = select(min(GLOG_ONE, u32((dr_bell * dr_bell) / 64)), q_dist, eff_delta == 0);
+        let raw_w: i32 = gexp_neg_q(q_eff);
         let rim_taper: i32 = clamp(i32(1220u - q_dist) * 4, 0, ONE);
         var gauss_w: i32 = (raw_w * rim_taper) / ONE;
 
-        // Centerline Ringing Golden-Bell Oscillator: K_bell(r) = phi^-q(r) * (1 + (amp/ONE) * cos_phi(freq * r))
+        // Ringing Golden-Bell Oscillator applies strictly to anisotropic surface splats;
+        // volumetric gas & thick interior core splats use pure positive Golden-Gaussian diffusion!
         var signed_bell: i32 = gauss_w;
-        if (u.bell_amp > 0 && u.bell_freq > 0) {
-          let r_norm: i32 = i32(isqrt_u32(q_dist * 64u)); // 0..279 across support
-          let phase: i32 = (r_norm * u.bell_freq) / 8;
+        if (is_aniso && u.bell_amp > 0 && u.bell_freq > 0) {
+          let phase: i32 = (abs(dr_bell) * u.bell_freq) / 8;
           let osc: i32 = icos_1024(phase);
-          let eff_amp: i32 = select(u.bell_amp >> 2, u.bell_amp, is_aniso);
-          signed_bell = (gauss_w * (ONE + (eff_amp * osc) / ONE)) / ONE;
+          signed_bell = (gauss_w * (ONE + (u.bell_amp * osc) / ONE)) / ONE;
         }
 
         var sr: i32 = i32(sp.shaded_rgb & 255u);
@@ -2101,10 +2254,10 @@ struct RenderUniforms {
   band_res: u32,
   bg_mode: u32,
   hybrid_mode: u32,
-  scene_id: u32,
+  scene_phase_pack: u32,
   bell_freq: i32,
   bell_amp: i32,
-  seed_phase: i32,
+  bell_delta: i32,
 };
 
 const ONE: i32 = 2584;
@@ -2552,12 +2705,15 @@ export class GoldenGaussianSplatRendererWebGPU {
     sceneType = null,
     bellFreq = 0,
     bellAmp = 0,
+    bellDelta = 0,
+    vibPhase = 0,
     seed = null
   } = {}) {
     const st = sceneType || this.sceneType || 'temple_aurora';
     const scId = SCENE_TYPE_IDS[st] ?? 0;
     const sd = seed !== null ? (seed | 0) : (this.seed | 0);
     const seedPhase = Math.round(((sd % 89) / 89) * 1024) & 1023;
+    const vp = (vibPhase | 0) & 1023;
     this._lastHybridMode = Boolean(hybridMode);
 
     const i32 = new Int32Array(32);
@@ -2590,10 +2746,10 @@ export class GoldenGaussianSplatRendererWebGPU {
     u32[25] = clamp(bandRes | 0, 1, 252) >>> 0;
     u32[26] = bgMode >>> 0;
     u32[27] = hybridMode ? 1 : 0;
-    u32[28] = scId >>> 0;
+    u32[28] = ((scId & 255) | ((seedPhase & 1023) << 8) | (vp << 18)) >>> 0;
     i32[29] = clamp(bellFreq | 0, 0, 64);
     i32[30] = clamp(bellAmp | 0, 0, GOLDEN_SPLAT_ONE);
-    i32[31] = seedPhase;
+    i32[31] = clamp(bellDelta | 0, -200, 240);
     this.device.queue.writeBuffer(this.uniformBuf, 0, i32);
   }
 

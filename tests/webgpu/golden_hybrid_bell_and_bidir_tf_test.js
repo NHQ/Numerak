@@ -121,11 +121,74 @@ async function main() {
   renderer.uploadDenseVoxels(vTorus);
   renderer.uploadSplats(decTorus);
 
-  const pxGauss = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 0, bellAmp: 0 });
-  const pxBell = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 26, bellAmp: 1650 });
+  // Verify Hybrid temple_aurora pillars stay crisp & solid at BOTH far/default (5.4, 7.5) and close (2.5) camera distances
+  const vTemplePillar = generateMultiDimVoxelScene('temple_aurora', { dim: 48, seed: 89 });
+  renderer.uploadDenseVoxels(vTemplePillar);
+  renderer.uploadSplats(ingestVoxelVolumeToGoldenSplats(vTemplePillar, { superductThreshold: 28 }).splats);
+  for (const dist of [7.5, 5.4, 2.5]) {
+    const pillarCam = buildIntegerOrbitCamera({
+      yaw: Math.PI / 4,
+      pitch: 0.12,
+      camDist: dist,
+      target: [2530 / 2584, 380 / 2584, 2530 / 2584],
+      lightAngle: 0.7
+    });
+    const pxPillar = await renderer.renderFrameReadback(pillarCam, { mode: 'hybrid', sceneType: 'temple_aurora' });
+    const pR = pxPillar[centerOff], pG = pxPillar[centerOff + 1], pB = pxPillar[centerOff + 2];
+    console.log(`  Hybrid Temple Pillar @ camDist=${dist} center RGBA : [${pR}, ${pG}, ${pB}, ${pxPillar[centerOff + 3]}]`);
+    assert.ok(
+      pR >= 135 && pG >= 130 && pB >= 115 && (pR - pB) < 60,
+      `Temple pillar must not disappear at camDist=${dist} (expected warm marble RGBA, got [${pR},${pG},${pB}])`
+    );
+  }
+
+  // Verify zero H4-quantized surface splat leakage (zero fuzz) on Temple ball & columns in Hybrid mode!
+  const rawTempleSplats = ingestVoxelVolumeToGoldenSplats(vTemplePillar, { superductThreshold: 24 });
+  const wireTempleSplats = decodeGoldenGaussianWire(
+    encodeGoldenGaussianWire(rawTempleSplats, { quantLevels: 12, useH4Lattice: true }),
+    { neuralImprint: true }
+  );
+  const onlyVolTemple = wireTempleSplats.filter((s) => s.aniso === 0);
+  renderer.uploadSplats(wireTempleSplats);
+  const pxHybWireAll = await renderer.renderFrameReadback(cam, { mode: 'hybrid', sceneType: 'temple_aurora', bellFreq: 28, bellAmp: 1800 });
+  renderer.uploadSplats(onlyVolTemple);
+  const pxHybVolOnly = await renderer.renderFrameReadback(cam, { mode: 'hybrid', sceneType: 'temple_aurora', bellFreq: 28, bellAmp: 1800 });
+  const leakFuzzDiff = meanAbsPixelDiff(pxHybWireAll, pxHybVolOnly);
+  console.log(`  Hybrid Temple H4-wire surface leak fuzz diff (must be <0.01): ${leakFuzzDiff.toFixed(4)}`);
+  assert.ok(leakFuzzDiff < 0.01, 'Zero solid surface splats may leak as fuzz onto Hybrid analytical ball/columns');
+
+  // Benchmark & verify Stretched Vertex Skin + Thick Vibrating Interior Core vs Standard Shell
+  const stdTemple = ingestVoxelVolumeToGoldenSplats(vTemplePillar, { superductThreshold: 24, vertexStretchCore: false });
+  const vscTemple = ingestVoxelVolumeToGoldenSplats(vTemplePillar, { superductThreshold: 24, vertexStretchCore: true });
+  const pktStd = encodeGoldenGaussianWire(stdTemple, { quantLevels: 24, useH4Lattice: true });
+  const pktVsc = encodeGoldenGaussianWire(vscTemple, { quantLevels: 24, useH4Lattice: true });
+  const decStd = decodeGoldenGaussianWire(pktStd, { neuralImprint: true });
+  const decVsc = decodeGoldenGaussianWire(pktVsc, { neuralImprint: true });
+  renderer.uploadSplats(decStd);
+  const fpsStd = await renderer.benchmarkFPS(cam, { mode: 'splats', bellFreq: 28, bellAmp: 1750, bellDelta: 96, frames: 50 });
+  renderer.uploadSplats(decVsc);
+  const fpsVsc = await renderer.benchmarkFPS(cam, { mode: 'splats', bellFreq: 28, bellAmp: 1750, bellDelta: 96, frames: 50 });
+  const pxVib0 = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 28, bellAmp: 1750, bellDelta: 96, vibPhase: 0 });
+  const pxVib1 = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 28, bellAmp: 1750, bellDelta: 96, vibPhase: 320 });
+  const vibDelta = meanAbsPixelDiff(pxVib0, pxVib1);
+  console.log(`  Standard Shell        : ${decStd.length} splats | ${(pktStd.wireBytes / 1024).toFixed(2)} KB | ${fpsStd.fps} FPS`);
+  console.log(`  Stretched+VibCore     : ${decVsc.length} splats | ${(pktVsc.wireBytes / 1024).toFixed(2)} KB | ${fpsVsc.fps} FPS | live vib delta=${vibDelta.toFixed(2)}`);
+  assert.ok(decVsc.length < decStd.length, 'Sparse stretched vertex skin + coarse 4x4x4 core should use fewer total splats than standard shell');
+  assert.ok(vibDelta > 0.25, 'Thick vibrating core splats must visibly pulse across vibPhase');
+
+  renderer.uploadDenseVoxels(vTorus);
+  renderer.uploadSplats(decTorus);
+  const pxGauss = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 0, bellAmp: 0, bellDelta: 0 });
+  const pxBell = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 26, bellAmp: 1650, bellDelta: 0 });
+  const pxBellWrapped = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 24, bellAmp: 1420, bellDelta: 44 });
+  const pxBellCrystal = await renderer.renderFrameReadback(cam, { mode: 'splats', bellFreq: 28, bellAmp: 1750, bellDelta: 108 });
   const bellDiff = meanAbsPixelDiff(pxGauss, pxBell);
-  console.log(`  Ringing Golden-Bell (w=26, a=1650) vs Pure Gaussian pixel delta: ${bellDiff.toFixed(2)}`);
+  const deltaWrapVsCenter = meanAbsPixelDiff(pxBell, pxBellWrapped);
+  const deltaCrystalVsWrap = meanAbsPixelDiff(pxBellWrapped, pxBellCrystal);
+  console.log(`  Ringing Golden-Bell (w=26, a=1650, d=0) vs Pure Gaussian delta : ${bellDiff.toFixed(2)}`);
+  console.log(`  Bell Center Delta sweep (d=0 -> d=+44 wrapped -> d=+108 crystal): ${deltaWrapVsCenter.toFixed(2)} / ${deltaCrystalVsWrap.toFixed(2)}`);
   assert.ok(bellDiff > 1.2, 'Ringing Golden-Bell oscillator must visibly modulate surface splats');
+  assert.ok(deltaWrapVsCenter > 0.8 && deltaCrystalVsWrap > 1.0, 'Bell Center Delta (bellDelta) must smoothly morph between wrapped surfaces and shimmering crystal shells');
 
   // -------------------------------------------------------------------------
   // Gate 3: Potency Verification of All 4 Bottleneck & LOD Controls

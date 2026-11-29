@@ -42,9 +42,11 @@ export default function App() {
   const [useH4, setUseH4] = useState(true)
   const [neuralImprint, setNeuralImprint] = useState(true)
   const [enableSubductLod, setEnableSubductLod] = useState(true)
+  const [vertexStretchCore, setVertexStretchCore] = useState(false)
   const [bandRes, setBandRes] = useState(64)
   const [bellFreq, setBellFreq] = useState(24)
   const [bellAmp, setBellAmp] = useState(1420)
+  const [bellDelta, setBellDelta] = useState(36)
   const [viewMode, setViewMode] = useState(5)
   const [autoOrbit, setAutoOrbit] = useState(true)
   const [gpuError, setGpuError] = useState(null)
@@ -66,6 +68,7 @@ export default function App() {
     bandRes: 64,
     bellFreq: 24,
     bellAmp: 1420,
+    bellDelta: 36,
     autoOrbit: true,
     benchActive: false,
   })
@@ -77,19 +80,20 @@ export default function App() {
     ctrlRef.current.bandRes = bandRes
     ctrlRef.current.bellFreq = bellFreq
     ctrlRef.current.bellAmp = bellAmp
+    ctrlRef.current.bellDelta = bellDelta
     ctrlRef.current.autoOrbit = autoOrbit
-  }, [viewMode, sceneType, enableSubductLod, bandRes, bellFreq, bellAmp, autoOrbit])
+  }, [viewMode, sceneType, enableSubductLod, bandRes, bellFreq, bellAmp, bellDelta, autoOrbit])
 
   const codecState = useMemo(() => {
     const t0 = performance.now()
     const volume = generateMultiDimVoxelScene(sceneType, { dim: voxelDim, seed: 89 })
     const fineCount = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold: 0 }).splats.length
-    const ingested = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold })
+    const ingested = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold, vertexStretchCore })
     const packet = encodeGoldenGaussianWire(ingested, { quantLevels, useH4Lattice: useH4 })
     const decodedSplats = decodeGoldenGaussianWire(packet, { neuralImprint })
     const codecMs = +(performance.now() - t0).toFixed(1)
     return { volume, fineCount, ingested, packet, decodedSplats, codecMs }
-  }, [sceneType, voxelDim, quantLevels, superductThreshold, useH4, neuralImprint])
+  }, [sceneType, voxelDim, quantLevels, superductThreshold, useH4, neuralImprint, vertexStretchCore])
 
   const activeSplats = (tfApplyLearned && learnedSplats) ? learnedSplats : codecState.decodedSplats
 
@@ -208,6 +212,8 @@ export default function App() {
           sceneType: ctrlRef.current.sceneType,
           bellFreq: ctrlRef.current.bellFreq,
           bellAmp: ctrlRef.current.bellAmp,
+          bellDelta: ctrlRef.current.bellDelta,
+          vibPhase: Math.round(now * 0.45) & 1023,
         })
 
         const enc = device.createCommandEncoder()
@@ -291,6 +297,7 @@ export default function App() {
       setLearnedSplats(applied.splats)
       setBellFreq(applied.bellFreq)
       setBellAmp(applied.bellAmp)
+      setBellDelta(applied.bellDelta ?? 0)
       setTfApplyLearned(true)
       if (viewMode === 5) setViewMode(0)
       gpu.renderer.uploadSplats(applied.splats)
@@ -298,7 +305,7 @@ export default function App() {
         progress: `Trained (${res.totalMs} ms)`,
         mseRed: res.mseReductionPct,
         rmse: `${res.initialRmse} → ${res.finalRmse}`,
-        presetName: `${applied.preset.name} (ω=${applied.bellFreq}, α=${applied.bellAmp})`,
+        presetName: `${applied.preset.name} (ω=${applied.bellFreq}, α=${applied.bellAmp}, δ=${applied.bellDelta ?? 0})`,
       })
     } catch (err) {
       setGpuError(err?.message || String(err))
@@ -331,6 +338,7 @@ export default function App() {
         bandRes: effBandRes,
         bellFreq: ctrlRef.current.bellFreq,
         bellAmp: ctrlRef.current.bellAmp,
+        bellDelta: ctrlRef.current.bellDelta,
       })
       const bVoxel = await gpu.renderer.benchmarkFPS(cam, { mode: 'dense_voxels', frames: 60 })
       setBenchResult({
@@ -416,9 +424,9 @@ export default function App() {
             {GOLDEN_BELL_PRESETS.slice(0, 5).map((pr) => (
               <button
                 key={pr.id}
-                className={`ggs-btn ${bellFreq === pr.bellFreq && bellAmp === pr.bellAmp ? 'active' : ''}`}
+                className={`ggs-btn ${bellFreq === pr.bellFreq && bellAmp === pr.bellAmp && bellDelta === (pr.bellDelta ?? 0) ? 'active' : ''}`}
                 style={{ padding: '4px 7px', fontSize: '0.69rem' }}
-                onClick={() => { setBellFreq(pr.bellFreq); setBellAmp(pr.bellAmp) }}
+                onClick={() => { setBellFreq(pr.bellFreq); setBellAmp(pr.bellAmp); setBellDelta(pr.bellDelta ?? 0) }}
               >
                 {pr.name.replace(' Bell', '').replace('Pure ', '')}
               </button>
@@ -431,6 +439,10 @@ export default function App() {
           <label className="ggs-slider-row">
             <span>Bell Side-Lobe Ringing (α = {bellAmp} / 2584)</span>
             <input type="range" min={0} max={2200} step={25} value={bellAmp} onChange={(e) => setBellAmp(Number(e.target.value))} />
+          </label>
+          <label className="ggs-slider-row">
+            <span>Bell Center Delta (δ = {bellDelta > 0 ? `+${bellDelta}` : bellDelta} / 279)</span>
+            <input type="range" min={-120} max={168} step={4} value={bellDelta} onChange={(e) => setBellDelta(Number(e.target.value))} />
           </label>
 
           <div className="ggs-sec-title">Voxel Grid &amp; Wire Bottleneck</div>
@@ -462,6 +474,7 @@ export default function App() {
           <label className="ggs-check"><input type="checkbox" checked={useH4} onChange={(e) => setUseH4(e.target.checked)} /><span>4D Hurwitz H₄ (24-Cell) Coset Snap</span></label>
           <label className="ggs-check"><input type="checkbox" checked={neuralImprint} onChange={(e) => setNeuralImprint(e.target.checked)} /><span>3D Biharmonic + Boltzmann-KAN Fairing</span></label>
           <label className="ggs-check"><input type="checkbox" checked={enableSubductLod} onChange={(e) => setEnableSubductLod(e.target.checked)} /><span>Subductive Curved LOD (1597+987=2584)</span></label>
+          <label className="ggs-check"><input type="checkbox" checked={vertexStretchCore} onChange={(e) => { setVertexStretchCore(e.target.checked); if (e.target.checked && viewMode === 5) setViewMode(0) }} /><span>Stretched Vertex Skin + Vibrating Core</span></label>
           <label className="ggs-check"><input type="checkbox" checked={autoOrbit} onChange={(e) => setAutoOrbit(e.target.checked)} /><span>Auto-Orbit Camera</span></label>
 
           <div className="ggs-sec-title">Bidirectional Transformer Manifold Learner</div>
@@ -504,7 +517,7 @@ export default function App() {
             </div>
             <div className="ggs-card">
               <div className="ggs-card-label">Ringing Golden-Bell</div>
-              <div className="ggs-card-val">ω={bellFreq} &middot; α={bellAmp}</div>
+              <div className="ggs-card-val">ω={bellFreq} &middot; α={bellAmp} &middot; δ={bellDelta}</div>
             </div>
             <div className="ggs-card">
               <div className="ggs-card-label">Bidirectional TF Manifold</div>
