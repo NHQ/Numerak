@@ -148,6 +148,32 @@ export {
     makeMultiTaskLossAxes,
     makeSearchPolicyAxes
 } from './deep_learning/GoldenDLHypervisor.js';
+export {
+    IDEAL_FORM_GRID_SIZE,
+    IDEAL_FORM_TOKENS,
+    IDEAL_FORM_GRID_SIZE_7,
+    IDEAL_FORM_TOKENS_7,
+    MNIST_CLASS_NAMES,
+    FASHION_CLASS_NAMES,
+    buildGrid14Topology,
+    buildGrid7Topology,
+    downsample28To14Signed,
+    downsample28To7Signed,
+    downsampleForm14To7,
+    encodeImage28ToGrid14Sample,
+    encodeImage28ToGrid7Sample,
+    encodeImage28WithBottleneck14,
+    encodeImage28WithBottleneck7,
+    makeIdealFormVisionCSPAxes,
+    buildHandGeneratedDigitForms14,
+    discoverInitialIdealForms14,
+    refineIdealFormsEM,
+    measureIdealFormSeparation,
+    classifyByIdealFormDistance,
+    evaluateIdealFormRestoration,
+    renderCanvas14Lines,
+    renderFormTriptychASCII
+} from './deep_learning/GoldenIdealFormVision.js';
 export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';
