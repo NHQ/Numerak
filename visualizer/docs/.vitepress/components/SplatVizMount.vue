@@ -38,9 +38,11 @@ const superductThreshold = ref(24);
 const useH4 = ref(true);
 const neuralImprint = ref(true);
 const enableSubductLod = ref(true);
+const vertexStretchCore = ref(false);
 const bandRes = ref(64);
 const bellFreq = ref(24);
 const bellAmp = ref(1420);
+const bellDelta = ref(36);
 const viewMode = ref(5);
 const autoOrbit = ref(true);
 const gpuError = ref('');
@@ -67,7 +69,10 @@ const codecState = computed(() => {
   const t0 = performance.now();
   const volume = generateMultiDimVoxelScene(sceneType.value, { dim: voxelDim.value, seed: 89 });
   const fineCount = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold: 0 }).splats.length;
-  const ingested = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold: superductThreshold.value });
+  const ingested = ingestVoxelVolumeToGoldenSplats(volume, {
+    superductThreshold: superductThreshold.value,
+    vertexStretchCore: vertexStretchCore.value,
+  });
   const packet = encodeGoldenGaussianWire(ingested, {
     quantLevels: quantLevels.value,
     useH4Lattice: useH4.value,
@@ -102,9 +107,14 @@ watch(activeSplats, (splats) => {
   gpu.renderer.uploadSplats(splats);
 });
 
+watch(vertexStretchCore, (enabled) => {
+  if (enabled && viewMode.value === 5) viewMode.value = 0;
+});
+
 function applyBellPreset(preset) {
   bellFreq.value = preset.bellFreq;
   bellAmp.value = preset.bellAmp;
+  bellDelta.value = preset.bellDelta ?? 0;
 }
 
 function rebuildBlitBindGroupIfNeeded() {
@@ -205,6 +215,8 @@ async function setupWebGPU() {
       sceneType: sceneType.value,
       bellFreq: bellFreq.value,
       bellAmp: bellAmp.value,
+      bellDelta: bellDelta.value,
+      vibPhase: Math.round(now * 0.45) & 1023,
     });
 
     const enc = device.createCommandEncoder();
@@ -295,6 +307,7 @@ async function trainBidirectionalManifold() {
     learnedSplatsOverride.value = applied.splats;
     bellFreq.value = applied.bellFreq;
     bellAmp.value = applied.bellAmp;
+    bellDelta.value = applied.bellDelta ?? 0;
     tfApplyLearned.value = true;
     if (viewMode.value === 5) viewMode.value = 0; // Switch to Pure Splat + Bell so user sees the surface smoothing directly!
     gpu.renderer.uploadSplats(applied.splats);
@@ -302,7 +315,7 @@ async function trainBidirectionalManifold() {
       progress: `Trained (${res.totalMs} ms)`,
       mseRed: res.mseReductionPct,
       rmse: `${res.initialRmse} → ${res.finalRmse}`,
-      presetName: `${applied.preset.name} (ω=${applied.bellFreq}, α=${applied.bellAmp})`,
+      presetName: `${applied.preset.name} (ω=${applied.bellFreq}, α=${applied.bellAmp}, δ=${applied.bellDelta ?? 0})`,
       inferMs: applied.inferMs,
     };
   } catch (err) {
@@ -335,6 +348,7 @@ async function runHeadToHeadBenchmark() {
       bandRes: effBandRes,
       bellFreq: bellFreq.value,
       bellAmp: bellAmp.value,
+      bellDelta: bellDelta.value,
     });
     const bVoxel = await gpu.renderer.benchmarkFPS(cam, {
       mode: 'dense_voxels',
@@ -433,7 +447,7 @@ function onWheel(e) {
             v-for="pr in GOLDEN_BELL_PRESETS.slice(0, 5)"
             :key="pr.id"
             class="ggs-btn ggs-btn-mini"
-            :class="{ active: bellFreq === pr.bellFreq && bellAmp === pr.bellAmp }"
+            :class="{ active: bellFreq === pr.bellFreq && bellAmp === pr.bellAmp && bellDelta === (pr.bellDelta ?? 0) }"
             @click="applyBellPreset(pr)"
           >
             {{ pr.name.replace(' Bell', '').replace('Pure ', '') }}
@@ -446,6 +460,10 @@ function onWheel(e) {
         <label class="ggs-slider-row">
           <span>Bell Side-Lobe Ringing (α = {{ bellAmp }} / 2584)</span>
           <input v-model.number="bellAmp" type="range" min="0" max="2200" step="25" />
+        </label>
+        <label class="ggs-slider-row">
+          <span>Bell Center Delta (δ = {{ bellDelta > 0 ? `+${bellDelta}` : bellDelta }} / 279)</span>
+          <input v-model.number="bellDelta" type="range" min="-120" max="168" step="4" />
         </label>
 
         <div class="ggs-sec-title">Voxel Grid &amp; Wire Bottleneck</div>
@@ -485,6 +503,7 @@ function onWheel(e) {
         <label class="ggs-check"><input v-model="useH4" type="checkbox" /><span>4D Hurwitz H₄ (24-Cell) Coset Snap</span></label>
         <label class="ggs-check"><input v-model="neuralImprint" type="checkbox" /><span>3D Biharmonic + Boltzmann-KAN Fairing</span></label>
         <label class="ggs-check"><input v-model="enableSubductLod" type="checkbox" /><span>Subductive Curved LOD (1597+987=2584)</span></label>
+        <label class="ggs-check"><input v-model="vertexStretchCore" type="checkbox" /><span>Stretched Vertex Skin + Vibrating Core</span></label>
         <label class="ggs-check"><input v-model="autoOrbit" type="checkbox" /><span>Auto-Orbit Camera</span></label>
 
         <div class="ggs-sec-title">Bidirectional Transformer Manifold Learner</div>
@@ -537,7 +556,7 @@ function onWheel(e) {
           </div>
           <div class="ggs-card">
             <div class="ggs-card-label">Ringing Golden-Bell</div>
-            <div class="ggs-card-val">ω={{ bellFreq }} &middot; α={{ bellAmp }}</div>
+            <div class="ggs-card-val">ω={{ bellFreq }} &middot; α={{ bellAmp }} &middot; δ={{ bellDelta }}</div>
           </div>
           <div class="ggs-card">
             <div class="ggs-card-label">Bidirectional TF Manifold</div>

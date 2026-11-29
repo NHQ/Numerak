@@ -23,12 +23,12 @@ export const MANIFOLD_PATCH_NODES = 16;
 export const MANIFOLD_ONE = FIB_I32[18]; // 2584
 
 export const GOLDEN_BELL_PRESETS = [
-  { id: 0, name: 'Pure Diffusive Gaussian', bellFreq: 0, bellAmp: 0, desc: 'Pure positive phi-Gaussian for gas, flames, aurora & nebula' },
-  { id: 1, name: 'Soft Organic Resonance', bellFreq: 14, bellAmp: 610, desc: 'Gentle plateau for scanned foliage, clouds & organic terrain' },
-  { id: 2, name: 'Balanced Golden Bell', bellFreq: 19, bellAmp: 987, desc: 'Natural phi-bell balance for mixed organic + architectural scenes' },
-  { id: 3, name: 'Crisp Game Manifold Bell', bellFreq: 24, bellAmp: 1420, desc: 'Flat-top + negative cardinal ring for smooth spheres, tori & columns' },
-  { id: 4, name: 'Faceted Crystal Bell', bellFreq: 28, bellAmp: 1720, desc: 'High-Q Lanczos-phi ring for sharp 24-cell crystal facets & bevels' },
-  { id: 5, name: 'Ultra-Sharp Edge Bell', bellFreq: 32, bellAmp: 2050, desc: 'Maximum negative side-lobe seam cancellation' }
+  { id: 0, name: 'Pure Diffusive Gaussian', bellFreq: 0, bellAmp: 0, bellDelta: 0, desc: 'Pure positive phi-Gaussian for gas, flames, aurora & nebula' },
+  { id: 1, name: 'Soft Organic Resonance', bellFreq: 14, bellAmp: 610, bellDelta: 24, desc: 'Gentle plateau for scanned foliage, clouds & organic terrain' },
+  { id: 2, name: 'Balanced Golden Bell', bellFreq: 19, bellAmp: 987, bellDelta: 16, desc: 'Natural phi-bell balance for mixed organic + architectural scenes' },
+  { id: 3, name: 'Crisp Game Manifold Bell', bellFreq: 24, bellAmp: 1420, bellDelta: 36, desc: 'Flat-top + negative cardinal ring for smooth wrapped spheres, tori & columns' },
+  { id: 4, name: 'Faceted Crystal Bell', bellFreq: 28, bellAmp: 1720, bellDelta: 88, desc: 'Shifted Golden halo & high-Q ring for shimmering translucent crystal facets' },
+  { id: 5, name: 'Ultra-Sharp Edge Bell', bellFreq: 32, bellAmp: 2050, bellDelta: -28, desc: 'Inward negative side-lobe seam cancellation for razor micro-facets' }
 ];
 
 function clamp(v, lo, hi) {
@@ -706,6 +706,7 @@ export class GoldenManifoldBellTrainer {
       preset,
       bellFreq: preset.bellFreq,
       bellAmp: preset.bellAmp,
+      bellDelta: preset.bellDelta ?? 0,
       patchCount: patchSamples.length,
       inferMs: +res.inferMs.toFixed(2)
     };
