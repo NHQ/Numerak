@@ -1,9 +1,9 @@
 {
   "format": "numerak-golden-go-gnn-v1",
   "version": 1,
-  "createdAt": "2026-11-28T22:05:32.913Z",
+  "createdAt": "2026-11-29T02:41:00.278Z",
   "endianness": "little",
-  "checksum": "b637ad3b",
+  "checksum": "878dcd94",
   "architecture": {
     "hiddenDim": 64,
     "numNodeFeatures": 32,
@@ -13,7 +13,7 @@
     "dirtySlots": 8,
     "maxWeightOrd": 12,
     "polMargin": 233,
-    "valWeight": 1,
+    "valWeight": 3,
     "totalWeights": 18819,
     "offsets": {
       "offWIn": 0,
@@ -31,14 +31,14 @@
   },
   "weightStats": {
     "totalWeights": 18819,
-    "nonZeroWeights": 8826,
-    "sparsityPct": 53.1,
-    "maxAbsWeight": 158,
-    "avgActiveFibSlots": 1.86
+    "nonZeroWeights": 8857,
+    "sparsityPct": 52.94,
+    "maxAbsWeight": 148,
+    "avgActiveFibSlots": 1.88
   },
   "meta": {
     "modelId": "numerak-golden-go-v1",
-    "displayName": "Numerak Golden GNN Go v1 (Gen 28, Pure-Integer Multi-Scale)",
+    "displayName": "Numerak Golden GNN Go v1 (Gen 31, Pure-Integer Multi-Scale)",
     "supportedBoardSizes": [
       5,
       7,
@@ -300,15 +300,18 @@
         "gen25_rl_19",
         "gen26_gnn_9_19",
         "gen27_gnn_19",
-        "gen28_gnn_19"
+        "gen28_gnn_19",
+        "gen29_gnn_19",
+        "gen30_gnn_9_19",
+        "gen31_gnn_9_19"
       ],
       "metricsByBoardSize": {
         "9x9": {
           "numHops": 4,
           "winAccPct": 54.78,
-          "top1Pct": 52.94,
-          "top3Pct": 71.69,
-          "top5Pct": 75.74,
+          "top1Pct": 59.93,
+          "top3Pct": 77.21,
+          "top5Pct": 78.68,
           "auxAccPct": 0,
           "metalMsPerBoard": 0.53
         },
@@ -322,12 +325,12 @@
         },
         "19x19": {
           "numHops": 6,
-          "winAccPct": 67.82,
-          "top1Pct": 75.69,
-          "top3Pct": 90.97,
-          "top5Pct": 92.13,
+          "winAccPct": 52.78,
+          "top1Pct": 67.13,
+          "top3Pct": 84.03,
+          "top5Pct": 85.65,
           "auxAccPct": 0,
-          "metalMsPerBoard": 5.4
+          "metalMsPerBoard": 3.77
         }
       },
       "headToHead": {
@@ -339,19 +342,19 @@
         "19x19_mcts_vs_heur_mcts": "0-2 (-38 pts)"
       }
     },
-    "generation": 28,
+    "generation": 31,
     "cumulativeReplayGames": {
-      "9x9": 128,
+      "9x9": 140,
       "13x13": 0,
-      "19x19": 556
+      "19x19": 600
     },
     "lastArenaResult": {
-      "generation": 28,
-      "score": "1-1",
-      "avgMarginPts": 29.5,
-      "arena9x9": "0-0 (+0 pts)",
-      "arena19x19": "1-1 (+29.5 pts)",
-      "multiScaleValDelta": -0.16
+      "generation": 31,
+      "score": "5-1",
+      "avgMarginPts": 13.3,
+      "arena9x9": "4-0 (+9 pts)",
+      "arena19x19": "1-1 (+22 pts)",
+      "multiScaleValDelta": -4.94
     },
     "promotionHistory": [
       {
@@ -595,6 +598,33 @@
         "arenaScore": "1-1",
         "avgArenaMarginPts": 29.5,
         "multiScaleValDelta": -0.16,
+        "forced": false
+      },
+      {
+        "generation": 29,
+        "promotedAt": "2026-11-28T22:48:14.189Z",
+        "prevChecksum": "b637ad3b",
+        "arenaScore": "2-0",
+        "avgArenaMarginPts": 89,
+        "multiScaleValDelta": -4.12,
+        "forced": false
+      },
+      {
+        "generation": 30,
+        "promotedAt": "2026-11-29T02:02:58.539Z",
+        "prevChecksum": "076b1b29",
+        "arenaScore": "4-2",
+        "avgArenaMarginPts": -12.2,
+        "multiScaleValDelta": -1.01,
+        "forced": false
+      },
+      {
+        "generation": 31,
+        "promotedAt": "2026-11-29T02:41:00.271Z",
+        "prevChecksum": "b3e56e70",
+        "arenaScore": "5-1",
+        "avgArenaMarginPts": 13.3,
+        "multiScaleValDelta": -4.94,
         "forced": false
       }
     ]
