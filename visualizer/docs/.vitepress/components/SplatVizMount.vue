@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import {
   generateMultiDimVoxelScene,
   ingestVoxelVolumeToGoldenSplats,
@@ -9,6 +9,10 @@ import {
   GoldenGaussianSplatRendererWebGPU,
   GOLDEN_SPLAT_BLIT_WGSL,
 } from '../../../../codec/GoldenGaussianSplatRenderer.js';
+import {
+  GOLDEN_BELL_PRESETS,
+  GoldenManifoldBellTrainer,
+} from '../../../../deep_learning/GoldenManifoldBellTrainer.js';
 
 const SCENES = [
   { id: 'temple_aurora', label: 'Golden Temple + Volumetric Aurora' },
@@ -17,35 +21,46 @@ const SCENES = [
 ];
 
 const VIEW_MODES = [
-  { id: 0, label: 'Golden-Gaussian Wire Splats (i32)' },
+  { id: 5, label: '✨ Hybrid Raytrace + Golden Diffusion (Game)' },
+  { id: 0, label: '🔔 Pure Splat + Ringing Golden-Bell (i32)' },
   { id: 1, label: 'Subductive LOD Split (F_n -> F_{n-1}+F_{n-2})' },
-  { id: 2, label: '16×16 Tile Density Heatmap' },
+  { id: 2, label: '16×16 Tile Density Heatmap (cap=512)' },
   { id: 3, label: 'Base-φ gLog Depth Buffer' },
   { id: 4, label: 'Ground-Truth Dense Voxel Raymarch' },
 ];
 
 const canvasRef = ref(null);
-const sceneType = ref('temple_aurora');
+const sceneType = ref('crystal_nebula');
 const voxelDim = ref(48);
 const resolution = ref('480p');
 const quantLevels = ref(24);
-const superductThreshold = ref(30);
+const superductThreshold = ref(24);
 const useH4 = ref(true);
 const neuralImprint = ref(true);
 const enableSubductLod = ref(true);
-const bandRes = ref(252);
-const viewMode = ref(0);
+const bandRes = ref(64);
+const bellFreq = ref(24);
+const bellAmp = ref(1420);
+const viewMode = ref(5);
 const autoOrbit = ref(true);
 const gpuError = ref('');
 const liveFps = ref(0);
 const benchResult = ref(null);
 const benchBusy = ref(false);
 
+// Live Bidirectional Transformer Manifold Learning state
+const tfTargetMode = ref('game_smooth');
+const tfBusy = ref(false);
+const tfApplyLearned = ref(true);
+const tfStatus = ref(null);
+const learnedSplatsOverride = shallowRef(null);
+
 let gpu = null;
+let trainerInstance = null;
 let rafId = 0;
 let cancelled = false;
 const drag = { active: false, lastX: 0, lastY: 0 };
-const camState = { yaw: 0.55, pitch: 0.32, camDist: 5.0, lightAngle: 0.7 };
+const camState = { yaw: 0.55, pitch: 0.30, camDist: 4.9, lightAngle: 0.7 };
 let benchActive = false;
 
 const codecState = computed(() => {
@@ -62,11 +77,48 @@ const codecState = computed(() => {
   return { volume, fineCount, ingested, packet, decodedSplats, codecMs };
 });
 
-watch(codecState, (next) => {
+const activeSplats = computed(() => {
+  if (tfApplyLearned.value && learnedSplatsOverride.value) {
+    return learnedSplatsOverride.value;
+  }
+  return codecState.value.decodedSplats;
+});
+
+watch(codecState, async (next) => {
+  learnedSplatsOverride.value = null;
   if (!gpu) return;
   gpu.renderer.uploadDenseVoxels(next.volume);
-  gpu.renderer.uploadSplats(next.decodedSplats);
+  if (trainerInstance && tfStatus.value && tfApplyLearned.value) {
+    const app = await trainerInstance.applyToSplatCloud(next.decodedSplats, { targetMode: tfTargetMode.value });
+    learnedSplatsOverride.value = app.splats;
+    gpu.renderer.uploadSplats(app.splats);
+  } else {
+    gpu.renderer.uploadSplats(next.decodedSplats);
+  }
 });
+
+watch(activeSplats, (splats) => {
+  if (!gpu || !splats) return;
+  gpu.renderer.uploadSplats(splats);
+});
+
+function applyBellPreset(preset) {
+  bellFreq.value = preset.bellFreq;
+  bellAmp.value = preset.bellAmp;
+}
+
+function rebuildBlitBindGroupIfNeeded() {
+  if (!gpu) return;
+  if (gpu.fbGen === gpu.renderer.fbGeneration && gpu.blitBG) return;
+  gpu.blitBG = gpu.device.createBindGroup({
+    layout: gpu.blitPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: gpu.blitBuf } },
+      { binding: 1, resource: { buffer: gpu.renderer.fbBuf } },
+    ],
+  });
+  gpu.fbGen = gpu.renderer.fbGeneration;
+}
 
 async function setupWebGPU() {
   teardownWebGPU();
@@ -98,7 +150,7 @@ async function setupWebGPU() {
   const renderer = new GoldenGaussianSplatRendererWebGPU(device, { width, height });
   await renderer.initPipelines();
   renderer.uploadDenseVoxels(codecState.value.volume);
-  renderer.uploadSplats(codecState.value.decodedSplats);
+  renderer.uploadSplats(activeSplats.value);
 
   const blitMod = device.createShaderModule({ code: GOLDEN_SPLAT_BLIT_WGSL });
   const blitPipeline = device.createRenderPipeline({
@@ -113,15 +165,9 @@ async function setupWebGPU() {
   });
   const blitBuf = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(blitBuf, 0, new Uint32Array([width, height]));
-  const blitBG = device.createBindGroup({
-    layout: blitPipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: blitBuf } },
-      { binding: 1, resource: { buffer: renderer.fbBuf } },
-    ],
-  });
 
-  gpu = { device, context, renderer, blitPipeline, blitBG, blitBuf, width, height };
+  gpu = { device, context, renderer, blitPipeline, blitBG: null, blitBuf, width, height, fbGen: -1 };
+  rebuildBlitBindGroupIfNeeded();
   gpuError.value = '';
 
   let frames = 0;
@@ -143,18 +189,27 @@ async function setupWebGPU() {
       camState.yaw += dt * 0.42;
       camState.lightAngle += dt * 0.25;
     }
+    rebuildBlitBindGroupIfNeeded();
+
     const cam = buildIntegerOrbitCamera(camState);
     const vm = viewMode.value;
+    const isHybrid = vm === 5;
+    const effBandRes = bandRes.value >= 64 ? 252 : bandRes.value;
+
     renderer.writeRenderUniforms(cam, {
-      viewMode: vm === 4 ? 0 : vm,
+      viewMode: (vm === 4 || vm === 5) ? 0 : vm,
       enableSubductLod: enableSubductLod.value,
-      lodPxThresh: 8,
-      bandRes: bandRes.value,
+      lodPxThresh: 6,
+      bandRes: effBandRes,
+      hybridMode: isHybrid,
+      sceneType: sceneType.value,
+      bellFreq: bellFreq.value,
+      bellAmp: bellAmp.value,
     });
 
     const enc = device.createCommandEncoder();
     if (vm === 4) renderer.encodeDenseVoxelFrame(enc);
-    else renderer.encodeSplatFrame(enc);
+    else renderer.encodeSplatFrame(enc, { hybrid: isHybrid });
 
     const rpass = enc.beginRenderPass({
       colorAttachments: [
@@ -167,7 +222,7 @@ async function setupWebGPU() {
       ],
     });
     rpass.setPipeline(blitPipeline);
-    rpass.setBindGroup(0, blitBG);
+    rpass.setBindGroup(0, gpu.blitBG);
     rpass.draw(3);
     rpass.end();
     device.queue.submit([enc.finish()]);
@@ -187,6 +242,10 @@ function teardownWebGPU() {
   cancelled = true;
   if (rafId) cancelAnimationFrame(rafId);
   rafId = 0;
+  if (trainerInstance) {
+    try { trainerInstance.destroy(); } catch {}
+    trainerInstance = null;
+  }
   if (gpu) {
     gpu.renderer.destroy();
     try { gpu.blitBuf.destroy(); } catch {}
@@ -206,6 +265,54 @@ onBeforeUnmount(() => {
   teardownWebGPU();
 });
 
+async function trainBidirectionalManifold() {
+  if (!gpu || tfBusy.value) return;
+  tfBusy.value = true;
+  benchActive = true;
+  try {
+    await gpu.device.queue.onSubmittedWorkDone();
+    if (!trainerInstance) {
+      trainerInstance = new GoldenManifoldBellTrainer(gpu.device, { dModel: 64, numHeads: 4, numLayers: 2 });
+    }
+    const res = await trainerInstance.train({
+      mode: tfTargetMode.value,
+      epochs: 12,
+      trainCount: 144,
+      valCount: 40,
+      onEpoch: (row) => {
+        tfStatus.value = {
+          progress: `Epoch ${row.epoch}/12`,
+          mseRed: row.mseReductionPct,
+          rmse: `${row.rawRmse} → ${row.recRmse}`,
+          presetName: 'Training...',
+        };
+      },
+    });
+    const applied = await trainerInstance.applyToSplatCloud(codecState.value.decodedSplats, {
+      targetMode: tfTargetMode.value,
+      strength: 1.0,
+    });
+    learnedSplatsOverride.value = applied.splats;
+    bellFreq.value = applied.bellFreq;
+    bellAmp.value = applied.bellAmp;
+    tfApplyLearned.value = true;
+    if (viewMode.value === 5) viewMode.value = 0; // Switch to Pure Splat + Bell so user sees the surface smoothing directly!
+    gpu.renderer.uploadSplats(applied.splats);
+    tfStatus.value = {
+      progress: `Trained (${res.totalMs} ms)`,
+      mseRed: res.mseReductionPct,
+      rmse: `${res.initialRmse} → ${res.finalRmse}`,
+      presetName: `${applied.preset.name} (ω=${applied.bellFreq}, α=${applied.bellAmp})`,
+      inferMs: applied.inferMs,
+    };
+  } catch (err) {
+    gpuError.value = err?.message || String(err);
+  } finally {
+    benchActive = false;
+    tfBusy.value = false;
+  }
+}
+
 async function runHeadToHeadBenchmark() {
   if (!gpu || benchBusy.value) return;
   benchBusy.value = true;
@@ -213,21 +320,32 @@ async function runHeadToHeadBenchmark() {
   try {
     await gpu.device.queue.onSubmittedWorkDone();
     const cam = buildIntegerOrbitCamera(camState);
+    const effBandRes = bandRes.value >= 64 ? 252 : bandRes.value;
+    const bHybrid = await gpu.renderer.benchmarkFPS(cam, {
+      mode: 'hybrid',
+      sceneType: sceneType.value,
+      frames: 60,
+      bandRes: effBandRes,
+    });
     const bSplat = await gpu.renderer.benchmarkFPS(cam, {
       mode: 'splats',
-      frames: 80,
+      sceneType: sceneType.value,
+      frames: 60,
       enableSubductLod: enableSubductLod.value,
-      bandRes: bandRes.value,
+      bandRes: effBandRes,
+      bellFreq: bellFreq.value,
+      bellAmp: bellAmp.value,
     });
     const bVoxel = await gpu.renderer.benchmarkFPS(cam, {
       mode: 'dense_voxels',
-      frames: 80,
+      frames: 60,
     });
     benchResult.value = {
       res: `${gpu.width}×${gpu.height}`,
+      hybridFps: bHybrid.fps,
       splatFps: bSplat.fps,
       voxelFps: bVoxel.fps,
-      speedup: +(bSplat.fps / Math.max(0.1, bVoxel.fps)).toFixed(2),
+      speedup: +(bHybrid.fps / Math.max(0.1, bVoxel.fps)).toFixed(2),
     };
   } finally {
     benchActive = false;
@@ -263,9 +381,9 @@ function onWheel(e) {
   <div class="ggs-shell">
     <div class="ggs-header">
       <div>
-        <h2>Golden-Gaussian Wire Codec &amp; Volumetric Splat Renderer</h2>
+        <h2>Hybrid Raytrace + Golden Diffusion &amp; Ringing Golden-Bell Studio</h2>
         <p class="ggs-sub">
-          100% Pure-Integer WebGPU (ONE = F₁₈ = 2584, zero f32 compute) &middot; Lossy quantx + H₄ + '11'-Sync Wire Stream &middot; Subductive Fₙ &rarr; Fₙ₋₁ + Fₙ₋₂ LOD
+          100% Pure-Integer WebGPU (ONE = F₁₈ = 2584) &middot; Centerline Ringing Bell K(r) = φ⁻ᵍ(1 + α cos_φ(ωr)) &middot; Bidirectional Transformer Manifold Learning
         </p>
       </div>
       <div class="ggs-badges">
@@ -283,7 +401,7 @@ function onWheel(e) {
 
     <div class="ggs-layout">
       <div class="ggs-controls">
-        <div class="ggs-sec-title">Multi-Dim Voxel Input Scene</div>
+        <div class="ggs-sec-title">Multi-Dim Voxel / Analytical Scene</div>
         <div class="ggs-btn-col">
           <button
             v-for="sc in SCENES"
@@ -295,47 +413,6 @@ function onWheel(e) {
             {{ sc.label }}
           </button>
         </div>
-
-        <div class="ggs-sec-title">Voxel Grid &amp; Framebuffer</div>
-        <div class="ggs-btn-row">
-          <button
-            v-for="d in [32, 48, 64]"
-            :key="d"
-            class="ggs-btn"
-            :class="{ active: voxelDim === d }"
-            @click="voxelDim = d"
-          >
-            {{ d }}³ Voxels
-          </button>
-          <button
-            v-for="r in ['480p', '720p']"
-            :key="r"
-            class="ggs-btn"
-            :class="{ active: resolution === r }"
-            @click="resolution = r"
-          >
-            {{ r }}
-          </button>
-        </div>
-
-        <div class="ggs-sec-title">Over-the-Wire Lossy Bottleneck</div>
-        <label class="ggs-slider-row">
-          <span>Harmonic quantx Rungs (p = {{ quantLevels }}) &middot; {{ codecState.packet.bitsPerVoxel }} bpv</span>
-          <input v-model.number="quantLevels" type="range" min="6" max="64" step="2" />
-        </label>
-        <label class="ggs-slider-row">
-          <span>2×2×2 Octree Superduction (τ = {{ superductThreshold }})</span>
-          <input v-model.number="superductThreshold" type="range" min="0" max="54" step="2" />
-        </label>
-        <label class="ggs-slider-row">
-          <span>Base-φ Gaussian gLog Bands (R = {{ bandRes }})</span>
-          <input v-model.number="bandRes" type="range" min="7" max="252" step="7" />
-        </label>
-
-        <label class="ggs-check"><input v-model="useH4" type="checkbox" /><span>4D Hurwitz H₄ (24-Cell) Lattice Snap</span></label>
-        <label class="ggs-check"><input v-model="neuralImprint" type="checkbox" /><span>Boltzmann-KAN + Biharmonic Imprint</span></label>
-        <label class="ggs-check"><input v-model="enableSubductLod" type="checkbox" /><span>Subductive Close-Up LOD (1597+987=2584)</span></label>
-        <label class="ggs-check"><input v-model="autoOrbit" type="checkbox" /><span>Auto-Orbit Camera</span></label>
 
         <div class="ggs-sec-title">Render Pipeline Mode</div>
         <div class="ggs-btn-col">
@@ -350,8 +427,93 @@ function onWheel(e) {
           </button>
         </div>
 
-        <button class="ggs-btn active ggs-bench-btn" :disabled="benchBusy" @click="runHeadToHeadBenchmark">
-          {{ benchBusy ? 'Benchmarking WebGPU...' : '⚡ Benchmark Wire Splats vs Dense Voxels' }}
+        <div class="ggs-sec-title">Ringing Golden-Bell Centerline Oscillator</div>
+        <div class="ggs-btn-row">
+          <button
+            v-for="pr in GOLDEN_BELL_PRESETS.slice(0, 5)"
+            :key="pr.id"
+            class="ggs-btn ggs-btn-mini"
+            :class="{ active: bellFreq === pr.bellFreq && bellAmp === pr.bellAmp }"
+            @click="applyBellPreset(pr)"
+          >
+            {{ pr.name.replace(' Bell', '').replace('Pure ', '') }}
+          </button>
+        </div>
+        <label class="ggs-slider-row">
+          <span>Bell Oscillator Freq (ω = {{ bellFreq }})</span>
+          <input v-model.number="bellFreq" type="range" min="0" max="40" step="1" />
+        </label>
+        <label class="ggs-slider-row">
+          <span>Bell Side-Lobe Ringing (α = {{ bellAmp }} / 2584)</span>
+          <input v-model.number="bellAmp" type="range" min="0" max="2200" step="25" />
+        </label>
+
+        <div class="ggs-sec-title">Voxel Grid &amp; Wire Bottleneck</div>
+        <div class="ggs-btn-row">
+          <button
+            v-for="d in [32, 48, 64]"
+            :key="d"
+            class="ggs-btn"
+            :class="{ active: voxelDim === d }"
+            @click="voxelDim = d"
+          >
+            {{ d }}³
+          </button>
+          <button
+            v-for="r in ['480p', '720p']"
+            :key="r"
+            class="ggs-btn"
+            :class="{ active: resolution === r }"
+            @click="resolution = r"
+          >
+            {{ r }}
+          </button>
+        </div>
+        <label class="ggs-slider-row">
+          <span>Harmonic quantx Rungs (p = {{ quantLevels }}) &middot; {{ codecState.packet.bitsPerVoxel }} bpv</span>
+          <input v-model.number="quantLevels" type="range" min="6" max="64" step="2" />
+        </label>
+        <label class="ggs-slider-row">
+          <span>2×2×2 Octree Superduction (τ = {{ superductThreshold }})</span>
+          <input v-model.number="superductThreshold" type="range" min="0" max="54" step="2" />
+        </label>
+        <label class="ggs-slider-row">
+          <span>Base-φ gLog Radiance Bands (R = {{ bandRes >= 64 ? '252 Smooth' : bandRes }})</span>
+          <input v-model.number="bandRes" type="range" min="1" max="64" step="1" />
+        </label>
+
+        <label class="ggs-check"><input v-model="useH4" type="checkbox" /><span>4D Hurwitz H₄ (24-Cell) Coset Snap</span></label>
+        <label class="ggs-check"><input v-model="neuralImprint" type="checkbox" /><span>3D Biharmonic + Boltzmann-KAN Fairing</span></label>
+        <label class="ggs-check"><input v-model="enableSubductLod" type="checkbox" /><span>Subductive Curved LOD (1597+987=2584)</span></label>
+        <label class="ggs-check"><input v-model="autoOrbit" type="checkbox" /><span>Auto-Orbit Camera</span></label>
+
+        <div class="ggs-sec-title">Bidirectional Transformer Manifold Learner</div>
+        <div class="ggs-btn-row">
+          <button
+            class="ggs-btn"
+            :class="{ active: tfTargetMode === 'game_smooth' }"
+            @click="tfTargetMode = 'game_smooth'"
+          >
+            Smooth Game Surfaces
+          </button>
+          <button
+            class="ggs-btn"
+            :class="{ active: tfTargetMode === 'realworld_organic' }"
+            @click="tfTargetMode = 'realworld_organic'"
+          >
+            Organic Real-World
+          </button>
+        </div>
+        <button class="ggs-btn active ggs-bench-btn" :disabled="tfBusy" @click="trainBidirectionalManifold">
+          {{ tfBusy ? 'Training Bidirectional TF (WebGPU)...' : '🧠 Train Bidirectional Transformer (WebGPU)' }}
+        </button>
+        <label v-if="tfStatus" class="ggs-check">
+          <input v-model="tfApplyLearned" type="checkbox" />
+          <span>Apply Learned Manifold ({{ tfStatus.mseRed }}% MSE ↓)</span>
+        </label>
+
+        <button class="ggs-btn ggs-bench-btn" :disabled="benchBusy" @click="runHeadToHeadBenchmark">
+          {{ benchBusy ? 'Benchmarking WebGPU...' : '⚡ Benchmark Hybrid vs Splats vs Voxels' }}
         </button>
       </div>
 
@@ -374,24 +536,29 @@ function onWheel(e) {
             <div class="ggs-card-val">{{ (codecState.packet.wireBytes / 1024).toFixed(2) }} KB ({{ codecState.packet.compressionRatio }}×)</div>
           </div>
           <div class="ggs-card">
-            <div class="ggs-card-label">Rate / Active Splats</div>
-            <div class="ggs-card-val">{{ codecState.packet.bitsPerVoxel }} bpv &middot; {{ codecState.packet.splatCount }} splats</div>
+            <div class="ggs-card-label">Ringing Golden-Bell</div>
+            <div class="ggs-card-val">ω={{ bellFreq }} &middot; α={{ bellAmp }}</div>
           </div>
           <div class="ggs-card">
-            <div class="ggs-card-label">CPU Wire Encode+Decode</div>
-            <div class="ggs-card-val">{{ codecState.codecMs }} ms</div>
+            <div class="ggs-card-label">Bidirectional TF Manifold</div>
+            <div class="ggs-card-val">
+              {{ tfStatus ? `${tfStatus.rmse} (${tfStatus.mseRed}% ↓)` : 'Ready to Train' }}
+            </div>
           </div>
           <div class="ggs-card">
             <div class="ggs-card-label">Uncapped GPU Benchmark</div>
             <div class="ggs-card-val">
-              {{ benchResult ? `${benchResult.splatFps} vs ${benchResult.voxelFps} FPS (${benchResult.speedup}×)` : 'Click Benchmark' }}
+              {{ benchResult ? `Hyb ${benchResult.hybridFps} · Sp ${benchResult.splatFps} · Vox ${benchResult.voxelFps} FPS` : 'Click Benchmark' }}
             </div>
           </div>
         </div>
 
         <div class="ggs-card">
           <div class="ggs-card-label">
-            Embedded 16-Slot Fibonacci-Hadamard Wire Feature Spectrum (Consumed Directly by GoldenCausalTransformerWebGPU — Zero Voxel Decode)
+            Embedded 16-Slot Fibonacci-Hadamard Wire Feature Spectrum &amp; Bidirectional Transformer Status
+          </div>
+          <div v-if="tfStatus" class="ggs-tf-banner">
+            {{ tfStatus.progress }} &middot; Voted Bell: <strong>{{ tfStatus.presetName }}</strong>
           </div>
           <div class="ggs-token-strip">
             <span v-for="(val, idx) in Array.from(codecState.packet.latentFeature16)" :key="idx" class="ggs-tok">
@@ -415,27 +582,29 @@ function onWheel(e) {
 .ggs-pill-green { border-color: rgba(63, 185, 80, 0.5); color: #7ee787; }
 .ggs-pill-blue { border-color: rgba(88, 166, 255, 0.5); color: #79c0ff; }
 .ggs-err { background: #3d1d24; border: 1px solid #f85149; padding: 12px; border-radius: 8px; margin-bottom: 12px; }
-.ggs-layout { display: grid; grid-template-columns: minmax(280px, 320px) 1fr; gap: 16px; align-items: start; }
+.ggs-layout { display: grid; grid-template-columns: minmax(290px, 335px) 1fr; gap: 16px; align-items: start; }
 @media (max-width: 900px) { .ggs-layout { grid-template-columns: 1fr; } }
-.ggs-controls { background: #161b22; border: 1px solid #262c36; border-radius: 10px; padding: 13px; display: flex; flex-direction: column; gap: 9px; }
-.ggs-sec-title { font-size: 0.71rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #8b949e; margin-top: 5px; }
-.ggs-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.ggs-controls { background: #161b22; border: 1px solid #262c36; border-radius: 10px; padding: 13px; display: flex; flex-direction: column; gap: 8px; }
+.ggs-sec-title { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #8b949e; margin-top: 4px; }
+.ggs-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .ggs-btn-col { display: flex; flex-direction: column; gap: 5px; }
-.ggs-btn { background: #21262d; border: 1px solid #30363d; color: #e6edf3; border-radius: 6px; padding: 6px 9px; font-size: 0.75rem; cursor: pointer; text-align: left; }
+.ggs-btn { background: #21262d; border: 1px solid #30363d; color: #e6edf3; border-radius: 6px; padding: 6px 9px; font-size: 0.74rem; cursor: pointer; text-align: left; }
+.ggs-btn-mini { padding: 4px 7px; font-size: 0.69rem; }
 .ggs-btn:hover { border-color: #58a6ff; }
 .ggs-btn.active { background: rgba(242, 204, 96, 0.18); border-color: #f2cc60; color: #f8e3a1; }
-.ggs-bench-btn { text-align: center; font-weight: 600; margin-top: 4px; }
-.ggs-slider-row { display: flex; flex-direction: column; gap: 3px; font-size: 0.75rem; color: #c9d1d9; }
+.ggs-bench-btn { text-align: center; font-weight: 600; margin-top: 3px; }
+.ggs-slider-row { display: flex; flex-direction: column; gap: 2px; font-size: 0.74rem; color: #c9d1d9; }
 .ggs-slider-row input[type='range'] { width: 100%; accent-color: #f2cc60; }
-.ggs-check { display: flex; align-items: center; gap: 7px; font-size: 0.76rem; color: #c9d1d9; cursor: pointer; }
+.ggs-check { display: flex; align-items: center; gap: 7px; font-size: 0.75rem; color: #c9d1d9; cursor: pointer; }
 .ggs-stage { display: flex; flex-direction: column; gap: 10px; }
 .ggs-canvas-wrap { background: #070a10; border: 1px solid #262c36; border-radius: 10px; overflow: hidden; display: flex; justify-content: center; }
 .ggs-canvas { width: 100%; height: auto; display: block; cursor: grab; }
 .ggs-canvas:active { cursor: grabbing; }
-.ggs-metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.ggs-metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
 .ggs-card { background: #161b22; border: 1px solid #262c36; border-radius: 8px; padding: 10px 12px; }
-.ggs-card-label { font-size: 0.7rem; color: #8b949e; text-transform: uppercase; letter-spacing: 0.04em; }
-.ggs-card-val { font-size: 1.02rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f0f6fc; margin-top: 3px; }
+.ggs-card-label { font-size: 0.69rem; color: #8b949e; text-transform: uppercase; letter-spacing: 0.04em; }
+.ggs-card-val { font-size: 0.96rem; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f0f6fc; margin-top: 3px; }
+.ggs-tf-banner { font-size: 0.75rem; color: #7ee787; margin-top: 5px; }
 .ggs-token-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ggs-tok { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.68rem; padding: 2px 5px; border-radius: 4px; background: #0d1117; border: 1px solid #30363d; color: #79c0ff; }
 </style>

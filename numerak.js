@@ -134,6 +134,7 @@ export * from './codec/GoldenGaussianSplatRenderer.js';
 export * from './deep_learning/GoldenLossyEnergyBottleneck.js';
 export * from './deep_learning/GoldenPisanoTransformerSSM.js';
 export * from './deep_learning/GoldenCausalTransformerWebGPU.js';
+export * from './deep_learning/GoldenManifoldBellTrainer.js';
 export {
     DEFAULT_BIDIR_TF_CONFIG,
     GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT,

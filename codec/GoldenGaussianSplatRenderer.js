@@ -6,27 +6,24 @@ import { FIB_I32, GoldenBoltzmann } from '../deep_learning/GoldenBoltzmann.js';
 import { evalGoldenKanSpline } from '../deep_learning/GoldenKAN.js';
 
 /**
- * GoldenGaussianSplatRenderer — Lossy Over-the-Wire Feature Codec & Pure-Integer WebGPU
- * Volumetric / Anisotropic Splat Renderer.
+ * GoldenGaussianSplatRenderer v2 — Lossy Over-the-Wire Feature Codec, Ringing Golden-Bell
+ * Oscillator Kernel, Combined Analytical Raytrace + Volumetric Golden Diffusion Pipeline,
+ * and Pure-Integer WebGPU Renderer.
  *
  * Key Algebraic Identities:
- *  1. Natural Base-Phi Gaussian Identity:
- *       exp(-0.5 * (r / sigma)^2) === phi^(-(1 / (2 * ln(phi))) * (r / sigma)^2)
- *     Since 1 / (2 * ln(phi)) = 1.0390434... ~= 262 / 252 (with GLOG_SUB = 252),
- *     every isotropic or anisotropic Gaussian evaluates in 100% 32-bit integer arithmetic
- *     via `gexp_neg_q(d2_norm)` with < 0.18% deviation from continuous float expf() and
- *     ZERO hardware f32 operations.
- *  2. Mass-Conserving Subductive Golden LOD:
- *       F_n = F_{n-1} + F_{n-2}  =>  1597 + 987 = 2584 = ONE (exact partition of unity).
- *     Coarse superducted macro-splats transmitted cheaply over the wire split dynamically
- *     in the projection shader into phi^-1 (61.8%) and phi^-2 (38.2%) child lobes along
- *     the local surface tangent when zoomed close.
- *  3. Shared Wire Representation for Rendering AND Neural Feature Learning:
- *     Pre-rendered multi-dimensional voxel volumes [X, Y, Z, C] are filtered by 3D
- *     `(Attn - I)` innovation, superducted across homogeneous 2x2x2 octree blocks,
- *     companded with `quantx(n, p)` + 4D Hurwitz H4 lattice projection + `'11'`-sync
- *     Fibonacci universal codes, and optionally sharpened via Boltzmann-KAN + biharmonic
- *     relaxation.
+ *  1. Natural Base-Phi Gaussian & Ringing Golden-Bell Kernel:
+ *       K_bell(r) = phi^(-q(r)/252) * (1 + (alpha / ONE) * cos_phi(omega * r))
+ *     When alpha = 0, K_bell reduces to the strictly positive diffusive Gaussian eigenfunction
+ *     (ideal for aurora, nebula, plasma, flames). When alpha > 0, the centerline harmonic
+ *     oscillator flattens the central lobe and introduces Lanczos-like negative cardinal
+ *     side-lobes that cancel metaball clay bulges and sharpen surface silhouettes.
+ *  2. Combined Hybrid Raytrace + Golden Diffusion:
+ *     Analytical pure-integer ray-primitive/polytope/SDF intersections render razor-sharp solid
+ *     surfaces into `hybrid_rgbd` (packed RGB + exact camera-space `vz`), while volumetric
+ *     Golden-Gaussian splats depth-composite seamlessly in front of and around the solid surfaces.
+ *  3. Mass-Conserving Subductive Golden LOD:
+ *       F_n = F_{n-1} + F_{n-2}  =>  1597 + 987 = 2584 = ONE (exact partition of unity)
+ *     with tangent-arc normal fanning close up.
  */
 
 export const GOLDEN_SPLAT_ONE = FIB_I32[18]; // 2584
@@ -34,8 +31,13 @@ export const GOLDEN_SPLAT_MAJOR = FIB_I32[17]; // 1597 (~0.618034 * ONE)
 export const GOLDEN_SPLAT_MINOR = FIB_I32[16]; // 987  (~0.381966 * ONE)
 export const GOLDEN_GLOG_SUB = 252;
 
-// Multi-dimensional voxel layout: 6 channels per cell [R, G, B, density, emissive, roughness]
 export const VOXEL_CHANNELS = 6;
+
+export const SCENE_TYPE_IDS = {
+  temple_aurora: 0,
+  crystal_nebula: 1,
+  torus_reactor: 2
+};
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -51,11 +53,6 @@ function hash3i(x, y, z, seed = 0) {
  * Synthesizes rich multi-dimensional pre-rendered 3D voxel volumes `[dim^3 * 6]`
  * (`[R, G, B, density(0..255), emissive(0..255), materialRoughness(0..255)]`)
  * combining hard architectural geometry, curved manifolds, and diffusive volumetrics.
- *
- * @param {'temple_aurora'|'crystal_nebula'|'torus_reactor'} [sceneType='temple_aurora']
- * @param {object} [opts]
- * @param {number} [opts.dim=32] - Cubic grid resolution
- * @param {number} [opts.seed=89] - Deterministic variation seed
  */
 export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 32, seed = 89 } = {}) {
   const D = Math.max(16, dim | 0);
@@ -78,7 +75,7 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
   };
 
   for (let z = 0; z < D; z++) {
-    const nz = (z - half) * invHalf; // -1..+1
+    const nz = (z - half) * invHalf;
     for (let y = 0; y < D; y++) {
       const ny = (y - half) * invHalf;
       for (let x = 0; x < D; x++) {
@@ -86,9 +83,8 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
         const nHash = hash3i(x, y, z, seed);
 
         if (sceneType === 'temple_aurora') {
-          // 1. Stepped Golden-proportioned marble plinth at bottom
           if (ny < -0.52 && Math.abs(nx) < 0.84 && Math.abs(nz) < 0.84) {
-            const checker = ((Math.floor((x + 1) / 3) + Math.floor((z + 1) / 3)) & 1) ? 18 : 0;
+            const checker = ((Math.floor((nx + 1) * 4) + Math.floor((nz + 1) * 4)) & 1) ? 18 : 0;
             setVoxel(x, y, z, 198 - checker, 188 - checker, 168 - checker, 255, 0, 140);
             continue;
           }
@@ -96,21 +92,20 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
             setVoxel(x, y, z, 224, 196, 124, 255, 10, 90);
             continue;
           }
-          // 2. Four Golden pillars
           const pxAbs = Math.abs(Math.abs(nx) - 0.50);
           const pzAbs = Math.abs(Math.abs(nz) - 0.50);
           if (ny >= -0.36 && ny < 0.36 && Math.hypot(pxAbs, pzAbs) < 0.13) {
-            const flute = Math.sin(Math.atan2(nz, nx) * 8) * 12;
+            const cx = nx >= 0 ? 0.50 : -0.50;
+            const cz = nz >= 0 ? 0.50 : -0.50;
+            const flute = Math.sin(Math.atan2(nz - cz, nx - cx) * 8) * 12;
             setVoxel(x, y, z, 214 + flute, 206 + flute, 188 + flute, 255, 0, 110);
             continue;
           }
-          // 3. Central levitating Golden Sun Sphere
           const rSun = Math.hypot(nx, ny + 0.04, nz);
           if (rSun < 0.29) {
             setVoxel(x, y, z, 246, 198, 72, 255, 68, 28);
             continue;
           }
-          // 4. Diffusive volumetric aurora / flame ring orbiting overhead
           const rRing = Math.hypot(nx, nz);
           const tube = Math.hypot(rRing - 0.56, (ny - 0.44) * 1.25);
           const swirl = 0.08 * Math.sin(Math.atan2(nz, nx) * 3 + phase + ny * 5);
@@ -121,7 +116,6 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
             setVoxel(x, y, z, 70 + 180 * mix, 220 - 70 * mix, 245 - 140 * mix, dens, 195 * fall, 240);
           }
         } else if (sceneType === 'crystal_nebula') {
-          // 1. Octahedral / 24-cell faceted sapphire-emerald crystal core
           const l1 = Math.abs(nx) + Math.abs(ny * 0.85) + Math.abs(nz);
           const lInf = Math.max(Math.abs(nx), Math.abs(ny * 0.85), Math.abs(nz));
           const poly = 0.62 * l1 + 0.38 * lInf;
@@ -130,19 +124,21 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
             setVoxel(x, y, z, 58 + 75 * band, 175 + 70 * band, 250, 255, 92, 24);
             continue;
           }
-          // 2. Dual spiraling diffusive Golden nebula shells
-          const r3 = Math.hypot(nx, ny, nz);
-          const ang = Math.atan2(nz, nx) + ny * 2.6 + phase;
-          const arm = Math.abs(Math.sin(ang * 1.5)) * 0.22;
-          if (r3 > 0.48 && r3 < 0.90 && Math.abs(ny) < 0.68) {
-            const shell = 1 - Math.abs(r3 - (0.66 + arm * 0.35)) / 0.24;
-            if (shell > 0.12) {
-              const dens = shell * shell * (125 + (nHash & 63));
-              setVoxel(x, y, z, 245, 115 + 95 * shell, 185 - 80 * shell, dens, 175 * shell, 245);
+          const rXZ = Math.hypot(nx, nz);
+          const tiltY = ny - 0.18 * nx;
+          const logSpiral = Math.atan2(nz, nx) * 2 - rXZ * 5.2 + phase;
+          const armWave = Math.cos(logSpiral);
+          if (rXZ > 0.50 && rXZ < 0.92 && Math.abs(tiltY) < 0.26 && armWave > 0.08) {
+            const radialEnv = Math.max(0, 1 - Math.abs(rXZ - 0.71) / 0.22);
+            const vertEnv = Math.max(0, 1 - Math.abs(tiltY) / 0.26);
+            const armEnv = (armWave - 0.08) / 0.92;
+            const shell = radialEnv * vertEnv * armEnv;
+            if (shell > 0.10) {
+              const dens = clamp(shell * (165 + (nHash & 31)), 14, 210);
+              setVoxel(x, y, z, 245, 115 + 95 * shell, 195 - 75 * shell, dens, 185 * shell, 245);
             }
           }
         } else {
-          // 'torus_reactor': Solid Golden Torus + Glowing Volumetric Plasma Core + Base
           if (ny < -0.64 && Math.hypot(nx, nz) < 0.86) {
             setVoxel(x, y, z, 96, 108, 126, 255, 0, 150);
             continue;
@@ -154,7 +150,6 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
             setVoxel(x, y, z, 232 + stripe, 178 + stripe, 74, 255, 24, 42);
             continue;
           }
-          // Central vertical volumetric plasma column
           const coreR = Math.hypot(nx, nz);
           if (coreR < 0.30 && Math.abs(ny) < 0.78) {
             const fall = (1 - coreR / 0.30) * (1 - Math.abs(ny) / 0.84);
@@ -167,16 +162,12 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
     }
   }
 
-  return { dim: D, channels: VOXEL_CHANNELS, data: grid, sceneType };
+  return { dim: D, channels: VOXEL_CHANNELS, data: grid, sceneType, seed };
 }
 
 /**
- * Extracts sparse, multi-scale Golden-Gaussian splats from a dense `[D^3 * 6]` voxel volume:
- *  1. Computes 3D `(Attn - I)` innovation & density gradient normals `(nx, ny, nz)`.
- *  2. Drops deep occluded opaque interior bulk (zero radiative contribution) while keeping
- *     all surface shells AND semi-transparent diffusive volumetric cells (`density < 225`).
- *  3. Superducts homogeneous `2x2x2` octree blocks (`colorVar <= superductThreshold`) into
- *     single coarse `tier = 1` Golden-Gaussian macro-splats (`r = phi * r_leaf`).
+ * Extracts sparse, multi-scale Golden-Gaussian splats from a dense `[D^3 * 6]` voxel volume,
+ * using wider 3x3x3 Sobel-like density gradients for clean initial surface normals.
  */
 export function ingestVoxelVolumeToGoldenSplats(volume, {
   superductThreshold = 26,
@@ -192,7 +183,6 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
     return data[((z * D + y) * D + x) * VOXEL_CHANNELS + 3];
   };
 
-  // Mark active visible/volumetric leaf voxels and compute 3D gradient normals
   const activeMask = new Uint8Array(D * D * D);
   const normals = new Int16Array(D * D * D * 3);
 
@@ -211,16 +201,25 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
         const zm = densAt(x, y, z - 1);
         const zp = densAt(x, y, z + 1);
 
-        // Interior opaque bulk check: all 6 neighbors fully opaque -> invisible from outside
         if (cullInterior && dens >= 235 && xm >= 235 && xp >= 235 && ym >= 235 && yp >= 235 && zm >= 235 && zp >= 235) {
           continue;
         }
 
         activeMask[idx] = 1;
-        // Outward normal points toward decreasing density: -grad(density)
-        let gx = xm - xp;
-        let gy = ym - yp;
-        let gz = zm - zp;
+        // Isotropic 3D Sobel/ diagonal-weighted gradient reduces axis-aligned normal staircase bias
+        let gx = (xm - xp) * 2;
+        let gy = (ym - yp) * 2;
+        let gz = (zm - zp) * 2;
+        for (let dz = -1; dz <= 1; dz += 2) {
+          for (let dy = -1; dy <= 1; dy += 2) {
+            for (let dx = -1; dx <= 1; dx += 2) {
+              const dDiag = densAt(x - dx, y - dy, z - dz) - densAt(x + dx, y + dy, z + dz);
+              gx += dx * dDiag * 0.35;
+              gy += dy * dDiag * 0.35;
+              gz += dz * dDiag * 0.35;
+            }
+          }
+        }
         const len = Math.hypot(gx, gy, gz);
         if (len > 1e-3) {
           normals[idx * 3 + 0] = Math.round((gx / len) * GOLDEN_SPLAT_ONE);
@@ -235,8 +234,10 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
 
   const splats = [];
   const consumed = new Uint8Array(D * D * D);
+  // Beer-Lambert path-step invariance: cell thickness scales as 1/D, so per-cell volumetric
+  // opacity scales by 32/D to keep integrated optical depth invariant across 32^3, 48^3, and 64^3!
+  const volScale = Math.min(1.0, Math.sqrt(32 / D));
 
-  // Pass A: Bottom-up 2x2x2 octree Golden superduction on coherent surface/volumetric blocks
   if (superductThreshold > 0) {
     for (let bz = 0; bz + 1 < D; bz += 2) {
       for (let by = 0; by + 1 < D; by += 2) {
@@ -246,6 +247,8 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
           let dSum = 0, rSum = 0, gSum = 0, bSum = 0, eSum = 0, roughSum = 0;
           let nxSum = 0, nySum = 0, nzSum = 0;
           let cxSum = 0, cySum = 0, czSum = 0;
+          let nRefX = 0, nRefY = 0, nRefZ = 0;
+          let maxNormSpread = 0;
 
           for (let dz = 0; dz < 2; dz++) {
             for (let dy = 0; dy < 2; dy++) {
@@ -256,27 +259,33 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
                 const off = idx * VOXEL_CHANNELS;
                 const r = data[off], g = data[off + 1], b = data[off + 2];
                 const d = data[off + 3], e = data[off + 4], ro = data[off + 5];
+                const mnx = normals[idx * 3 + 0], mny = normals[idx * 3 + 1], mnz = normals[idx * 3 + 2];
+                if (members.length === 0) {
+                  nRefX = mnx; nRefY = mny; nRefZ = mnz;
+                } else if (d >= 225) {
+                  const dot = (mnx * nRefX + mny * nRefY + mnz * nRefZ) / (GOLDEN_SPLAT_ONE * GOLDEN_SPLAT_ONE);
+                  const nDiff = (1 - dot) * 48;
+                  if (nDiff > maxNormSpread) maxNormSpread = nDiff;
+                }
                 members.push(idx);
                 if (r < rMin) rMin = r; if (r > rMax) rMax = r;
                 if (g < gMin) gMin = g; if (g > gMax) gMax = g;
                 if (b < bMin) bMin = b; if (b > bMax) bMax = b;
                 rSum += r * d; gSum += g * d; bSum += b * d;
                 dSum += d; eSum += e; roughSum += ro;
-                nxSum += normals[idx * 3 + 0];
-                nySum += normals[idx * 3 + 1];
-                nzSum += normals[idx * 3 + 2];
+                nxSum += mnx; nySum += mny; nzSum += mnz;
                 cxSum += x * d; cySum += y * d; czSum += z * d;
               }
             }
           }
 
-          const spread = Math.max(rMax - rMin, gMax - gMin, bMax - bMin);
+          const spread = Math.max(rMax - rMin, gMax - gMin, bMax - bMin, maxNormSpread);
           if (members.length >= 3 && spread <= superductThreshold && dSum > 0) {
             for (const m of members) consumed[m] = 1;
             const nLen = Math.hypot(nxSum, nySum, nzSum) || 1;
             const avgD = dSum / members.length;
             const isVolumetric = avgD < 225;
-            const radiusScale = isVolumetric ? 1.85 : Math.min(1.62, 0.92 + 0.14 * members.length);
+            const radiusScale = isVolumetric ? 1.85 : Math.min(1.62, 0.96 + 0.13 * members.length);
             splats.push({
               wx: Math.round(((cxSum / dSum) - half) * cellWorld),
               wy: Math.round(((cySum / dSum) - half) * cellWorld),
@@ -285,7 +294,7 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
               r: Math.round(rSum / dSum),
               g: Math.round(gSum / dSum),
               b: Math.round(bSum / dSum),
-              opacity: clamp(Math.round((avgD / 255) * GOLDEN_SPLAT_ONE * (isVolumetric ? 0.72 : 1.0)), 48, GOLDEN_SPLAT_ONE),
+              opacity: clamp(Math.round((avgD / 255) * GOLDEN_SPLAT_ONE * (isVolumetric ? 0.72 * volScale : 1.0)), 32, GOLDEN_SPLAT_ONE),
               emissive: Math.round(eSum / members.length),
               roughness: Math.round(roughSum / members.length),
               nx: Math.round((nxSum / nLen) * GOLDEN_SPLAT_ONE),
@@ -300,7 +309,6 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
     }
   }
 
-  // Pass B: Emit crisp unmerged leaf splats at high-curvature silhouettes & fine details
   for (let z = 0; z < D; z++) {
     for (let y = 0; y < D; y++) {
       for (let x = 0; x < D; x++) {
@@ -313,11 +321,11 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
           wx: Math.round((x - half) * cellWorld),
           wy: Math.round((y - half) * cellWorld),
           wz: Math.round((z - half) * cellWorld),
-          radius: Math.round(cellWorld * (isVolumetric ? 1.25 : 0.96)),
+          radius: Math.round(cellWorld * (isVolumetric ? 1.68 : 1.04)),
           r: data[off + 0],
           g: data[off + 1],
           b: data[off + 2],
-          opacity: clamp(Math.round((d / 255) * GOLDEN_SPLAT_ONE * (isVolumetric ? 0.65 : 1.0)), 48, GOLDEN_SPLAT_ONE),
+          opacity: clamp(Math.round((d / 255) * GOLDEN_SPLAT_ONE * (isVolumetric ? 0.56 * (32 / D) : 1.0)), 24, GOLDEN_SPLAT_ONE),
           emissive: data[off + 4],
           roughness: data[off + 5],
           nx: normals[idx * 3 + 0],
@@ -330,7 +338,6 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
     }
   }
 
-  // Sort in spatial Z-curve / scanline order for tight delta entropy coding over the wire
   splats.sort((a, b) => {
     const za = (a.wz >> 8) * 1024 + (a.wy >> 8) * 32 + (a.wx >> 8);
     const zb = (b.wz >> 8) * 1024 + (b.wy >> 8) * 32 + (b.wx >> 8);
@@ -345,7 +352,6 @@ export function ingestVoxelVolumeToGoldenSplats(volume, {
   };
 }
 
-// Golden-Angle Phyllotaxis Sphere Normal Codebook (theta_i = 2*pi*i / phi^2)
 const FIB_SPHERE_CACHE = new Map();
 const GOLDEN_ANGLE_RAD = Math.PI * (3 - Math.sqrt(5));
 
@@ -368,10 +374,10 @@ function getFibonacciSphereCodebook(count) {
 }
 
 function normalCodebookSizeForRungs(p) {
-  if (p <= 8) return FIB_I32[8];   // 21 directions
-  if (p <= 16) return FIB_I32[10]; // 55 directions
-  if (p <= 32) return FIB_I32[11]; // 89 directions
-  return FIB_I32[13];              // 233 directions
+  if (p <= 8) return FIB_I32[8];
+  if (p <= 16) return FIB_I32[10];
+  if (p <= 32) return FIB_I32[11];
+  return FIB_I32[13];
 }
 
 function quantizeNormalIdx(nx, ny, nz, codebook) {
@@ -388,7 +394,6 @@ function quantizeNormalIdx(nx, ny, nz, codebook) {
   return best;
 }
 
-// Unbiased centroid reconstruction of harmonic quantx bin [r_{q-1}, r_q)
 function dequantxMid(q, p) {
   const hi = dequantx(q, p);
   const lo = q > 0 ? dequantx(q - 1, p) : 0;
@@ -397,12 +402,9 @@ function dequantxMid(q, p) {
 
 /**
  * Encodes a Golden-Gaussian splat cloud into a compact, lossy `'11'`-delimited Fibonacci
- * wire packet using:
- *  - Harmonic `quantxIndex(val, quantLevels)` Golden-log companding on appearance `(R, G, B, opacity)`
- *  - Optional 4D Hurwitz H4 (`D4+`) vector lattice projection
- *  - Order-2 Fibonacci-Hadamard (`fwhtFibonacciInt32`) spectral feature summary token `[16]`
- *    embedded directly in the packet header so NN models can classify/reason on the wire
- *    packet WITHOUT decompressing splats or rendering pixels!
+ * wire packet. When `useH4Lattice` is true, 4D position-radius AND 4D appearance `(R,G,B,Opacity)`
+ * are quantized directly onto the 24-cell Hurwitz `D_4^+` lattice (preserving the half-integer
+ * `(0.5, 0.5, 0.5, 0.5)` Hurwitz coset bit end-to-end without scalar re-snapping).
  */
 export function encodeGoldenGaussianWire(ingested, {
   quantLevels = 24,
@@ -415,47 +417,65 @@ export function encodeGoldenGaussianWire(ingested, {
   const posStep = posQuantStep !== null ? Math.max(4, posQuantStep | 0) : Math.max(6, Math.round(512 / p));
   const bound = 2 * GOLDEN_SPLAT_ONE + 512;
 
-  // 12 integer symbols per splat, delta-coded across consecutive Z-ordered splats:
-  // [dx, dy, dz, dRad, dR, dG, dB, dOp, dEmis, normIdx, tierAnisoFlags]
   const SYMS_PER_SPLAT = 11;
   const streamSyms = new Int32Array(N * SYMS_PER_SPLAT);
-
-  // Accumulate 16-dim compressed latent feature histogram/moments directly during wire encoding
   const featureBins16 = new Int32Array(16);
 
   let prevX = 0, prevY = 0, prevZ = 0, prevRad = 6;
   let prevR = 0, prevG = 0, prevB = 0, prevOp = 0, prevEm = 0;
+  const normBook = getFibonacciSphereCodebook(normalCodebookSizeForRungs(p));
 
   for (let i = 0; i < N; i++) {
     const s = splats[i];
-    const qx = Math.round((s.wx + bound) / posStep);
-    const qy = Math.round((s.wy + bound) / posStep);
-    const qz = Math.round((s.wz + bound) / posStep);
-    const qRad = Math.max(1, Math.round(s.radius / posStep));
+    const fx = (s.wx + bound) / posStep;
+    const fy = (s.wy + bound) / posStep;
+    const fz = (s.wz + bound) / posStep;
+    const fRad = Math.max(1, s.radius / posStep);
 
-    // Normalize appearance [0..1) -> Golden-log quantx rungs -> optional H4 4D lattice snap
-    let rNorm = clamp(s.r / 256, 0, 0.999999);
-    let gNorm = clamp(s.g / 256, 0, 0.999999);
-    let bNorm = clamp(s.b / 256, 0, 0.999999);
-    let oNorm = clamp(s.opacity / (GOLDEN_SPLAT_ONE + 1), 0, 0.999999);
+    const rNorm = clamp(s.r / 256, 0, 0.999999);
+    const gNorm = clamp(s.g / 256, 0, 0.999999);
+    const bNorm = clamp(s.b / 256, 0, 0.999999);
+    const oNorm = clamp(s.opacity / (GOLDEN_SPLAT_ONE + 1), 0, 0.999999);
+
+    const rqRaw = quantxIndex(rNorm, p);
+    const gqRaw = quantxIndex(gNorm, p);
+    const bqRaw = quantxIndex(bNorm, p);
+    const oqRaw = quantxIndex(oNorm, p);
+
+    let qx, qy, qz, qRad, rq, gq, bq, oq;
+    let posHalfCoset = 0;
+    let colHalfCoset = 0;
 
     if (useH4Lattice) {
-      const h4 = projectH4Lattice([rNorm * p, gNorm * p, bNorm * p, oNorm * p]).latticePoint;
-      rNorm = clamp(h4[0] / p, 0, 0.999999);
-      gNorm = clamp(h4[1] / p, 0, 0.999999);
-      bNorm = clamp(h4[2] / p, 0, 0.999999);
-      oNorm = clamp(h4[3] / p, 0, 0.999999);
+      // True 4D Hurwitz D4+ lattice projection on spatial (x, y, z, rad) and appearance (rq, gq, bq, oq)
+      const hp = projectH4Lattice([fx, fy, fz, fRad]);
+      posHalfCoset = hp.coset === 'half' ? 1 : 0;
+      qx = Math.round(hp.latticePoint[0] - (posHalfCoset ? 0.5 : 0));
+      qy = Math.round(hp.latticePoint[1] - (posHalfCoset ? 0.5 : 0));
+      qz = Math.round(hp.latticePoint[2] - (posHalfCoset ? 0.5 : 0));
+      qRad = Math.max(1, Math.round(hp.latticePoint[3] - (posHalfCoset ? 0.5 : 0)));
+
+      const hc = projectH4Lattice([rqRaw, gqRaw, bqRaw, oqRaw]);
+      colHalfCoset = hc.coset === 'half' ? 1 : 0;
+      rq = clamp(Math.round(hc.latticePoint[0] - (colHalfCoset ? 0.5 : 0)), 0, p - 1);
+      gq = clamp(Math.round(hc.latticePoint[1] - (colHalfCoset ? 0.5 : 0)), 0, p - 1);
+      bq = clamp(Math.round(hc.latticePoint[2] - (colHalfCoset ? 0.5 : 0)), 0, p - 1);
+      oq = clamp(Math.round(hc.latticePoint[3] - (colHalfCoset ? 0.5 : 0)), 0, p - 1);
+    } else {
+      qx = Math.round(fx);
+      qy = Math.round(fy);
+      qz = Math.round(fz);
+      qRad = Math.max(1, Math.round(fRad));
+      rq = Math.max(0, rqRaw);
+      gq = Math.max(0, gqRaw);
+      bq = Math.max(0, bqRaw);
+      oq = Math.max(0, oqRaw);
     }
 
-    const normBook = getFibonacciSphereCodebook(normalCodebookSizeForRungs(p));
-    const rq = Math.max(0, quantxIndex(rNorm, p));
-    const gq = Math.max(0, quantxIndex(gNorm, p));
-    const bq = Math.max(0, quantxIndex(bNorm, p));
-    const oq = Math.max(0, quantxIndex(oNorm, p));
     const eq = Math.max(0, quantxIndex(clamp(s.emissive / 256, 0, 0.999999), Math.max(4, p >> 1)));
     const nIdx = quantizeNormalIdx(s.nx, s.ny, s.nz, normBook);
     const roughQ2 = clamp(Math.round((s.roughness ?? 128) / 64), 0, 3);
-    const flags = (roughQ2 << 2) | ((s.tier & 1) << 1) | (s.aniso & 1);
+    const flags = (posHalfCoset << 5) | (colHalfCoset << 4) | (roughQ2 << 2) | ((s.tier & 1) << 1) | (s.aniso & 1);
 
     const base = i * SYMS_PER_SPLAT;
     streamSyms[base + 0] = qx - prevX;
@@ -473,7 +493,6 @@ export function encodeGoldenGaussianWire(ingested, {
     prevX = qx; prevY = qy; prevZ = qz; prevRad = qRad;
     prevR = rq; prevG = gq; prevB = bq; prevOp = oq; prevEm = eq;
 
-    // Populate multi-scale geometric + radiative latent moments for NN consumers
     const rShell = Math.min(3, Math.floor(Math.hypot(s.wx, s.wy, s.wz) / (GOLDEN_SPLAT_ONE * 0.55)));
     featureBins16[rShell] += s.aniso ? 3 : 1;
     featureBins16[4 + ((s.wy >= 0 ? 2 : 0) + (Math.hypot(s.wx, s.wz) > GOLDEN_SPLAT_ONE ? 1 : 0))] += (oq + 1);
@@ -487,18 +506,18 @@ export function encodeGoldenGaussianWire(ingested, {
     featureBins16[15] += Math.abs(normBook[nIdx][1]) > 1800 ? 2 : 1;
   }
 
-  // Transform the 16-slot latent summary via exact integer Order-2 Fibonacci-Hadamard
   const latentSpectrum16 = Int32Array.from(featureBins16, (v) => Math.round(v / Math.max(1, N >> 4)));
   fwhtFibonacciInt32(latentSpectrum16, 2);
 
   const entropy = encodeFibonacciStream(streamSyms, { signed: true });
-  const wireBytes = entropy.words.byteLength + 32; // +32B packet header
+  const wireBytes = entropy.words.byteLength + 32;
   const rawVoxelBytes = ingested.rawVoxelBytes || (32 * 32 * 32 * VOXEL_CHANNELS);
 
   return {
     splatCount: N,
     quantLevels: p,
     posQuantStep: posStep,
+    useH4Lattice: Boolean(useH4Lattice),
     words: entropy.words,
     bitLength: entropy.bitLength,
     symbolCount: entropy.symbolCount,
@@ -510,16 +529,27 @@ export function encodeGoldenGaussianWire(ingested, {
   };
 }
 
+function dequantxFractional(qFloat, p) {
+  const q0 = clamp(Math.floor(qFloat), 0, p - 1);
+  const q1 = clamp(q0 + 1, 0, p - 1);
+  const frac = qFloat - Math.floor(qFloat);
+  const v0 = dequantxMid(q0, p);
+  const v1 = dequantxMid(q1, p);
+  return v0 + (v1 - v0) * frac;
+}
+
 /**
- * Reconstructs Golden-Gaussian splats from an `'11'`-delimited wire packet, with optional
- * Neural Boltzmann-KAN + 3D Biharmonic `(Attn - I)^2` detail imprinting to snap coarse
- * low-bitrate rungs back onto crisp Golden-proportioned luminance/color manifolds.
+ * Reconstructs Golden-Gaussian splats from an `'11'`-delimited wire packet.
+ * When `neuralImprint` is enabled, runs 3D Spatial Neighbor Non-Shrinking Taubin/Biharmonic
+ * `(Attn - I)^2` Surface Position + Normal + Appearance Fairing gated by `GoldenBoltzmann` +
+ * `GoldenKAN` crease detection — visibly relaxing cubic voxel stair-steps onto smooth curved
+ * manifolds while preserving sharp crystal facets and pillar edges.
  */
 export function decodeGoldenGaussianWire(packet, {
   neuralImprint = true,
-  biharmonicAlpha = 0.08
+  biharmonicAlpha = 0.42
 } = {}) {
-  const { splatCount: N, quantLevels: p, posQuantStep: posStep, words, symbolCount, bitLength } = packet;
+  const { splatCount: N, quantLevels: p, posQuantStep: posStep, words, symbolCount, bitLength, useH4Lattice = false } = packet;
   const syms = decodeFibonacciStream(words, symbolCount, { signed: true, bitLength });
   const SYMS_PER_SPLAT = 11;
   const bound = 2 * GOLDEN_SPLAT_ONE + 512;
@@ -547,17 +577,20 @@ export function decodeGoldenGaussianWire(packet, {
     prevX = qx; prevY = qy; prevZ = qz; prevRad = qRad;
     prevR = rq; prevG = gq; prevB = bq; prevOp = oq; prevEm = eq;
 
+    const posOff = (useH4Lattice && ((flags >> 5) & 1)) ? 0.5 : 0;
+    const colOff = (useH4Lattice && ((flags >> 4) & 1)) ? 0.5 : 0;
     const nVec = normBook[nIdx];
     const roughQ2 = (flags >> 2) & 3;
+
     splats[i] = {
-      wx: qx * posStep - bound,
-      wy: qy * posStep - bound,
-      wz: qz * posStep - bound,
-      radius: qRad * posStep,
-      r: clamp(Math.round(dequantxMid(rq, p) * 255), 0, 255),
-      g: clamp(Math.round(dequantxMid(gq, p) * 255), 0, 255),
-      b: clamp(Math.round(dequantxMid(bq, p) * 255), 0, 255),
-      opacity: clamp(Math.round(dequantxMid(oq, p) * GOLDEN_SPLAT_ONE), 48, GOLDEN_SPLAT_ONE),
+      wx: Math.round((qx + posOff) * posStep - bound),
+      wy: Math.round((qy + posOff) * posStep - bound),
+      wz: Math.round((qz + posOff) * posStep - bound),
+      radius: Math.max(36, Math.round((qRad + posOff * 0.5) * posStep)),
+      r: clamp(Math.round(dequantxFractional(rq + colOff, p) * 255), 0, 255),
+      g: clamp(Math.round(dequantxFractional(gq + colOff, p) * 255), 0, 255),
+      b: clamp(Math.round(dequantxFractional(bq + colOff, p) * 255), 0, 255),
+      opacity: clamp(Math.round(dequantxFractional(oq + colOff, p) * GOLDEN_SPLAT_ONE), 48, GOLDEN_SPLAT_ONE),
       emissive: eq === 0 ? 0 : clamp(Math.round(dequantxMid(eq, emisP) * 255), 0, 255),
       roughness: roughQ2 * 64 + 28,
       nx: nVec[0],
@@ -568,62 +601,168 @@ export function decodeGoldenGaussianWire(packet, {
     };
   }
 
-  // Neural Boltzmann-KAN contrast imprinting + local Z-neighbor biharmonic (Attn - I)^2 relaxation
-  if (neuralImprint && N > 4) {
-    const bm = new GoldenBoltzmann(8, 16, { seed: 233, backend: 'webgpu' });
-    const rArr = new Float64Array(N);
-    const gArr = new Float64Array(N);
-    const bArr = new Float64Array(N);
-    for (let i = 0; i < N; i++) {
-      rArr[i] = splats[i].r;
-      gArr[i] = splats[i].g;
-      bArr[i] = splats[i].b;
-    }
-    // Local 1D Z-curve Attention-Laplacian (Attn - I) along coherent spatial neighbors
-    const lapR = new Float64Array(N);
-    const lapG = new Float64Array(N);
-    const lapB = new Float64Array(N);
-    for (let i = 1; i + 1 < N; i++) {
-      const dPrev = Math.hypot(splats[i].wx - splats[i - 1].wx, splats[i].wy - splats[i - 1].wy, splats[i].wz - splats[i - 1].wz);
-      const dNext = Math.hypot(splats[i].wx - splats[i + 1].wx, splats[i].wy - splats[i + 1].wy, splats[i].wz - splats[i + 1].wz);
-      if (dPrev < 650 && dNext < 650 && splats[i].aniso === splats[i - 1].aniso) {
-        lapR[i] = 0.5 * (rArr[i - 1] + rArr[i + 1]) - rArr[i];
-        lapG[i] = 0.5 * (gArr[i - 1] + gArr[i + 1]) - gArr[i];
-        lapB[i] = 0.5 * (bArr[i - 1] + bArr[i + 1]) - bArr[i];
-      }
-    }
+  // 3D Spatial Neighbor Non-Shrinking Biharmonic / Taubin Surface Fairing + Boltzmann-KAN Crease Gate
+  if (neuralImprint && N > 8) {
+    const bm = new GoldenBoltzmann(8, 16, { seed: 233, backend: 'cpu' });
     const vis8 = new Uint8Array(8);
-    for (let i = 1; i + 1 < N; i++) {
-      // 4th-order biharmonic update suppresses quantization stair-stepping while preserving linear ramps!
-      const biR = 0.5 * (lapR[i - 1] + lapR[i + 1]) - lapR[i];
-      const biG = 0.5 * (lapG[i - 1] + lapG[i + 1]) - lapG[i];
-      const biB = 0.5 * (lapB[i - 1] + lapB[i + 1]) - lapB[i];
 
-      const gradMag = Math.max(Math.abs(lapR[i]), Math.abs(lapG[i]), Math.abs(lapB[i]));
-      const rungSpan = 255 / Math.max(2, p);
-      if (gradMag > 0 && gradMag <= rungSpan * 0.55) {
-        const lum = (rArr[i] * 5 + gArr[i] * 8 + bArr[i] * 3) >> 4;
+    // Compute median surface splat radius to set the 3D spatial bucket scale
+    let sumRad = 0, surfCount = 0;
+    for (let i = 0; i < N; i++) {
+      if (splats[i].aniso === 1) { sumRad += splats[i].radius; surfCount++; }
+    }
+    const avgRad = surfCount > 0 ? sumRad / surfCount : 220;
+    const cellSz = Math.max(96, Math.round(avgRad * 2.15));
+    const buckets = new Map();
+    const keyOf = (bx, by, bz) => ((bx + 512) << 20) | ((by + 512) << 10) | (bz + 512);
+
+    for (let i = 0; i < N; i++) {
+      if (splats[i].aniso !== 1) continue;
+      const k = keyOf(Math.floor(splats[i].wx / cellSz), Math.floor(splats[i].wy / cellSz), Math.floor(splats[i].wz / cellSz));
+      let arr = buckets.get(k);
+      if (!arr) { arr = []; buckets.set(k, arr); }
+      arr.push(i);
+    }
+
+    // Precompute neighbor normal-plane displacement Laplacian: h_i = sum_j w_ij * dot(p_j - p_i, n_i)
+    const lapDisp = new Float64Array(N);
+    const smoothedNX = new Float64Array(N);
+    const smoothedNY = new Float64Array(N);
+    const smoothedNZ = new Float64Array(N);
+    const rLap = new Float64Array(N);
+    const gLap = new Float64Array(N);
+    const bLap = new Float64Array(N);
+    const creaseGate = new Float64Array(N);
+    const reach2 = (cellSz * 1.38) * (cellSz * 1.38);
+    const invOne = 1 / GOLDEN_SPLAT_ONE;
+    const invOne2 = invOne * invOne;
+
+    for (let i = 0; i < N; i++) {
+      const si = splats[i];
+      if (si.aniso !== 1) continue;
+      const bx = Math.floor(si.wx / cellSz);
+      const by = Math.floor(si.wy / cellSz);
+      const bz = Math.floor(si.wz / cellSz);
+
+      let wSum = 0;
+      let hAcc = 0;
+      let nxAcc = si.nx * 1.25;
+      let nyAcc = si.ny * 1.25;
+      let nzAcc = si.nz * 1.25;
+      let rAcc = 0, gAcc = 0, bAcc = 0;
+      let minDot = 1.0;
+
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cell = buckets.get(keyOf(bx + dx, by + dy, bz + dz));
+            if (!cell) continue;
+            for (let m = 0; m < cell.length; m++) {
+              const j = cell[m];
+              if (j === i) continue;
+              const sj = splats[j];
+              const ddx = sj.wx - si.wx;
+              const ddy = sj.wy - si.wy;
+              const ddz = sj.wz - si.wz;
+              const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+              if (d2 > reach2) continue;
+              const nDot = (si.nx * sj.nx + si.ny * sj.ny + si.nz * sj.nz) * invOne2;
+              if (nDot < minDot) minDot = nDot;
+              // Bilateral normal-aware weight: preserves hard >55 deg crystal/plinth creases
+              if (nDot < 0.42) continue;
+              const w = (1 - d2 / (reach2 * 1.05)) * (nDot * nDot);
+              const projN = (ddx * si.nx + ddy * si.ny + ddz * si.nz) * invOne;
+              hAcc += w * projN;
+              nxAcc += w * sj.nx;
+              nyAcc += w * sj.ny;
+              nzAcc += w * sj.nz;
+              rAcc += w * (sj.r - si.r);
+              gAcc += w * (sj.g - si.g);
+              bAcc += w * (sj.b - si.b);
+              wSum += w;
+            }
+          }
+        }
+      }
+
+      if (wSum > 0.15) {
+        lapDisp[i] = hAcc / wSum;
+        rLap[i] = rAcc / wSum;
+        gLap[i] = gAcc / wSum;
+        bLap[i] = bAcc / wSum;
+        const nl = Math.hypot(nxAcc, nyAcc, nzAcc) || 1;
+        smoothedNX[i] = (nxAcc / nl) * GOLDEN_SPLAT_ONE;
+        smoothedNY[i] = (nyAcc / nl) * GOLDEN_SPLAT_ONE;
+        smoothedNZ[i] = (nzAcc / nl) * GOLDEN_SPLAT_ONE;
+
+        // KAN + Boltzmann crease gate: high when neighborhood normals agree (staircase on smooth surface),
+        // drops near sharp polyhedral edges where minDot < 0.35
+        const creaseU = clamp(Math.round(Math.max(0, 0.75 - minDot) * 2584), 0, 2584);
+        const kanSalience = evalGoldenKanSpline(creaseU);
+        const lum = (si.r * 5 + si.g * 8 + si.b * 3) >> 4;
         for (let bit = 0; bit < 8; bit++) vis8[bit] = (lum >> bit) & 1;
         const inh = bm.inhibitLocalPeaks(vis8, { gateThresh: 1 });
-        // Edge-preserving Boltzmann-KAN gain: full biharmonic de-stairstepping on flat/linear zones,
-        // tapering smoothly to 0 across salient KAN-detected edges (zero DC brightness shift).
-        const edgeSalience = evalGoldenKanSpline(Math.min(2584, Math.round((gradMag / rungSpan) * 1597)));
-        const gate = Math.max(0.05, 1 - edgeSalience / (GOLDEN_SPLAT_ONE * 1.5)) * (inh.h[0] ? 0.9 : 1.0);
-        const effAlpha = biharmonicAlpha * gate;
-        splats[i].r = clamp(Math.round(rArr[i] - effAlpha * biR), 0, 255);
-        splats[i].g = clamp(Math.round(gArr[i] - effAlpha * biG), 0, 255);
-        splats[i].b = clamp(Math.round(bArr[i] - effAlpha * biB), 0, 255);
+        creaseGate[i] = clamp(1 - kanSalience / (GOLDEN_SPLAT_ONE * 1.65), 0.12, 1.0) * (inh.h[0] ? 0.94 : 1.0);
       }
+    }
+
+    // Second pass: non-shrinking biharmonic correction (lambda * lap - mu * bilap) along normal
+    const lambda = clamp(biharmonicAlpha, 0.05, 0.75);
+    const mu = lambda * 0.46;
+    for (let i = 0; i < N; i++) {
+      const si = splats[i];
+      if (si.aniso !== 1 || creaseGate[i] <= 0) continue;
+      const bx = Math.floor(si.wx / cellSz);
+      const by = Math.floor(si.wy / cellSz);
+      const bz = Math.floor(si.wz / cellSz);
+      let lap2Sum = 0, w2Sum = 0;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cell = buckets.get(keyOf(bx + dx, by + dy, bz + dz));
+            if (!cell) continue;
+            for (let m = 0; m < cell.length; m++) {
+              const j = cell[m];
+              if (j === i || creaseGate[j] <= 0) continue;
+              const sj = splats[j];
+              const d2 = (sj.wx - si.wx) ** 2 + (sj.wy - si.wy) ** 2 + (sj.wz - si.wz) ** 2;
+              if (d2 > reach2) continue;
+              const nDot = (si.nx * sj.nx + si.ny * sj.ny + si.nz * sj.nz) * invOne2;
+              if (nDot < 0.5) continue;
+              lap2Sum += (lapDisp[j] - lapDisp[i]);
+              w2Sum += 1;
+            }
+          }
+        }
+      }
+      const biDisp = w2Sum > 0 ? lap2Sum / w2Sum : 0;
+      const gate = creaseGate[i];
+      const shift = clamp((lambda * lapDisp[i] - mu * biDisp) * gate, -si.radius * 0.58, si.radius * 0.58);
+      si.wx = Math.round(si.wx + shift * si.nx * invOne);
+      si.wy = Math.round(si.wy + shift * si.ny * invOne);
+      si.wz = Math.round(si.wz + shift * si.nz * invOne);
+
+      // Blend quantized codebook normal toward smooth local manifold normal
+      const nBlend = 0.68 * gate;
+      const bnx = si.nx * (1 - nBlend) + smoothedNX[i] * nBlend;
+      const bny = si.ny * (1 - nBlend) + smoothedNY[i] * nBlend;
+      const bnz = si.nz * (1 - nBlend) + smoothedNZ[i] * nBlend;
+      const bLen = Math.hypot(bnx, bny, bnz) || 1;
+      si.nx = Math.round((bnx / bLen) * GOLDEN_SPLAT_ONE);
+      si.ny = Math.round((bny / bLen) * GOLDEN_SPLAT_ONE);
+      si.nz = Math.round((bnz / bLen) * GOLDEN_SPLAT_ONE);
+
+      // De-stairstep quantized RGB bands on smooth surfaces
+      const cGain = 0.30 * gate;
+      si.r = clamp(Math.round(si.r + rLap[i] * cGain), 0, 255);
+      si.g = clamp(Math.round(si.g + gLap[i] * cGain), 0, 255);
+      si.b = clamp(Math.round(si.b + bLap[i] * cGain), 0, 255);
     }
   }
 
   return splats;
 }
 
-/**
- * Packs decoded Golden-Gaussian splats into a contiguous `Int32Array` (`8 x i32 = 32 bytes/splat`)
- * for zero-float WebGPU upload.
- */
 export function packSplatsForGPU(splats) {
   const N = splats.length;
   const buf = new Int32Array(Math.max(1, N) * 8);
@@ -637,7 +776,6 @@ export function packSplatsForGPU(splats) {
     buf[off + 3] = Math.max(32, s.radius | 0);
     u32[off + 4] = ((s.r & 255) | ((s.g & 255) << 8) | ((s.b & 255) << 16) | ((s.emissive & 255) << 24)) >>> 0;
     buf[off + 5] = clamp(s.opacity | 0, 32, GOLDEN_SPLAT_ONE);
-    // Pack signed normal components (-2584..+2584 -> -127..+127 in 3 bytes) + flags in top byte
     const nx8 = clamp(Math.round((s.nx * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
     const ny8 = clamp(Math.round((s.ny * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
     const nz8 = clamp(Math.round((s.nz * 127) / GOLDEN_SPLAT_ONE), -127, 127) & 255;
@@ -648,10 +786,6 @@ export function packSplatsForGPU(splats) {
   return buf;
 }
 
-/**
- * Packs a dense `[D^3 * 6]` voxel volume into `2 x u32` per cell (`8 bytes/voxel`) for
- * ground-truth pure-integer 3D DDA/raymarching comparison on the exact same GPU.
- */
 export function packDenseVoxelsForGPU(volume) {
   const D = volume.dim | 0;
   const total = D * D * D;
@@ -666,7 +800,7 @@ export function packDenseVoxelsForGPU(volume) {
 }
 
 // ============================================================================
-// PURE-INTEGER WEBGPU GOLDEN-GAUSSIAN SPLAT & VOLUMETRIC SHADERS (ZERO f32!)
+// PURE-INTEGER WEBGPU HYBRID RAYTRACE + GOLDEN-BELL SPLAT SHADERS (ZERO f32!)
 // ============================================================================
 
 export const GOLDEN_GAUSSIAN_SPLAT_WGSL = /* wgsl */ `
@@ -677,9 +811,9 @@ struct RenderUniforms {
   tiles_y: u32,
   splat_count: u32,
   voxel_dim: u32,
-  view_mode: u32,           // 0=Shaded Splats, 1=Subductive LOD Highlight, 2=Tile Heatmap, 3=gLog Depth
+  view_mode: u32,           // 0=Shaded, 1=Subductive LOD, 2=Tile Heatmap, 3=gLog Depth
   enable_subduct_lod: u32,  // 1=Split coarse F_n -> F_{n-1} + F_{n-2} close up
-  lod_px_thresh: i32,       // Screen radius threshold in pixels (e.g. 9)
+  lod_px_thresh: i32,       // Base screen radius threshold in pixels
   cam_x: i32,
   cam_y: i32,
   cam_z: i32,
@@ -698,7 +832,11 @@ struct RenderUniforms {
   spec_power: u32,
   band_res: u32,            // 1..252 Base-Phi gLog sub-band resolution
   bg_mode: u32,
-  _pad0: u32,
+  hybrid_mode: u32,         // 1=Analytical Crisp Raytrace + Volumetric Golden Diffusion
+  scene_id: u32,            // 0=temple_aurora, 1=crystal_nebula, 2=torus_reactor
+  bell_freq: i32,           // 0..48 Ringing Golden-Bell radial oscillator frequency
+  bell_amp: i32,            // 0..2584 Ringing Golden-Bell amplitude & negative side-lobe gain
+  seed_phase: i32,          // 0..1023 integer phase
 };
 
 struct InputSplat {
@@ -723,8 +861,8 @@ struct ProjSplat {
   opacity: i32,
   shaded_rgb: u32,
   emissive: i32,
-  tile_bounds: u32, // min_tx(8) | max_tx(8) | min_ty(8) | max_ty(8)
-  active_flags: u32, // bit0=active, bit1=was_subducted_child
+  tile_bounds: u32,  // min_tx(8) | max_tx(8) | min_ty(8) | max_ty(8)
+  active_flags: u32, // bit0=active, bit1=subduct_child, bit2=aniso, bit3=opaque_occl, bits8..31=slab_thick
 };
 
 const FIB: array<u32, 35> = array<u32, 35>(
@@ -734,21 +872,25 @@ const FIB: array<u32, 35> = array<u32, 35>(
   832040u, 1346269u, 2178309u, 3524578u, 5702887u
 );
 
-const ONE: i32 = 2584;       // F_18
+const ONE: i32 = 2584;
 const ONE_U: u32 = 2584u;
-const FIB_MAJ: i32 = 1597;   // F_17 (~0.618 * ONE)
-const FIB_MIN: i32 = 987;    // F_16 (~0.382 * ONE)
-const FOCAL: i32 = 4181;     // F_19 (~1.618 * ONE)
+const FIB_MAJ: i32 = 1597;
+const FIB_MIN: i32 = 987;
+const FOCAL: i32 = 4181;
 const GLOG_SUB: u32 = 252u;
-const GLOG_ONE: u32 = 4536u; // 18 * 252
-const MAX_PER_TILE: u32 = 128u;
+const GLOG_ONE: u32 = 4536u;
+const MAX_PER_TILE: u32 = 1024u;
+const SCENE_SCALE: i32 = 5060; // Matches voxel grid [-1..+1] -> ~[-5060..+5060]
+const INF_DEPTH: u32 = 0x7FFFFFFFu;
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
 @group(0) @binding(1) var<storage, read> in_splats: array<InputSplat>;
 @group(0) @binding(2) var<storage, read_write> proj_splats: array<ProjSplat>;
 @group(0) @binding(3) var<storage, read_write> tile_counts: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read_write> tile_entries: array<vec2<u32>>; // (depth_u32, proj_idx)
+@group(0) @binding(4) var<storage, read_write> tile_entries: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read_write> framebuffer: array<u32>;
+@group(0) @binding(6) var<storage, read_write> tile_opaque_z: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> hybrid_rgbd: array<vec2<u32>>; // .x = rgba, .y = vz_depth
 
 fn isqrt_u32(n: u32) -> u32 {
   var res: u32 = 0u;
@@ -777,6 +919,27 @@ fn dot_fp(ax: i32, ay: i32, az: i32, bx: i32, by: i32, bz: i32) -> i32 {
   let qy: i32 = ay / ONE; let ry: i32 = ay - qy * ONE;
   let qz: i32 = az / ONE; let rz: i32 = az - qz * ONE;
   return qx * bx + qy * by + qz * bz + (rx * bx + ry * by + rz * bz) / ONE;
+}
+
+fn safe_div_fp(num: i32, den: i32) -> i32 {
+  if (den == 0) { return 0; }
+  let q: i32 = num / den;
+  let r: i32 = num - q * den;
+  return q * ONE + (r * ONE) / den;
+}
+
+// Pure-integer quarter-wave parabolic cosine over phase in [0..1023] -> [-ONE..+ONE]
+fn icos_1024(phase_in: i32) -> i32 {
+  let p: u32 = u32(phase_in) & 1023u;
+  let h: u32 = select(p, 1024u - p, p > 512u); // 0..512
+  let neg: bool = h > 256u;
+  let q: i32 = select(i32(h), i32(512u - h), neg); // 0..256 (0 at peak, 256 at zero)
+  let mag: i32 = (((256 - q) * (256 + q)) >> 8) * ONE / 256;
+  return select(mag, -mag, neg);
+}
+
+fn isin_1024(phase_in: i32) -> i32 {
+  return icos_1024(phase_in - 256);
 }
 
 fn unpack_s8(byte_val: u32) -> i32 {
@@ -808,16 +971,30 @@ fn gexp_q(q: u32) -> u32 {
   return base + (span * frac) / GLOG_SUB;
 }
 
-// Pure-Integer Golden Gaussian Bell: ONE * phi^(-q_dist / 252) === ONE * exp(-0.5 * (r/sigma)^2)
 fn gexp_neg_q(q_dist: u32) -> i32 {
   if (q_dist >= GLOG_ONE) { return 0; }
   let r: u32 = clamp(u.band_res, 1u, GLOG_SUB);
   var q_quant: u32 = q_dist;
-  if (r < GLOG_SUB) {
+  if (r < 64u) {
+    // Amplify Golden harmonic terrace bands so R=1..48 visibly contours lobe & radiance envelopes
+    let step: u32 = max(1u, (GLOG_SUB * 2u) / r);
+    q_quant = (q_dist / step) * step;
+  } else if (r < GLOG_SUB) {
     let step: u32 = max(1u, GLOG_SUB / r);
     q_quant = (q_dist / step) * step;
   }
-  return i32(min(ONE_U, gexp_q(GLOG_ONE - q_quant)));
+  return i32(min(ONE_U, gexp_q(GLOG_ONE - min(GLOG_ONE, q_quant))));
+}
+
+fn quantize_channel_glog(c_in: i32) -> i32 {
+  let c: u32 = u32(clamp(c_in, 0, 255));
+  let r: u32 = clamp(u.band_res, 1u, GLOG_SUB);
+  if (r >= 48u || c == 0u) { return i32(c); }
+  // Map 0..255 -> 0..2584, quantize in Base-Phi gLog space at band_res, and invert!
+  let scaled: u32 = max(1u, (c * ONE_U) / 255u);
+  let q: u32 = glog_q(scaled);
+  let rec: u32 = (gexp_q(q) * 255u) / ONE_U;
+  return clamp(i32(rec), 0, 255);
 }
 
 fn golden_spec(ndh: i32, power: u32) -> i32 {
@@ -827,6 +1004,483 @@ fn golden_spec(ndh: i32, power: u32) -> i32 {
   let scaled: u32 = delta * power;
   if (scaled >= GLOG_ONE) { return 0; }
   return i32(min(ONE_U, gexp_q(GLOG_ONE - scaled)));
+}
+
+fn shade_analytical_point(
+  wx: i32, wy: i32, wz: i32,
+  nx: i32, ny: i32, nz: i32,
+  rdx: i32, rdy: i32, rdz: i32,
+  base_r: i32, base_g: i32, base_b: i32,
+  emis: i32, roughness: i32, in_shadow: bool
+) -> vec3<i32> {
+  let lx_s: i32 = (u.light_x - wx) >> 3;
+  let ly_s: i32 = (u.light_y - wy) >> 3;
+  let lz_s: i32 = (u.light_z - wz) >> 3;
+  let l_len: i32 = max(1, i32(isqrt_u32(u32(lx_s * lx_s + ly_s * ly_s + lz_s * lz_s))));
+  let ldx: i32 = (lx_s * ONE) / l_len;
+  let ldy: i32 = (ly_s * ONE) / l_len;
+  let ldz: i32 = (lz_s * ONE) / l_len;
+
+  let ndl_raw: i32 = max(0, dot_fp(nx, ny, nz, ldx, ldy, ldz));
+  let shadow_mul: i32 = select(ONE, 680, in_shadow);
+  let ndl: i32 = (ndl_raw * shadow_mul) / ONE;
+  let hemi: i32 = 660 + ((ny + ONE) * 310) / (2 * ONE);
+  let diff_gain: i32 = hemi + (ndl * 1980) / ONE;
+
+  let hx_r: i32 = (ldx - rdx) >> 2;
+  let hy_r: i32 = (ldy - rdy) >> 2;
+  let hz_r: i32 = (ldz - rdz) >> 2;
+  let h_len: i32 = max(1, i32(isqrt_u32(u32(hx_r * hx_r + hy_r * hy_r + hz_r * hz_r))) << 2);
+  let ndh: i32 = max(0, dot_fp(nx, ny, nz, ((ldx - rdx) * (ONE / 2)) / h_len * 2, ((ldy - rdy) * (ONE / 2)) / h_len * 2, ((ldz - rdz) * (ONE / 2)) / h_len * 2));
+  let spec_pow: u32 = select(u.spec_power, u.spec_power * 2u, roughness < 50);
+  let spec_raw: i32 = (golden_spec(ndh, spec_pow) * max(24, 255 - roughness)) / 255;
+  let spec_s: i32 = select(spec_raw, spec_raw >> 3, in_shadow);
+
+  // Subtle Fresnel rim for smooth spheres & crystal facets
+  let ndv: i32 = clamp(-dot_fp(nx, ny, nz, rdx, rdy, rdz), 0, ONE);
+  let fres: i32 = ((ONE - ndv) * (ONE - ndv)) / ONE;
+  let rim: i32 = (fres * max(0, 140 - roughness)) / 512;
+
+  let r_out: i32 = clamp((base_r * diff_gain) / ONE + (spec_s * 240) / ONE + (emis * 175) / 255 + (rim * 120) / ONE, 0, 255);
+  let g_out: i32 = clamp((base_g * diff_gain) / ONE + (spec_s * 230) / ONE + (emis * 175) / 255 + (rim * 175) / ONE, 0, 255);
+  let b_out: i32 = clamp((base_b * diff_gain) / ONE + (spec_s * 215) / ONE + (emis * 175) / 255 + (rim * 235) / ONE, 0, 255);
+  return vec3<i32>(r_out, g_out, b_out);
+}
+
+fn intersect_aabb(
+  rox: i32, roy: i32, roz: i32,
+  rdx: i32, rdy: i32, rdz: i32,
+  bmin: vec3<i32>, bmax: vec3<i32>
+) -> vec4<i32> {
+  var t_near: i32 = 120;
+  var t_far: i32 = 90000;
+  var n_axis: i32 = 0;
+  var n_sign: i32 = 1;
+
+  let ro = array<i32, 3>(rox, roy, roz);
+  let rd = array<i32, 3>(rdx, rdy, rdz);
+  let mn = array<i32, 3>(bmin.x, bmin.y, bmin.z);
+  let mx = array<i32, 3>(bmax.x, bmax.y, bmax.z);
+
+  for (var a: i32 = 0; a < 3; a = a + 1) {
+    if (abs(rd[a]) < 6) {
+      if (ro[a] < mn[a] || ro[a] > mx[a]) { return vec4<i32>(-1, 0, 0, 0); }
+    } else {
+      let t1: i32 = safe_div_fp(mn[a] - ro[a], rd[a]);
+      let t2: i32 = safe_div_fp(mx[a] - ro[a], rd[a]);
+      let t_lo: i32 = min(t1, t2);
+      let t_hi: i32 = max(t1, t2);
+      if (t_lo > t_near) {
+        t_near = t_lo;
+        n_axis = a;
+        n_sign = select(1, -1, rd[a] > 0);
+      }
+      t_far = min(t_far, t_hi);
+    }
+  }
+  if (t_near > t_far || t_far < 120) { return vec4<i32>(-1, 0, 0, 0); }
+  let nx: i32 = select(0, n_sign * ONE, n_axis == 0);
+  let ny: i32 = select(0, n_sign * ONE, n_axis == 1);
+  let nz: i32 = select(0, n_sign * ONE, n_axis == 2);
+  return vec4<i32>(t_near, nx, ny, nz);
+}
+
+fn intersect_sphere(
+  rox: i32, roy: i32, roz: i32,
+  rdx: i32, rdy: i32, rdz: i32,
+  cx: i32, cy: i32, cz: i32, rad: i32
+) -> i32 {
+  let ox: i32 = (rox - cx) >> 3;
+  let oy: i32 = (roy - cy) >> 3;
+  let oz: i32 = (roz - cz) >> 3;
+  let rs: i32 = rad >> 3;
+  let b_half: i32 = (ox * rdx + oy * rdy + oz * rdz) / ONE;
+  let c_val: i32 = ox * ox + oy * oy + oz * oz - rs * rs;
+  let disc: i32 = b_half * b_half - c_val;
+  if (disc < 0) { return -1; }
+  let root: i32 = i32(isqrt_u32(u32(disc)));
+  let t0: i32 = (-b_half - root) << 3;
+  if (t0 > 120) { return t0; }
+  let t1: i32 = (-b_half + root) << 3;
+  return select(-1, t1, t1 > 120);
+}
+
+fn intersect_cylinder_y(
+  rox: i32, roy: i32, roz: i32,
+  rdx: i32, rdy: i32, rdz: i32,
+  cx: i32, cz: i32, rad: i32, y_min: i32, y_max: i32
+) -> vec4<i32> {
+  var best_t: i32 = 999999;
+  var bnx: i32 = 0; var bny: i32 = 0; var bnz: i32 = 0;
+
+  // Side wall quadratic in XZ (shifted >> 3 for overflow immunity)
+  let ox: i32 = (rox - cx) >> 3;
+  let oz: i32 = (roz - cz) >> 3;
+  let rs: i32 = rad >> 3;
+  let a_q: i32 = (rdx * rdx + rdz * rdz) / ONE;
+  if (a_q > 16) {
+    let b_half: i32 = (ox * rdx + oz * rdz) / ONE;
+    let c_val: i32 = ox * ox + oz * oz - rs * rs;
+    let disc: i32 = b_half * b_half - (a_q * c_val) / ONE;
+    if (disc >= 0) {
+      let root: i32 = i32(isqrt_u32(u32(disc)));
+      let t_cand: i32 = (((-b_half - root) * ONE) / a_q) << 3;
+      if (t_cand > 120 && t_cand < best_t) {
+        let hy: i32 = roy + (rdy * t_cand) / ONE;
+        if (hy >= y_min && hy <= y_max) {
+          best_t = t_cand;
+          let hx: i32 = rox + (rdx * t_cand) / ONE - cx;
+          let hz: i32 = roz + (rdz * t_cand) / ONE - cz;
+          bnx = (hx * ONE) / max(1, rad);
+          bny = 0;
+          bnz = (hz * ONE) / max(1, rad);
+        }
+      }
+    }
+  }
+  // Top & bottom caps
+  if (abs(rdy) >= 8) {
+    for (var cap: i32 = 0; cap < 2; cap = cap + 1) {
+      let y_plane: i32 = select(y_min, y_max, cap == 1);
+      let tc: i32 = safe_div_fp(y_plane - roy, rdy);
+      if (tc > 120 && tc < best_t) {
+        let hx: i32 = (rox + (rdx * tc) / ONE - cx) >> 3;
+        let hz: i32 = (roz + (rdz * tc) / ONE - cz) >> 3;
+        if (hx * hx + hz * hz <= rs * rs) {
+          best_t = tc;
+          bnx = 0;
+          bny = select(-ONE, ONE, cap == 1);
+          bnz = 0;
+        }
+      }
+    }
+  }
+  if (best_t >= 999999) { return vec4<i32>(-1, 0, 0, 0); }
+  return vec4<i32>(best_t, bnx, bny, bnz);
+}
+
+// Exact Cyrus-Beck intersection against the 24-facet convex crystal polytope:
+// 0.62 * (|nx| + |0.85*ny| + |nz|) + 0.38 * max(|nx|, |0.85*ny|, |nz|) <= 0.52
+fn intersect_24facet_crystal(
+  rox: i32, roy: i32, roz: i32,
+  rdx: i32, rdy: i32, rdz: i32
+) -> vec4<i32> {
+  var t_enter: i32 = 120;
+  var t_exit: i32 = 90000;
+  var enx: i32 = 0; var eny: i32 = ONE; var enz: i32 = 0;
+  let rhs: i32 = 26 * SCENE_SCALE; // 131,560
+
+  let perms = array<vec3<i32>, 3>(
+    vec3<i32>(50, 26, 31),
+    vec3<i32>(31, 43, 31),
+    vec3<i32>(31, 26, 50)
+  );
+  for (var p_idx: u32 = 0u; p_idx < 3u; p_idx = p_idx + 1u) {
+    let base_c: vec3<i32> = perms[p_idx];
+    for (var oct: u32 = 0u; oct < 8u; oct = oct + 1u) {
+      let sx: i32 = select(1, -1, (oct & 1u) != 0u);
+      let sy: i32 = select(1, -1, (oct & 2u) != 0u);
+      let sz: i32 = select(1, -1, (oct & 4u) != 0u);
+      let ax: i32 = sx * base_c.x;
+      let ay: i32 = sy * base_c.y;
+      let az: i32 = sz * base_c.z;
+
+      let num: i32 = rhs - (ax * rox + ay * roy + az * roz);
+      let den: i32 = ax * rdx + ay * rdy + az * rdz;
+      if (abs(den) < 64) {
+        if (num < 0) { return vec4<i32>(-1, 0, 0, 0); }
+      } else {
+        let q: i32 = num / den;
+        let rem: i32 = num - q * den;
+        let t_plane: i32 = q * ONE + (rem * ONE) / den;
+        if (den < 0) {
+          if (t_plane > t_enter) {
+            t_enter = t_plane;
+            enx = ax; eny = ay; enz = az;
+          }
+        } else {
+          if (t_plane < t_exit) {
+            t_exit = t_plane;
+          }
+        }
+        if (t_enter > t_exit) { return vec4<i32>(-1, 0, 0, 0); }
+      }
+    }
+  }
+  if (t_exit < 120) { return vec4<i32>(-1, 0, 0, 0); }
+  let nl: i32 = max(1, i32(isqrt_u32(u32(enx * enx + eny * eny + enz * enz))));
+  // Pack thickness in high bits or return normal; caller recomputes exit thickness cheaply if needed
+  return vec4<i32>(t_enter, (enx * ONE) / nl, (eny * ONE) / nl, (enz * ONE) / nl);
+}
+
+fn sdf_torus(wx: i32, wy: i32, wz: i32) -> i32 {
+  let r_xz: i32 = i32(isqrt_u32(u32((wx >> 2) * (wx >> 2) + (wz >> 2) * (wz >> 2)))) << 2;
+  let dr: i32 = r_xz - 2834; // 0.56 * 5060
+  let sy: i32 = (wy * 105) / 100;
+  let tube: i32 = i32(isqrt_u32(u32((dr >> 2) * (dr >> 2) + (sy >> 2) * (sy >> 2)))) << 2;
+  return tube - 1012; // 0.20 * 5060
+}
+
+fn intersect_torus_sdf(
+  rox: i32, roy: i32, roz: i32,
+  rdx: i32, rdy: i32, rdz: i32
+) -> vec4<i32> {
+  // Tight bounding box pre-check around the torus
+  let bb: vec4<i32> = intersect_aabb(
+    rox, roy, roz, rdx, rdy, rdz,
+    vec3<i32>(-4000, -1200, -4000),
+    vec3<i32>( 4000,  1200,  4000)
+  );
+  if (bb.x < 0) { return vec4<i32>(-1, 0, 0, 0); }
+  var t: i32 = max(120, bb.x);
+  var hit: bool = false;
+  for (var st: i32 = 0; st < 40; st = st + 1) {
+    let wx: i32 = rox + (rdx * t) / ONE;
+    let wy: i32 = roy + (rdy * t) / ONE;
+    let wz: i32 = roz + (rdz * t) / ONE;
+    if (abs(wx) > 4200 || abs(wy) > 1350 || abs(wz) > 4200) {
+      if (st > 4) { break; }
+    }
+    let d: i32 = sdf_torus(wx, wy, wz);
+    if (d <= 6) {
+      hit = true;
+      break;
+    }
+    t = t + max(8, (d * 2380) / ONE);
+    if (t > 45000) { break; }
+  }
+  if (!hit) { return vec4<i32>(-1, 0, 0, 0); }
+  let hx: i32 = rox + (rdx * t) / ONE;
+  let hy: i32 = roy + (rdy * t) / ONE;
+  let hz: i32 = roz + (rdz * t) / ONE;
+  let r_xz: i32 = max(1, i32(isqrt_u32(u32((hx >> 2) * (hx >> 2) + (hz >> 2) * (hz >> 2)))) << 2);
+  let cx: i32 = (hx * 2834) / r_xz;
+  let cz: i32 = (hz * 2834) / r_xz;
+  let gx: i32 = (hx - cx) >> 2;
+  let gy: i32 = ((hy * 110) / 100) >> 2;
+  let gz: i32 = (hz - cz) >> 2;
+  let gl: i32 = max(1, i32(isqrt_u32(u32(gx * gx + gy * gy + gz * gz))));
+  return vec4<i32>(t, (gx * ONE) / gl, (gy * ONE) / gl, (gz * ONE) / gl);
+}
+
+var<workgroup> wg_tile_all_hit: atomic<u32>;
+var<workgroup> wg_tile_max_vz: atomic<u32>;
+
+@compute @workgroup_size(16, 16)
+fn raytrace_analytical(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32
+) {
+  if (lidx == 0u) {
+    atomicStore(&wg_tile_all_hit, 1u);
+    atomicStore(&wg_tile_max_vz, 0u);
+  }
+  workgroupBarrier();
+
+  let px_u: u32 = wid.x * 16u + lid.x;
+  let py_u: u32 = wid.y * 16u + lid.y;
+  let in_bounds: bool = (px_u < u.width) && (py_u < u.height);
+
+  var hit_vz: u32 = INF_DEPTH;
+  var packed_col: u32 = 0u;
+
+  if (in_bounds) {
+    let w_i: i32 = i32(u.width);
+    let h_i: i32 = i32(u.height);
+    let sx: i32 = ((i32(px_u) * 4 + 2 - w_i * 2) * ONE) / (h_i * 2);
+    let sy: i32 = ((h_i * 2 - (i32(py_u) * 4 + 2)) * ONE) / (h_i * 2);
+
+    let rx_raw: i32 = (sx * u.right_x + sy * u.up_x + FOCAL * u.fwd_x) / ONE;
+    let ry_raw: i32 = (sx * u.right_y + sy * u.up_y + FOCAL * u.fwd_y) / ONE;
+    let rz_raw: i32 = (sx * u.right_z + sy * u.up_z + FOCAL * u.fwd_z) / ONE;
+    let r_len: i32 = max(1, i32(isqrt_u32(u32((rx_raw >> 2) * (rx_raw >> 2) + (ry_raw >> 2) * (ry_raw >> 2) + (rz_raw >> 2) * (rz_raw >> 2)))) << 2);
+    let rdx: i32 = (rx_raw * ONE) / r_len;
+    let rdy: i32 = (ry_raw * ONE) / r_len;
+    let rdz: i32 = (rz_raw * ONE) / r_len;
+
+    let sky_t: i32 = (i32(py_u) * 256) / max(1, h_i);
+    var final_r: i32 = select(14 + (sky_t * 14) / 256, 0, u.bg_mode == 1u);
+    var final_g: i32 = select(19 + (sky_t * 20) / 256, 0, u.bg_mode == 1u);
+    var final_b: i32 = select(30 + (sky_t * 32) / 256, 0, u.bg_mode == 1u);
+
+    var best_t: i32 = 999999;
+    var hnx: i32 = 0; var hny: i32 = ONE; var hnz: i32 = 0;
+    var mat_r: i32 = 200; var mat_g: i32 = 200; var mat_b: i32 = 200;
+    var mat_emis: i32 = 0; var mat_rough: i32 = 128;
+    var prim_id: i32 = -1;
+
+    if (u.scene_id == 0u) {
+      // 1. Lower stepped marble plinth
+      let b1: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4250, -5060, -4250), vec3<i32>(4250, -2631, 4250));
+      if (b1.x > 0 && b1.x < best_t) {
+        best_t = b1.x; hnx = b1.y; hny = b1.z; hnz = b1.w; prim_id = 1;
+      }
+      // 2. Upper gold-marble plinth
+      let b2: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-3137, -2631, -3137), vec3<i32>(3137, -1822, 3137));
+      if (b2.x > 0 && b2.x < best_t) {
+        best_t = b2.x; hnx = b2.y; hny = b2.z; hnz = b2.w; prim_id = 2;
+      }
+      // 3. Four fluted Golden pillars
+      for (var pk: u32 = 0u; pk < 4u; pk = pk + 1u) {
+        let pcx: i32 = select(-2530, 2530, (pk & 1u) != 0u);
+        let pcz: i32 = select(-2530, 2530, (pk & 2u) != 0u);
+        let cyl: vec4<i32> = intersect_cylinder_y(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, pcx, pcz, 658, -1822, 1822);
+        if (cyl.x > 0 && cyl.x < best_t) {
+          best_t = cyl.x; hnx = cyl.y; hny = cyl.z; hnz = cyl.w; prim_id = 3 + i32(pk);
+        }
+      }
+      // 4. Central levitating Golden Sun Sphere
+      let ts: i32 = intersect_sphere(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, 0, -202, 0, 1467);
+      if (ts > 0 && ts < best_t) {
+        best_t = ts;
+        let sx_w: i32 = u.cam_x + (rdx * ts) / ONE;
+        let sy_w: i32 = u.cam_y + (rdy * ts) / ONE + 202;
+        let sz_w: i32 = u.cam_z + (rdz * ts) / ONE;
+        hnx = (sx_w * ONE) / 1467;
+        hny = (sy_w * ONE) / 1467;
+        hnz = (sz_w * ONE) / 1467;
+        prim_id = 10;
+      }
+
+      if (prim_id > 0) {
+        let wx: i32 = u.cam_x + (rdx * best_t) / ONE;
+        let wy: i32 = u.cam_y + (rdy * best_t) / ONE;
+        let wz: i32 = u.cam_z + (rdz * best_t) / ONE;
+        if (prim_id == 1) {
+          let chk: i32 = (((wx + 6000) / 1265) + ((wz + 6000) / 1265)) & 1;
+          let sub: i32 = select(0, 18, chk != 0);
+          mat_r = 198 - sub; mat_g = 188 - sub; mat_b = 168 - sub; mat_emis = 0; mat_rough = 120;
+        } else if (prim_id == 2) {
+          mat_r = 224; mat_g = 196; mat_b = 124; mat_emis = 12; mat_rough = 82;
+        } else if (prim_id >= 3 && prim_id < 7) {
+          // Smooth procedural column fluting
+          let flute_ph: i32 = (hnx * 3 + hnz * 3) >> 2;
+          let fl: i32 = (icos_1024(flute_ph) * 12) / ONE;
+          mat_r = 214 + fl; mat_g = 206 + fl; mat_b = 188 + fl; mat_emis = 0; mat_rough = 95;
+        } else {
+          mat_r = 248; mat_g = 202; mat_b = 76; mat_emis = 74; mat_rough = 22;
+        }
+
+        // Analytical shadow ray toward directional light
+        var shadow: bool = false;
+        if (prim_id != 10) {
+          let slx: i32 = (u.light_x - wx) >> 3;
+          let sly: i32 = (u.light_y - wy) >> 3;
+          let slz: i32 = (u.light_z - wz) >> 3;
+          let sll: i32 = max(1, i32(isqrt_u32(u32(slx * slx + sly * sly + slz * slz))));
+          let sdx: i32 = (slx * ONE) / sll;
+          let sdy: i32 = (sly * ONE) / sll;
+          let sdz: i32 = (slz * ONE) / sll;
+          let ox: i32 = wx + (hnx * 36) / ONE;
+          let oy: i32 = wy + (hny * 36) / ONE;
+          let oz: i32 = wz + (hnz * 36) / ONE;
+          if (intersect_sphere(ox, oy, oz, sdx, sdy, sdz, 0, -202, 0, 1467) > 0) { shadow = true; }
+          if (!shadow && prim_id <= 2) {
+            for (var spk: u32 = 0u; spk < 4u; spk = spk + 1u) {
+              let spcx: i32 = select(-2530, 2530, (spk & 1u) != 0u);
+              let spcz: i32 = select(-2530, 2530, (spk & 2u) != 0u);
+              if (intersect_cylinder_y(ox, oy, oz, sdx, sdy, sdz, spcx, spcz, 658, -1822, 1822).x > 0) {
+                shadow = true;
+              }
+            }
+          }
+        }
+        let lit = shade_analytical_point(wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz, mat_r, mat_g, mat_b, mat_emis, mat_rough, shadow);
+        final_r = lit.x; final_g = lit.y; final_b = lit.z;
+      }
+    } else if (u.scene_id == 1u) {
+      // Exact 24-facet sapphire-emerald crystal polytope
+      let cr: vec4<i32> = intersect_24facet_crystal(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz);
+      if (cr.x > 0) {
+        best_t = cr.x; hnx = cr.y; hny = cr.z; hnz = cr.w; prim_id = 20;
+        let wx: i32 = u.cam_x + (rdx * best_t) / ONE;
+        let wy: i32 = u.cam_y + (rdy * best_t) / ONE;
+        let wz: i32 = u.cam_z + (rdz * best_t) / ONE;
+        let ph: i32 = ((wx * 4 - wy * 3 + wz * 4) * 163) / SCENE_SCALE + u.seed_phase;
+        let band: i32 = (ONE + icos_1024(ph)) >> 1; // 0..ONE
+        mat_r = 52 + (82 * band) / ONE;
+        mat_g = 172 + (74 * band) / ONE;
+        mat_b = 252;
+        let lit = shade_analytical_point(wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz, mat_r, mat_g, mat_b, 96, 16, false);
+        // Internal chromatic refraction glow at crystal core
+        let core_r: i32 = i32(isqrt_u32(u32((wx >> 3) * (wx >> 3) + (wy >> 3) * (wy >> 3) + (wz >> 3) * (wz >> 3)))) << 3;
+        let inner_glow: i32 = clamp(2600 - core_r, 0, 2600);
+        final_r = clamp(lit.x + (inner_glow * 24) / 2600, 0, 255);
+        final_g = clamp(lit.y + (inner_glow * 52) / 2600, 0, 255);
+        final_b = clamp(lit.z + (inner_glow * 32) / 2600, 0, 255);
+      }
+    } else {
+      // Torus reactor: smooth cylinder base + exact sphere-traced Golden torus
+      let base_c: vec4<i32> = intersect_cylinder_y(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, 0, 0, 4352, -5060, -3238);
+      if (base_c.x > 0 && base_c.x < best_t) {
+        best_t = base_c.x; hnx = base_c.y; hny = base_c.z; hnz = base_c.w; prim_id = 30;
+      }
+      let tor: vec4<i32> = intersect_torus_sdf(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz);
+      if (tor.x > 0 && tor.x < best_t) {
+        best_t = tor.x; hnx = tor.y; hny = tor.z; hnz = tor.w; prim_id = 31;
+      }
+      if (prim_id > 0) {
+        let wx: i32 = u.cam_x + (rdx * best_t) / ONE;
+        let wy: i32 = u.cam_y + (rdy * best_t) / ONE;
+        let wz: i32 = u.cam_z + (rdz * best_t) / ONE;
+        var shadow: bool = false;
+        if (prim_id == 30) {
+          // Ring-shaped plasma illumination & torus shadow on the steel base
+          let r_base: i32 = i32(isqrt_u32(u32((wx >> 2) * (wx >> 2) + (wz >> 2) * (wz >> 2)))) << 2;
+          let ring_shadow: bool = abs(r_base - 2834) < 920;
+          shadow = ring_shadow;
+          let core_glow: i32 = clamp(2200 - r_base, 0, 2200);
+          mat_r = 96 + (core_glow * 48) / 2200;
+          mat_g = 108 + (core_glow * 30) / 2200;
+          mat_b = 126 + (core_glow * 14) / 2200;
+          mat_emis = (core_glow * 36) / 2200;
+          mat_rough = 135;
+        } else {
+          // Smooth harmonic stripes around the Golden torus
+          // Chebyshev T_3(cos theta) = 4*cos^3 - 3*cos gives exact 6-fold rotational symmetry with zero atan2!
+          let r_xz: i32 = max(1, i32(isqrt_u32(u32((wx >> 2) * (wx >> 2) + (wz >> 2) * (wz >> 2)))) << 2);
+          let c_th: i32 = (wx * ONE) / r_xz;
+          let s_th: i32 = (wz * ONE) / r_xz;
+          let c2: i32 = (c_th * c_th - s_th * s_th) / ONE;
+          let s2: i32 = (2 * c_th * s_th) / ONE;
+          let c6: i32 = (c2 * ((4 * ((c2 * c2) / ONE) - 3 * ONE))) / ONE;
+          let s6: i32 = (s2 * ((3 * ONE - 4 * ((s2 * s2) / ONE)))) / ONE;
+          let rot6: i32 = (c6 * icos_1024(u.seed_phase) - s6 * isin_1024(u.seed_phase)) / ONE;
+          let stripe: i32 = select(-10, 25, rot6 > 0);
+          mat_r = 232 + stripe; mat_g = 178 + stripe; mat_b = 74; mat_emis = 28; mat_rough = 36;
+        }
+        let lit = shade_analytical_point(wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz, mat_r, mat_g, mat_b, mat_emis, mat_rough, shadow);
+        final_r = lit.x; final_g = lit.y; final_b = lit.z;
+      }
+    }
+
+    if (prim_id > 0) {
+      let wx_h: i32 = u.cam_x + (rdx * best_t) / ONE;
+      let wy_h: i32 = u.cam_y + (rdy * best_t) / ONE;
+      let wz_h: i32 = u.cam_z + (rdz * best_t) / ONE;
+      let vz_cam: i32 = max(1, dot_fp(wx_h - u.cam_x, wy_h - u.cam_y, wz_h - u.cam_z, u.fwd_x, u.fwd_y, u.fwd_z));
+      hit_vz = u32(vz_cam);
+      atomicMax(&wg_tile_max_vz, hit_vz);
+    } else {
+      atomicStore(&wg_tile_all_hit, 0u);
+    }
+
+    let qr: u32 = u32(quantize_channel_glog(final_r));
+    let qg: u32 = u32(quantize_channel_glog(final_g));
+    let qb: u32 = u32(quantize_channel_glog(final_b));
+    let hit_flag: u32 = select(0u, 255u, prim_id > 0);
+    packed_col = qr | (qg << 8u) | (qb << 16u) | (hit_flag << 24u);
+    hybrid_rgbd[py_u * u.width + px_u] = vec2<u32>(packed_col, hit_vz);
+  }
+
+  workgroupBarrier();
+  if (lidx == 0u && wid.x < u.tiles_x && wid.y < u.tiles_y) {
+    if (atomicLoad(&wg_tile_all_hit) == 1u) {
+      let tile_id: u32 = wid.y * u.tiles_x + wid.x;
+      atomicMin(&tile_opaque_z[tile_id], atomicLoad(&wg_tile_max_vz) + 220u);
+    }
+  }
 }
 
 fn emit_single_projected(
@@ -840,6 +1494,13 @@ fn emit_single_projected(
   roughness: i32,
   is_subduct_child: u32
 ) {
+  // In Hybrid Raytrace + Golden Diffusion mode, crisp solid geometry is rendered analytically;
+  // keep only diffusive/translucent Golden splats (aurora, nebula, plasma)!
+  if (u.hybrid_mode == 1u && aniso == 1u && opacity >= 2200) {
+    proj_splats[out_slot].active_flags = 0u;
+    return;
+  }
+
   let rx_w: i32 = wx - u.cam_x;
   let ry_w: i32 = wy - u.cam_y;
   let rz_w: i32 = wz - u.cam_z;
@@ -863,7 +1524,6 @@ fn emit_single_projected(
   let rad_proj: i32 = (radius * FOCAL) / vz;
   let rq2_maj: i32 = clamp((rad_proj * half_h * 4) / ONE, 4, 256);
 
-  // Frustum cull against screen bounds + 3*sigma margin
   let margin_q2: i32 = rq2_maj * 3;
   if (sx_q2 + margin_q2 < 0 || sx_q2 - margin_q2 >= i32(u.width) * 4 ||
       sy_q2 + margin_q2 < 0 || sy_q2 - margin_q2 >= i32(u.height) * 4) {
@@ -871,11 +1531,10 @@ fn emit_single_projected(
     return;
   }
 
-  // Camera-space normal for anisotropic foreshortening + backface culling of opaque rear shells
   let vnx: i32 = dot_fp(nx, ny, nz, u.right_x, u.right_y, u.right_z);
   let vny: i32 = dot_fp(nx, ny, nz, u.up_x, u.up_y, u.up_z);
   let vnz: i32 = dot_fp(nx, ny, nz, u.fwd_x, u.fwd_y, u.fwd_z);
-  if (aniso == 1u && opacity >= 2200 && vnz > 480) {
+  if (aniso == 1u && opacity >= 2200 && vnz > 420) {
     proj_splats[out_slot].active_flags = 0u;
     return;
   }
@@ -889,11 +1548,10 @@ fn emit_single_projected(
     let s2_len: i32 = i32(isqrt_u32(u32(vnx * vnx + vny * vny)));
     if (s2_len > 64) {
       snx = (vnx * 256) / s2_len;
-      sny = (-vny * 256) / s2_len; // screen Y is inverted relative to camera up
+      sny = (-vny * 256) / s2_len;
     }
   }
 
-  // Pure-integer directional lighting + Golden gLog specular highlight
   let base_r: i32 = i32(rgbe & 255u);
   let base_g: i32 = i32((rgbe >> 8u) & 255u);
   let base_b: i32 = i32((rgbe >> 16u) & 255u);
@@ -913,7 +1571,6 @@ fn emit_single_projected(
     let ldy: i32 = (ly * ONE) / l_len;
     let ldz: i32 = (lz * ONE) / l_len;
 
-    // Two-sided surface normal toward camera if back-facing thin shell
     let flip: i32 = select(1, -1, vnz > 300);
     let fnx: i32 = nx * flip;
     let fny: i32 = ny * flip;
@@ -923,7 +1580,6 @@ fn emit_single_projected(
     let hemi: i32 = 680 + ((fny + ONE) * 260) / (2 * ONE);
     let diff_gain: i32 = hemi + (ndl * 1980) / ONE;
 
-    // Halfway vector H = norm(L + V_to_cam)
     let vcx: i32 = (-rx_w * ONE) / max(ONE, vz);
     let vcy: i32 = (-ry_w * ONE) / max(ONE, vz);
     let vcz: i32 = (-rz_w * ONE) / max(ONE, vz);
@@ -931,26 +1587,27 @@ fn emit_single_projected(
     let hy_r: i32 = (ldy + vcy) >> 2;
     let hz_r: i32 = (ldz + vcz) >> 2;
     let h_len: i32 = max(1, i32(isqrt_u32(u32(hx_r * hx_r + hy_r * hy_r + hz_r * hz_r))) << 2);
-    let ndh: i32 = max(0, dot_fp(fnx, fny, fnz, ( (ldx + vcx) * (ONE / 2) ) / h_len * 2, ( (ldy + vcy) * (ONE / 2) ) / h_len * 2, ( (ldz + vcz) * (ONE / 2) ) / h_len * 2));
+    let ndh: i32 = max(0, dot_fp(fnx, fny, fnz, ((ldx + vcx) * (ONE / 2)) / h_len * 2, ((ldy + vcy) * (ONE / 2)) / h_len * 2, ((ldz + vcz) * (ONE / 2)) / h_len * 2));
     let spec_s: i32 = (golden_spec(ndh, u.spec_power) * max(32, 255 - roughness)) / 255;
 
     lit_r = clamp((base_r * diff_gain) / ONE + (spec_s * 235) / ONE + (emis * 180) / 255, 0, 255);
     lit_g = clamp((base_g * diff_gain) / ONE + (spec_s * 225) / ONE + (emis * 180) / 255, 0, 255);
     lit_b = clamp((base_b * diff_gain) / ONE + (spec_s * 205) / ONE + (emis * 180) / 255, 0, 255);
   } else {
-    // Diffusive / volumetric splat: self-luminous Golden glow
     let boost: i32 = ONE + (emis * 1100) / 255;
     lit_r = clamp((base_r * boost) / ONE, 0, 255);
     lit_g = clamp((base_g * boost) / ONE, 0, 255);
     lit_b = clamp((base_b * boost) / ONE, 0, 255);
   }
 
-  // Compute overlapping 16x16 pixel tile bounds (64 Q2 units = 16 pixels)
-  let rad_reach_q2: i32 = (rq2_maj * 21) / 10; // ~2.1 sigma tight screen reach
+  let rad_reach_q2: i32 = (rq2_maj * 22) / 10;
   let min_tx: u32 = u32(clamp((sx_q2 - rad_reach_q2) / 64, 0, i32(u.tiles_x) - 1));
   let max_tx: u32 = u32(clamp((sx_q2 + rad_reach_q2) / 64, 0, i32(u.tiles_x) - 1));
   let min_ty: u32 = u32(clamp((sy_q2 - rad_reach_q2) / 64, 0, i32(u.tiles_y) - 1));
   let max_ty: u32 = u32(clamp((sy_q2 + rad_reach_q2) / 64, 0, i32(u.tiles_y) - 1));
+
+  let is_occl: u32 = select(0u, 1u, aniso == 1u && opacity >= 2250 && rq2_min >= 22);
+  let slab_thick: u32 = u32(clamp((radius * 15) / 10, 140, 1200));
 
   var ps: ProjSplat;
   ps.sx_q2 = sx_q2;
@@ -964,7 +1621,7 @@ fn emit_single_projected(
   ps.shaded_rgb = u32(lit_r) | (u32(lit_g) << 8u) | (u32(lit_b) << 16u);
   ps.emissive = emis;
   ps.tile_bounds = min_tx | (max_tx << 8u) | (min_ty << 16u) | (max_ty << 24u);
-  ps.active_flags = 1u | (is_subduct_child << 1u);
+  ps.active_flags = 1u | (is_subduct_child << 1u) | (aniso << 2u) | (is_occl << 3u) | (slab_thick << 8u);
   proj_splats[out_slot] = ps;
 }
 
@@ -973,6 +1630,7 @@ fn clear_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
   let total_tiles: u32 = u.tiles_x * u.tiles_y;
   if (gid.x < total_tiles) {
     atomicStore(&tile_counts[gid.x], 0u);
+    atomicStore(&tile_opaque_z[gid.x], INF_DEPTH);
   }
 }
 
@@ -989,7 +1647,6 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
   let aniso: u32 = flags & 1u;
   let tier: u32 = (flags >> 1u) & 1u;
 
-  // Estimate screen radius to decide whether to subduct F_n -> F_{n-1} + F_{n-2}
   let vz_est: i32 = dot_fp(s.wx - u.cam_x, s.wy - u.cam_y, s.wz - u.cam_z, u.fwd_x, u.fwd_y, u.fwd_z);
   let half_h: i32 = i32(u.height) / 2;
   var r_px_est: i32 = 0;
@@ -997,35 +1654,44 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
     r_px_est = (((s.radius * FOCAL) / vz_est) * half_h) / ONE;
   }
 
-  let lod_thresh_eff: i32 = max(5, (u.lod_px_thresh * i32(u.height)) / 480);
-  if (u.enable_subduct_lod == 1u && tier == 1u && r_px_est >= lod_thresh_eff) {
-    // Construct an orthogonal surface tangent T perpendicular to normal N
+  let lod_thresh_eff: i32 = max(4, (u.lod_px_thresh * i32(u.height)) / 480);
+  if (u.enable_subduct_lod == 1u && (tier == 1u || r_px_est >= lod_thresh_eff + 3) && r_px_est >= lod_thresh_eff) {
     var tx: i32 = -nz;
     var ty: i32 = 0;
     var tz: i32 = nx;
     if (abs(nx) < 600 && abs(nz) < 600) {
-      tx = ONE;
-      ty = 0;
-      tz = 0;
+      tx = ONE; ty = 0; tz = 0;
     }
     let t_len: i32 = max(1, i32(isqrt_u32(u32((tx >> 2) * (tx >> 2) + (tz >> 2) * (tz >> 2)))) << 2);
     tx = (tx * ONE) / t_len;
     tz = (tz * ONE) / t_len;
 
-    // Golden Fibonacci split: F_17 / F_18 (~0.618) and F_16 / F_18 (~0.382), 1597 + 987 == 2584!
+    // Golden Fibonacci partition: 1597 + 987 = 2584 + subtle normal curvature fanning (+/- F_14 = 377)
     let disp_maj: i32 = (s.radius * FIB_MIN) / (ONE * 2);
     let disp_min: i32 = (s.radius * FIB_MAJ) / (ONE * 2);
-    let op_maj: i32 = max(48, (s.opacity * FIB_MAJ) / ONE);
-    let op_min: i32 = max(48, (s.opacity * FIB_MIN) / ONE);
+    let op_maj: i32 = select(max(48, (s.opacity * FIB_MAJ) / ONE), max(1800, s.opacity), aniso == 1u);
+    let op_min: i32 = select(max(48, (s.opacity * FIB_MIN) / ONE), max(1750, s.opacity), aniso == 1u);
+
+    let bend: i32 = select(0, 377, aniso == 1u);
+    let nx1_r: i32 = nx - (tx * bend) / ONE;
+    let ny1_r: i32 = ny;
+    let nz1_r: i32 = nz - (tz * bend) / ONE;
+    let n1_l: i32 = max(1, i32(isqrt_u32(u32((nx1_r >> 2) * (nx1_r >> 2) + (ny1_r >> 2) * (ny1_r >> 2) + (nz1_r >> 2) * (nz1_r >> 2)))) << 2);
+
+    let nx2_r: i32 = nx + (tx * bend) / ONE;
+    let ny2_r: i32 = ny;
+    let nz2_r: i32 = nz + (tz * bend) / ONE;
+    let n2_l: i32 = max(1, i32(isqrt_u32(u32((nx2_r >> 2) * (nx2_r >> 2) + (ny2_r >> 2) * (ny2_r >> 2) + (nz2_r >> 2) * (nz2_r >> 2)))) << 2);
 
     emit_single_projected(
       i * 2u,
       s.wx - (tx * disp_maj) / ONE,
       s.wy - (ty * disp_maj) / ONE,
       s.wz - (tz * disp_maj) / ONE,
-      (s.radius * 2020) / ONE,
+      (s.radius * 1950) / ONE,
       op_maj,
-      nx, ny, nz, aniso, s.rgbe, s.roughness, 1u
+      (nx1_r * ONE) / n1_l, (ny1_r * ONE) / n1_l, (nz1_r * ONE) / n1_l,
+      aniso, s.rgbe, s.roughness, 1u
     );
     emit_single_projected(
       i * 2u + 1u,
@@ -1034,7 +1700,8 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
       s.wz + (tz * disp_min) / ONE,
       (s.radius * FIB_MAJ) / ONE,
       op_min,
-      nx, ny, nz, aniso, s.rgbe, s.roughness, 1u
+      (nx2_r * ONE) / n2_l, (ny2_r * ONE) / n2_l, (nz2_r * ONE) / n2_l,
+      aniso, s.rgbe, s.roughness, 1u
     );
   } else {
     emit_single_projected(
@@ -1044,6 +1711,35 @@ fn project_and_subduct(@builtin(global_invocation_id) gid: vec3<u32>) {
       nx, ny, nz, aniso, s.rgbe, s.roughness, 0u
     );
     proj_splats[i * 2u + 1u].active_flags = 0u;
+  }
+}
+
+@compute @workgroup_size(64)
+fn build_tile_hiz(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx: u32 = gid.x;
+  if (idx >= u.splat_count * 2u) { return; }
+  let ps: ProjSplat = proj_splats[idx];
+  if ((ps.active_flags & 9u) != 9u) { return; } // active + opaque_occluder
+
+  // Only update Hi-Z on tiles strictly inside the opaque core (1*sigma) so silhouettes are never clipped
+  let core_q2: i32 = (ps.rq2_min * 7) / 10;
+  if (core_q2 < 36) { return; }
+  let c_min_tx: i32 = (ps.sx_q2 - core_q2 + 63) / 64;
+  let c_max_tx: i32 = (ps.sx_q2 + core_q2) / 64 - 1;
+  let c_min_ty: i32 = (ps.sy_q2 - core_q2 + 63) / 64;
+  let c_max_ty: i32 = (ps.sy_q2 + core_q2) / 64 - 1;
+  if (c_min_tx > c_max_tx || c_min_ty > c_max_ty) { return; }
+
+  let tx0: u32 = u32(clamp(c_min_tx, 0, i32(u.tiles_x) - 1));
+  let tx1: u32 = u32(clamp(c_max_tx, 0, i32(u.tiles_x) - 1));
+  let ty0: u32 = u32(clamp(c_min_ty, 0, i32(u.tiles_y) - 1));
+  let ty1: u32 = u32(clamp(c_max_ty, 0, i32(u.tiles_y) - 1));
+  let occl_z: u32 = u32(max(0, ps.depth + 650));
+
+  for (var ty: u32 = ty0; ty <= ty1; ty = ty + 1u) {
+    for (var tx: u32 = tx0; tx <= tx1; tx = tx + 1u) {
+      atomicMin(&tile_opaque_z[ty * u.tiles_x + tx], occl_z);
+    }
   }
 }
 
@@ -1063,18 +1759,25 @@ fn scatter_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var ty: u32 = min_ty; ty <= max_ty; ty = ty + 1u) {
     for (var tx: u32 = min_tx; tx <= max_tx; tx = tx + 1u) {
       let tile_id: u32 = ty * u.tiles_x + tx;
+      if (depth_u > atomicLoad(&tile_opaque_z[tile_id])) { continue; }
       let slot: u32 = atomicAdd(&tile_counts[tile_id], 1u);
+      let base_off: u32 = tile_id * MAX_PER_TILE;
       if (slot < MAX_PER_TILE) {
-        tile_entries[tile_id * MAX_PER_TILE + slot] = vec2<u32>(depth_u, idx);
+        tile_entries[base_off + slot] = vec2<u32>(depth_u, idx);
+      } else {
+        let victim: u32 = (slot * 613u + tile_id * 37u) & (MAX_PER_TILE - 1u);
+        if (depth_u < tile_entries[base_off + victim].x) {
+          tile_entries[base_off + victim] = vec2<u32>(depth_u, idx);
+        }
       }
     }
   }
 }
 
-var<workgroup> wg_entries: array<vec2<u32>, 128>;
+var<workgroup> wg_entries: array<vec2<u32>, 1024>;
 var<workgroup> wg_sort_count: u32;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn sort_tiles(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
   let tile_id: u32 = wid.x;
   if (tile_id >= u.tiles_x * u.tiles_y) { return; }
@@ -1090,18 +1793,21 @@ fn sort_tiles(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
   let count: u32 = workgroupUniformLoad(&wg_sort_count);
   if (count <= 1u) { return; }
 
-  // Next power of 2 >= count (up to 128) for O(log^2 N) shared-SRAM bitonic sort
   var n_pow2: u32 = 2u;
   loop {
-    if (n_pow2 >= count || n_pow2 >= 128u) { break; }
+    if (n_pow2 >= count || n_pow2 >= 1024u) { break; }
     n_pow2 = n_pow2 << 1u;
   }
 
   let base: u32 = tile_id * MAX_PER_TILE;
   let i0: u32 = lid.x;
-  let i1: u32 = lid.x + 64u;
+  let i1: u32 = lid.x + 256u;
+  let i2: u32 = lid.x + 512u;
+  let i3: u32 = lid.x + 768u;
   wg_entries[i0] = select(vec2<u32>(0xFFFFFFFFu, 0u), tile_entries[base + i0], i0 < count);
   wg_entries[i1] = select(vec2<u32>(0xFFFFFFFFu, 0u), tile_entries[base + i1], i1 < count);
+  wg_entries[i2] = select(vec2<u32>(0xFFFFFFFFu, 0u), tile_entries[base + i2], i2 < count);
+  wg_entries[i3] = select(vec2<u32>(0xFFFFFFFFu, 0u), tile_entries[base + i3], i3 < count);
   workgroupBarrier();
 
   var k_size: u32 = 2u;
@@ -1111,15 +1817,18 @@ fn sort_tiles(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     loop {
       if (j_step == 0u) { break; }
       let low_mask: u32 = j_step - 1u;
-      let idx_a: u32 = ((lid.x & ~low_mask) << 1u) | (lid.x & low_mask);
-      let idx_b: u32 = idx_a ^ j_step;
-      if (idx_b < n_pow2) {
-        let asc: bool = (idx_a & k_size) == 0u;
-        let a: vec2<u32> = wg_entries[idx_a];
-        let b: vec2<u32> = wg_entries[idx_b];
-        if ((a.x > b.x) == asc) {
-          wg_entries[idx_a] = b;
-          wg_entries[idx_b] = a;
+      for (var pair_half: u32 = 0u; pair_half < 512u; pair_half = pair_half + 256u) {
+        let t: u32 = lid.x + pair_half;
+        let idx_a: u32 = ((t & ~low_mask) << 1u) | (t & low_mask);
+        let idx_b: u32 = idx_a ^ j_step;
+        if (idx_b < n_pow2) {
+          let asc: bool = (idx_a & k_size) == 0u;
+          let a: vec2<u32> = wg_entries[idx_a];
+          let b: vec2<u32> = wg_entries[idx_b];
+          if ((a.x > b.x) == asc) {
+            wg_entries[idx_a] = b;
+            wg_entries[idx_b] = a;
+          }
         }
       }
       workgroupBarrier();
@@ -1130,6 +1839,8 @@ fn sort_tiles(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
 
   if (i0 < count) { tile_entries[base + i0] = wg_entries[i0]; }
   if (i1 < count) { tile_entries[base + i1] = wg_entries[i1]; }
+  if (i2 < count) { tile_entries[base + i2] = wg_entries[i2]; }
+  if (i3 < count) { tile_entries[base + i3] = wg_entries[i3]; }
 }
 
 var<workgroup> wg_splats: array<ProjSplat, 64>;
@@ -1150,18 +1861,26 @@ fn rasterize_tiles(
   }
   let count: u32 = workgroupUniformLoad(&wg_rast_count);
 
-  // Subtle Golden horizon sky background
   let sky_t: i32 = (i32(py) * 256) / max(1, i32(u.height));
-  let bg_r: i32 = select(14 + (sky_t * 14) / 256, 0, u.bg_mode == 1u);
-  let bg_g: i32 = select(19 + (sky_t * 20) / 256, 0, u.bg_mode == 1u);
-  let bg_b: i32 = select(30 + (sky_t * 32) / 256, 0, u.bg_mode == 1u);
+  var bg_r: i32 = select(14 + (sky_t * 14) / 256, 0, u.bg_mode == 1u);
+  var bg_g: i32 = select(19 + (sky_t * 20) / 256, 0, u.bg_mode == 1u);
+  var bg_b: i32 = select(30 + (sky_t * 32) / 256, 0, u.bg_mode == 1u);
+  var solid_z: i32 = 0x7FFFFFFF;
+
+  if (in_bounds && u.hybrid_mode == 1u) {
+    let hyb: vec2<u32> = hybrid_rgbd[py * u.width + px];
+    bg_r = i32(hyb.x & 255u);
+    bg_g = i32((hyb.x >> 8u) & 255u);
+    bg_b = i32((hyb.x >> 16u) & 255u);
+    solid_z = i32(min(hyb.y, INF_DEPTH));
+  }
 
   if (u.view_mode == 2u) {
     if (in_bounds) {
-      let heat: i32 = clamp(i32(count) * 4, 0, 255);
+      let heat: i32 = clamp(i32(count), 0, 255);
       let hr: u32 = u32(clamp(heat * 2, 0, 255));
-      let hg: u32 = u32(clamp(heat - 40, 0, 220));
-      let hb: u32 = u32(clamp(90 - heat / 2, 18, 160));
+      let hg: u32 = u32(clamp(heat - 30, 0, 220));
+      let hb: u32 = u32(clamp(120 - heat / 2, 18, 180));
       framebuffer[py * u.width + px] = hr | (hg << 8u) | (hb << 16u) | (255u << 24u);
     }
     return;
@@ -1173,10 +1892,20 @@ fn rasterize_tiles(
   var acc_r: i32 = 0;
   var acc_g: i32 = 0;
   var acc_b: i32 = 0;
-  var trans: i32 = ONE; // 2584 = 100% remaining ray transmittance
-  var first_depth: i32 = 0;
-  let base: u32 = tile_id * MAX_PER_TILE;
+  var trans: i32 = ONE;
+  var first_depth: i32 = select(0, solid_z, solid_z < 0x7FFFFFFF);
 
+  // Co-planar Surface Sheet accumulator (prevents front-to-back fish-scale overlap bumps on surfaces!)
+  var sheet_active: bool = false;
+  var sheet_depth: i32 = 0;
+  var sheet_thick: i32 = 240;
+  var sheet_w: i32 = 0;
+  var sheet_max_a: i32 = 0;
+  var sheet_r: i32 = 0;
+  var sheet_g: i32 = 0;
+  var sheet_b: i32 = 0;
+
+  let base: u32 = tile_id * MAX_PER_TILE;
   var batch_start: u32 = 0u;
   loop {
     if (batch_start >= count) { break; }
@@ -1187,44 +1916,121 @@ fn rasterize_tiles(
     }
     workgroupBarrier();
 
-    if (in_bounds && trans >= 55) {
+    if (in_bounds && trans >= 34) {
       for (var k: u32 = 0u; k < batch_len; k = k + 1u) {
-        if (trans < 55) { break; }
+        if (trans < 34) { break; }
         let sp: ProjSplat = wg_splats[k];
+
+        // Depth-clip volumetric splats smoothly against analytical raytraced surfaces
+        var depth_clip: i32 = ONE;
+        if (u.hybrid_mode == 1u && solid_z < 0x7FFFFFFF) {
+          if (sp.depth > solid_z + 180) { break; } // Tile entries are sorted by depth!
+          depth_clip = clamp((solid_z + 180 - sp.depth) * 7, 0, ONE);
+          if (depth_clip <= 8) { continue; }
+        }
+
         let dx: i32 = px_q2 - sp.sx_q2;
         let dy: i32 = py_q2 - sp.sy_q2;
-
         let u_n: i32 = (dx * sp.snx + dy * sp.sny) >> 8;
         let u_t: i32 = (-dx * sp.sny + dy * sp.snx) >> 8;
 
         let d2_n: i32 = (u_n * u_n * 262) / max(16, sp.rq2_min * sp.rq2_min);
         let d2_t: i32 = (u_t * u_t * 262) / max(16, sp.rq2_maj * sp.rq2_maj);
         let q_dist: u32 = u32(max(0, d2_n + d2_t));
-        if (q_dist >= 1160u) { continue; } // ~2.1 sigma smooth rim
+        if (q_dist >= 1220u) { continue; }
 
+        let is_aniso: bool = (sp.active_flags & 4u) != 0u;
         let raw_w: i32 = gexp_neg_q(q_dist);
-        let rim_taper: i32 = clamp(i32(1160u - q_dist) * 4, 0, ONE);
-        let gauss_w: i32 = (raw_w * rim_taper) / ONE;
-        let alpha: i32 = (sp.opacity * gauss_w) / ONE;
-        if (alpha < 6) { continue; }
+        let rim_taper: i32 = clamp(i32(1220u - q_dist) * 4, 0, ONE);
+        var gauss_w: i32 = (raw_w * rim_taper) / ONE;
 
-        if (first_depth == 0) { first_depth = sp.depth; }
-        let weight: i32 = (trans * alpha) / ONE;
+        // Centerline Ringing Golden-Bell Oscillator: K_bell(r) = phi^-q(r) * (1 + (amp/ONE) * cos_phi(freq * r))
+        var signed_bell: i32 = gauss_w;
+        if (u.bell_amp > 0 && u.bell_freq > 0) {
+          let r_norm: i32 = i32(isqrt_u32(q_dist * 64u)); // 0..279 across support
+          let phase: i32 = (r_norm * u.bell_freq) / 8;
+          let osc: i32 = icos_1024(phase);
+          let eff_amp: i32 = select(u.bell_amp >> 2, u.bell_amp, is_aniso);
+          signed_bell = (gauss_w * (ONE + (eff_amp * osc) / ONE)) / ONE;
+        }
 
         var sr: i32 = i32(sp.shaded_rgb & 255u);
         var sg: i32 = i32((sp.shaded_rgb >> 8u) & 255u);
         var sb: i32 = i32((sp.shaded_rgb >> 16u) & 255u);
         if (u.view_mode == 1u && (sp.active_flags & 2u) != 0u) {
-          // Highlight dynamically subducted Golden LOD child lobes in warm gold-cyan
           sr = clamp((sr + 250) >> 1, 0, 255);
           sg = clamp((sg + 215) >> 1, 0, 255);
           sb = clamp((sb + 95) >> 1, 0, 255);
         }
 
-        acc_r = acc_r + (sr * weight) / ONE;
-        acc_g = acc_g + (sg * weight) / ONE;
-        acc_b = acc_b + (sb * weight) / ONE;
-        trans = trans - weight;
+        if (is_aniso && u.hybrid_mode == 0u) {
+          let sp_thick: i32 = i32((sp.active_flags >> 8u) & 4095u);
+          if (sheet_active && sp.depth > sheet_depth + sheet_thick) {
+            // Flush completed front surface sheet cleanly before moving to deeper layer
+            if (sheet_w > 16) {
+              let eff_a: i32 = clamp(sheet_max_a + (sheet_w >> 3), 0, ONE);
+              let fl_w: i32 = (trans * eff_a) / ONE;
+              let norm_w: i32 = max(1, sheet_w);
+              acc_r = acc_r + ((sheet_r / norm_w) * fl_w) / ONE;
+              acc_g = acc_g + ((sheet_g / norm_w) * fl_w) / ONE;
+              acc_b = acc_b + ((sheet_b / norm_w) * fl_w) / ONE;
+              trans = trans - fl_w;
+            }
+            sheet_active = false;
+            sheet_w = 0; sheet_max_a = 0; sheet_r = 0; sheet_g = 0; sheet_b = 0;
+          }
+
+          let signed_a: i32 = (sp.opacity * signed_bell) / ONE;
+          if (signed_a >= 6) {
+            if (!sheet_active) {
+              sheet_active = true;
+              sheet_depth = sp.depth;
+              sheet_thick = sp_thick;
+              if (first_depth == 0 || sp.depth < first_depth) { first_depth = sp.depth; }
+            }
+            sheet_w = sheet_w + signed_a;
+            sheet_max_a = max(sheet_max_a, clamp(signed_a, 0, ONE));
+            sheet_r = sheet_r + sr * signed_a;
+            sheet_g = sheet_g + sg * signed_a;
+            sheet_b = sheet_b + sb * signed_a;
+          } else if (signed_a < -8 && sheet_active && sheet_w > 180) {
+            // Cardinal negative bell side-lobe shaves metaball bulges & sharpens silhouette seams!
+            let shave: i32 = min(sheet_w / 3, -signed_a);
+            let prev_w: i32 = max(1, sheet_w);
+            let mean_r: i32 = sheet_r / prev_w;
+            let mean_g: i32 = sheet_g / prev_w;
+            let mean_b: i32 = sheet_b / prev_w;
+            sheet_w = max(24, sheet_w - shave);
+            sheet_max_a = max(24, sheet_max_a - (shave >> 1));
+            sheet_r = mean_r * sheet_w;
+            sheet_g = mean_g * sheet_w;
+            sheet_b = mean_b * sheet_w;
+          }
+        } else {
+          // Flush any pending surface sheet before compositing deeper volumetric gas
+          if (sheet_active && sp.depth > sheet_depth + (sheet_thick >> 1)) {
+            if (sheet_w > 16) {
+              let eff_a: i32 = clamp(sheet_max_a + (sheet_w >> 3), 0, ONE);
+              let fl_w: i32 = (trans * eff_a) / ONE;
+              let norm_w: i32 = max(1, sheet_w);
+              acc_r = acc_r + ((sheet_r / norm_w) * fl_w) / ONE;
+              acc_g = acc_g + ((sheet_g / norm_w) * fl_w) / ONE;
+              acc_b = acc_b + ((sheet_b / norm_w) * fl_w) / ONE;
+              trans = trans - fl_w;
+            }
+            sheet_active = false;
+            sheet_w = 0; sheet_max_a = 0; sheet_r = 0; sheet_g = 0; sheet_b = 0;
+          }
+          let pos_bell: i32 = max(0, signed_bell);
+          let alpha: i32 = (((sp.opacity * pos_bell) / ONE) * depth_clip) / ONE;
+          if (alpha < 6) { continue; }
+          if (first_depth == 0 || sp.depth < first_depth) { first_depth = sp.depth; }
+          let weight: i32 = (trans * alpha) / ONE;
+          acc_r = acc_r + (sr * weight) / ONE;
+          acc_g = acc_g + (sg * weight) / ONE;
+          acc_b = acc_b + (sb * weight) / ONE;
+          trans = trans - weight;
+        }
       }
     }
     workgroupBarrier();
@@ -1233,8 +2039,18 @@ fn rasterize_tiles(
 
   if (!in_bounds) { return; }
 
+  if (sheet_active && sheet_w > 16 && trans > 0) {
+    let eff_a: i32 = clamp(sheet_max_a + (sheet_w >> 3), 0, ONE);
+    let fl_w: i32 = (trans * eff_a) / ONE;
+    let norm_w: i32 = max(1, sheet_w);
+    acc_r = acc_r + ((sheet_r / norm_w) * fl_w) / ONE;
+    acc_g = acc_g + ((sheet_g / norm_w) * fl_w) / ONE;
+    acc_b = acc_b + ((sheet_b / norm_w) * fl_w) / ONE;
+    trans = trans - fl_w;
+  }
+
   if (u.view_mode == 3u) {
-    if (first_depth == 0) {
+    if (first_depth == 0 || first_depth >= 0x7FFFFFFF) {
       framebuffer[py * u.width + px] = 12u | (16u << 8u) | (24u << 16u) | (255u << 24u);
     } else {
       let qd: i32 = i32(glog_q(u32(first_depth)));
@@ -1244,18 +2060,17 @@ fn rasterize_tiles(
     return;
   }
 
-  let out_r: u32 = u32(clamp(acc_r + (bg_r * trans) / ONE, 0, 255));
-  let out_g: u32 = u32(clamp(acc_g + (bg_g * trans) / ONE, 0, 255));
-  let out_b: u32 = u32(clamp(acc_b + (bg_b * trans) / ONE, 0, 255));
+  let raw_r: i32 = clamp(acc_r + (bg_r * trans) / ONE, 0, 255);
+  let raw_g: i32 = clamp(acc_g + (bg_g * trans) / ONE, 0, 255);
+  let raw_b: i32 = clamp(acc_b + (bg_b * trans) / ONE, 0, 255);
+
+  let out_r: u32 = u32(quantize_channel_glog(raw_r));
+  let out_g: u32 = u32(quantize_channel_glog(raw_g));
+  let out_b: u32 = u32(quantize_channel_glog(raw_b));
   framebuffer[py * u.width + px] = out_r | (out_g << 8u) | (out_b << 16u) | (255u << 24u);
 }
 `;
 
-/**
- * Baseline Pure-Integer Dense 3D Voxel Raymarcher on the exact same camera & lighting
- * so we can measure BOTH PSNR/reconstruction fidelity AND rendering FPS speedup of the
- * compressed Golden-Gaussian wire stream against dense voxel raymarching.
- */
 export const DENSE_VOXEL_RAYMARCH_WGSL = /* wgsl */ `
 struct RenderUniforms {
   width: u32,
@@ -1285,12 +2100,16 @@ struct RenderUniforms {
   spec_power: u32,
   band_res: u32,
   bg_mode: u32,
-  _pad0: u32,
+  hybrid_mode: u32,
+  scene_id: u32,
+  bell_freq: i32,
+  bell_amp: i32,
+  seed_phase: i32,
 };
 
 const ONE: i32 = 2584;
 const FOCAL: i32 = 4181;
-const BOX_HALF: i32 = 5168; // 2 * ONE
+const BOX_HALF: i32 = 5168;
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
 @group(0) @binding(1) var<storage, read> voxels: array<vec2<u32>>;
@@ -1345,7 +2164,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bg_g: i32 = select(19 + (sky_t * 20) / 256, 0, u.bg_mode == 1u);
   let bg_b: i32 = select(30 + (sky_t * 32) / 256, 0, u.bg_mode == 1u);
 
-  // Ray-AABB slab intersection against [-BOX_HALF, +BOX_HALF]^3
   var t_min: i32 = 520;
   var t_max: i32 = 42000;
   let ro: array<i32, 3> = array<i32, 3>(u.cam_x, u.cam_y, u.cam_z);
@@ -1368,9 +2186,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (t_min < t_max) {
     let D: i32 = i32(u.voxel_dim);
-    let dt: i32 = max(72, (4 * ONE) / (D * 2)); // Half-voxel raymarch step
+    let dt: i32 = max(72, (4 * ONE) / (D * 2));
     var t: i32 = t_min;
-    for (var step: i32 = 0; step < 160; step = step + 1) {
+    for (var step_idx: i32 = 0; step_idx < 160; step_idx = step_idx + 1) {
       if (t >= t_max || trans < 21) { break; }
       let wx: i32 = u.cam_x + (rdx * t) / ONE;
       let wy: i32 = u.cam_y + (rdy * t) / ONE;
@@ -1412,7 +2230,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             trans = 0;
             break;
           } else {
-            let alpha: i32 = clamp((dens * ONE) / 420, 12, 1600);
+            let alpha: i32 = clamp((dens * ONE * 32) / (420 * D), 8, 1600);
             let boost: i32 = ONE + (emis * 1100) / 255;
             lr = clamp((cr * boost) / ONE, 0, 255);
             lg = clamp((cg * boost) / ONE, 0, 255);
@@ -1478,10 +2296,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
-/**
- * Builds an exact integer orthonormal camera basis (`ONE = 2584`) looking at `target` from spherical
- * `(yaw, pitch, camDist)`.
- */
 export function buildIntegerOrbitCamera({
   yaw = 0.55,
   pitch = 0.34,
@@ -1506,16 +2320,12 @@ export function buildIntegerOrbitCamera({
   const fl = Math.hypot(fx, fy, fz) || 1;
   fx /= fl; fy /= fl; fz /= fl;
 
-  // Right = normalize(cross(fwd, worldUp))
-  let rx = fz;
-  let ry = 0;
-  let rz = -fx;
-  // Correct right-handed screen X: cross(fwd, [0,1,0]) = (-fz, 0, fx)
-  rx = -fz; rz = fx;
+  let rx = -fz;
+  const ry = 0;
+  let rz = fx;
   const rl = Math.hypot(rx, ry, rz) || 1;
   rx /= rl; rz /= rl;
 
-  // Up = cross(right, fwd)
   const ux = ry * fz - rz * fy;
   const uy = rz * fx - rx * fz;
   const uz = rx * fy - ry * fx;
@@ -1541,16 +2351,20 @@ export function buildIntegerOrbitCamera({
 }
 
 /**
- * Pure-Integer WebGPU Host Engine for Golden-Gaussian Splat & Dense Voxel Comparison Rendering.
+ * Pure-Integer WebGPU Host Engine for Golden-Bell Splats, Analytical Hybrid Raytrace + Golden Diffusion,
+ * and Ground-Truth Dense Voxel Comparison.
  */
 export class GoldenGaussianSplatRendererWebGPU {
-  constructor(device, { width = 640, height = 480, maxSplats = 32768 } = {}) {
+  constructor(device, { width = 640, height = 480, maxSplats = 65536 } = {}) {
     this.device = device;
     this.width = width | 0;
     this.height = height | 0;
     this.maxSplats = Math.max(256, maxSplats | 0);
     this.splatCount = 0;
     this.voxelDim = 32;
+    this.sceneType = 'temple_aurora';
+    this.seed = 89;
+    this.fbGeneration = 0;
     this._initialized = false;
   }
 
@@ -1566,14 +2380,18 @@ export class GoldenGaussianSplatRendererWebGPU {
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ];
     this.splatBGL = device.createBindGroupLayout({ entries: bglEntries });
     const splatLayout = device.createPipelineLayout({ bindGroupLayouts: [this.splatBGL] });
 
-    const [pClear, pProj, pScatter, pSort, pRast, pVoxel] = await Promise.all([
+    const [pClear, pRaytrace, pProj, pHiZ, pScatter, pSort, pRast, pVoxel] = await Promise.all([
       device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'clear_tiles' } }),
+      device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'raytrace_analytical' } }),
       device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'project_and_subduct' } }),
+      device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'build_tile_hiz' } }),
       device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'scatter_tiles' } }),
       device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'sort_tiles' } }),
       device.createComputePipelineAsync({ layout: splatLayout, compute: { module: splatMod, entryPoint: 'rasterize_tiles' } }),
@@ -1581,21 +2399,29 @@ export class GoldenGaussianSplatRendererWebGPU {
     ]);
 
     this.pClear = pClear;
+    this.pRaytrace = pRaytrace;
     this.pProj = pProj;
+    this.pHiZ = pHiZ;
     this.pScatter = pScatter;
     this.pSort = pSort;
     this.pRast = pRast;
     this.pVoxel = pVoxel;
 
-    this._allocateBuffers(this.width, this.height, this.maxSplats);
+    this._allocateScreenBuffers(this.width, this.height);
+    this._allocateSplatBuffers(this.maxSplats);
+    this._rebuildSplatBindGroup();
     this._initialized = true;
   }
 
-  _allocateBuffers(width, height, maxSplats) {
-    this.destroyBuffers();
+  _allocateScreenBuffers(width, height) {
+    for (const k of ['uniformBuf', 'tileCountsBuf', 'tileOpaqueZBuf', 'tileEntriesBuf', 'fbBuf', 'hybridBuf', 'readbackBuf']) {
+      if (this[k]) {
+        try { this[k].destroy(); } catch {}
+        this[k] = null;
+      }
+    }
     this.width = width | 0;
     this.height = height | 0;
-    this.maxSplats = Math.max(256, maxSplats | 0);
     this.tilesX = Math.ceil(this.width / 16);
     this.tilesY = Math.ceil(this.height / 16);
     const numTiles = this.tilesX * this.tilesY;
@@ -1605,33 +2431,54 @@ export class GoldenGaussianSplatRendererWebGPU {
       size: 128,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
     });
-    this.inSplatBuf = d.createBuffer({
-      size: this.maxSplats * 32,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
-    // Each input splat can subduct into 2 child splats -> 2 * maxSplats * 48 bytes
-    this.projSplatBuf = d.createBuffer({
-      size: this.maxSplats * 2 * 48,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-    });
     this.tileCountsBuf = d.createBuffer({
       size: Math.max(16, numTiles * 4),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
     });
+    this.tileOpaqueZBuf = d.createBuffer({
+      size: Math.max(16, numTiles * 4),
+      usage: GPUBufferUsage.STORAGE
+    });
     this.tileEntriesBuf = d.createBuffer({
-      size: Math.max(64, numTiles * 128 * 8),
+      size: Math.max(64, numTiles * 1024 * 8),
       usage: GPUBufferUsage.STORAGE
     });
     this.fbBuf = d.createBuffer({
       size: this.width * this.height * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
     });
+    this.hybridBuf = d.createBuffer({
+      size: this.width * this.height * 8,
+      usage: GPUBufferUsage.STORAGE
+    });
     this.readbackBuf = d.createBuffer({
       size: this.width * this.height * 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
     });
+    this.fbGeneration = (this.fbGeneration + 1) >>> 0;
+  }
 
-    this.splatBG = d.createBindGroup({
+  _allocateSplatBuffers(maxSplats) {
+    for (const k of ['inSplatBuf', 'projSplatBuf']) {
+      if (this[k]) {
+        try { this[k].destroy(); } catch {}
+        this[k] = null;
+      }
+    }
+    this.maxSplats = Math.max(256, maxSplats | 0);
+    const d = this.device;
+    this.inSplatBuf = d.createBuffer({
+      size: this.maxSplats * 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+    this.projSplatBuf = d.createBuffer({
+      size: this.maxSplats * 2 * 48,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+    });
+  }
+
+  _rebuildSplatBindGroup() {
+    this.splatBG = this.device.createBindGroup({
       layout: this.splatBGL,
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuf } },
@@ -1639,21 +2486,28 @@ export class GoldenGaussianSplatRendererWebGPU {
         { binding: 2, resource: { buffer: this.projSplatBuf } },
         { binding: 3, resource: { buffer: this.tileCountsBuf } },
         { binding: 4, resource: { buffer: this.tileEntriesBuf } },
-        { binding: 5, resource: { buffer: this.fbBuf } }
+        { binding: 5, resource: { buffer: this.fbBuf } },
+        { binding: 6, resource: { buffer: this.tileOpaqueZBuf } },
+        { binding: 7, resource: { buffer: this.hybridBuf } }
       ]
     });
   }
 
   resize(width, height) {
     if (width === this.width && height === this.height) return;
-    this._allocateBuffers(width, height, this.maxSplats);
+    this._allocateScreenBuffers(width, height);
+    this._rebuildSplatBindGroup();
     if (this.voxelBuf) this._rebuildVoxelBindGroup();
   }
 
+  /**
+   * Dynamically grows `inSplatBuf` & `projSplatBuf` WITHOUT touching `this.fbBuf`!
+   * Prevents `[Buffer] used in submit while destroyed` when external canvas `blitBG` holds `fbBuf`.
+   */
   uploadSplats(splats) {
     if (splats.length > this.maxSplats) {
-      this._allocateBuffers(this.width, this.height, Math.ceil(splats.length * 1.25));
-      if (this.voxelBuf) this._rebuildVoxelBindGroup();
+      this._allocateSplatBuffers(Math.ceil(splats.length * 1.35));
+      this._rebuildSplatBindGroup();
     }
     this.splatCount = splats.length;
     if (this.splatCount > 0) {
@@ -1664,6 +2518,8 @@ export class GoldenGaussianSplatRendererWebGPU {
 
   uploadDenseVoxels(volume) {
     this.voxelDim = volume.dim | 0;
+    if (volume.sceneType) this.sceneType = volume.sceneType;
+    if (volume.seed !== undefined) this.seed = volume.seed | 0;
     const packed = packDenseVoxelsForGPU(volume);
     if (this.voxelBuf) this.voxelBuf.destroy();
     this.voxelBuf = this.device.createBuffer({
@@ -1688,11 +2544,22 @@ export class GoldenGaussianSplatRendererWebGPU {
   writeRenderUniforms(camera, {
     viewMode = 0,
     enableSubductLod = true,
-    lodPxThresh = 9,
+    lodPxThresh = 6,
     specPower = 8,
     bandRes = 252,
-    bgMode = 0
+    bgMode = 0,
+    hybridMode = false,
+    sceneType = null,
+    bellFreq = 0,
+    bellAmp = 0,
+    seed = null
   } = {}) {
+    const st = sceneType || this.sceneType || 'temple_aurora';
+    const scId = SCENE_TYPE_IDS[st] ?? 0;
+    const sd = seed !== null ? (seed | 0) : (this.seed | 0);
+    const seedPhase = Math.round(((sd % 89) / 89) * 1024) & 1023;
+    this._lastHybridMode = Boolean(hybridMode);
+
     const i32 = new Int32Array(32);
     const u32 = new Uint32Array(i32.buffer);
     u32[0] = this.width;
@@ -1722,18 +2589,31 @@ export class GoldenGaussianSplatRendererWebGPU {
     u32[24] = specPower >>> 0;
     u32[25] = clamp(bandRes | 0, 1, 252) >>> 0;
     u32[26] = bgMode >>> 0;
+    u32[27] = hybridMode ? 1 : 0;
+    u32[28] = scId >>> 0;
+    i32[29] = clamp(bellFreq | 0, 0, 64);
+    i32[30] = clamp(bellAmp | 0, 0, GOLDEN_SPLAT_ONE);
+    i32[31] = seedPhase;
     this.device.queue.writeBuffer(this.uniformBuf, 0, i32);
   }
 
-  encodeSplatFrame(encoder) {
+  encodeSplatFrame(encoder, { hybrid = this._lastHybridMode } = {}) {
     const numTiles = this.tilesX * this.tilesY;
     const p1 = encoder.beginComputePass();
-    p1.setPipeline(this.pClear);
     p1.setBindGroup(0, this.splatBG);
+    p1.setPipeline(this.pClear);
     p1.dispatchWorkgroups(Math.ceil(numTiles / 64));
+    if (hybrid) {
+      p1.setPipeline(this.pRaytrace);
+      p1.dispatchWorkgroups(this.tilesX, this.tilesY);
+    }
     if (this.splatCount > 0) {
       p1.setPipeline(this.pProj);
       p1.dispatchWorkgroups(Math.ceil(this.splatCount / 64));
+      if (!hybrid) {
+        p1.setPipeline(this.pHiZ);
+        p1.dispatchWorkgroups(Math.ceil((this.splatCount * 2) / 64));
+      }
       p1.setPipeline(this.pScatter);
       p1.dispatchWorkgroups(Math.ceil((this.splatCount * 2) / 64));
       p1.setPipeline(this.pSort);
@@ -1744,22 +2624,27 @@ export class GoldenGaussianSplatRendererWebGPU {
     p1.end();
   }
 
+  encodeHybridFrame(encoder) {
+    this.encodeSplatFrame(encoder, { hybrid: true });
+  }
+
   encodeDenseVoxelFrame(encoder) {
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(this.pVoxel);
-    pass.setBindGroup(0, this.voxelBG);
-    pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
-    pass.end();
+    const cpass = encoder.beginComputePass();
+    cpass.setPipeline(this.pVoxel);
+    cpass.setBindGroup(0, this.voxelBG);
+    cpass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
+    cpass.end();
   }
 
   async renderFrameReadback(camera, opts = {}) {
     const mode = opts.mode || 'splats';
-    this.writeRenderUniforms(camera, opts);
+    const isHybrid = mode === 'hybrid' || Boolean(opts.hybridMode);
+    this.writeRenderUniforms(camera, { ...opts, hybridMode: isHybrid });
     const enc = this.device.createCommandEncoder();
     if (mode === 'dense_voxels') {
       this.encodeDenseVoxelFrame(enc);
     } else {
-      this.encodeSplatFrame(enc);
+      this.encodeSplatFrame(enc, { hybrid: isHybrid });
     }
     enc.copyBufferToBuffer(this.fbBuf, 0, this.readbackBuf, 0, this.width * this.height * 4);
     this.device.queue.submit([enc.finish()]);
@@ -1770,11 +2655,11 @@ export class GoldenGaussianSplatRendererWebGPU {
   }
 
   async benchmarkFPS(camera, { mode = 'splats', frames = 80, ...opts } = {}) {
-    this.writeRenderUniforms(camera, opts);
-    // Warmup
+    const isHybrid = mode === 'hybrid' || Boolean(opts.hybridMode);
+    this.writeRenderUniforms(camera, { ...opts, hybridMode: isHybrid });
     const warm = this.device.createCommandEncoder();
     if (mode === 'dense_voxels') this.encodeDenseVoxelFrame(warm);
-    else this.encodeSplatFrame(warm);
+    else this.encodeSplatFrame(warm, { hybrid: isHybrid });
     this.device.queue.submit([warm.finish()]);
     await this.device.queue.onSubmittedWorkDone();
 
@@ -1785,7 +2670,7 @@ export class GoldenGaussianSplatRendererWebGPU {
       const enc = this.device.createCommandEncoder();
       for (let k = 0; k < n; k++) {
         if (mode === 'dense_voxels') this.encodeDenseVoxelFrame(enc);
-        else this.encodeSplatFrame(enc);
+        else this.encodeSplatFrame(enc, { hybrid: isHybrid });
       }
       this.device.queue.submit([enc.finish()]);
       await this.device.queue.onSubmittedWorkDone();
@@ -1800,7 +2685,7 @@ export class GoldenGaussianSplatRendererWebGPU {
   }
 
   destroyBuffers() {
-    for (const k of ['uniformBuf', 'inSplatBuf', 'projSplatBuf', 'tileCountsBuf', 'tileEntriesBuf', 'fbBuf', 'readbackBuf']) {
+    for (const k of ['uniformBuf', 'inSplatBuf', 'projSplatBuf', 'tileCountsBuf', 'tileOpaqueZBuf', 'tileEntriesBuf', 'fbBuf', 'hybridBuf', 'readbackBuf']) {
       if (this[k]) {
         try { this[k].destroy(); } catch {}
         this[k] = null;
@@ -1817,9 +2702,6 @@ export class GoldenGaussianSplatRendererWebGPU {
   }
 }
 
-/**
- * Computes foreground-aware & full-frame PSNR (dB) between two RGBA8 framebuffers.
- */
 export function computeFramePSNR(rgbaA, rgbaB) {
   const nPx = (rgbaA.length / 4) | 0;
   let sumSq = 0;

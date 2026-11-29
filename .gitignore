@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 data/*-ubyte
+visualizer/docs/.vitepress/cache/
+visualizer/docs/.vitepress/dist/
+
