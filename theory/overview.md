@@ -15,3 +15,7 @@ Numerak combines arbitrary-precision Multi-Word Number (MWN) GPU kernels and Pos
 - **[Evens and Odds Decomposition](./evensAndOdds.md)**: Parity partitioning and symmetric reduction properties in parallel bit-array arithmetic.
 - **[Book of Log2](./book_of_log2.md)**: Iterative subduction and high-precision base-2 logarithmic evaluation across normalized PBAs.
 - **[Oracle Log2](./oracle_log2.md)**: Analytical leading-bit and logarithmic oracle formulations for astrolarge representations.
+
+## Golden Gloat (`iEEEEE`) Standard & Multi-Scale Neural Arithmetic
+
+- **[The Golden Gloat (`iEEEEE`) Architecture Whitepaper](./golden_gloat_ieeeee_whitepaper.md)**: Complete mathematical synthesis and empirical verification of bijective $W$-bit Golden-logarithmic numbers (`gloat4/8/16/32`), 1-cycle signed ordering and lossless modular reciprocals, zero-division Golden-octave and exact unit-fraction `super_octave` profiles, the six exact Golden Gaussian Logarithm fixed points, `DirtyGloatAccumulator`, `160-byte` Galois-even Fibonacci-prime Three-Projection decoding, pure-`u32` CPU/WebGPU compute benchmarks, and 4-bit/8-bit neural quantization-in-training results.

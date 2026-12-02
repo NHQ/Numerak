@@ -66,6 +66,7 @@ const libraryFiles = [
     'mwn_fibonacci_entropy_decode.wgsl',
     'mwn_boltzmann_kan_ecc.wgsl',
     'mwn_srsz_kogge_stone.wgsl',
+    'mwn_gloat.wgsl',
     
     // PBA dependencies
     'wgsl/pba_orchestrator.wgsl',

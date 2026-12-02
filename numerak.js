@@ -124,9 +124,12 @@ import { MWNAdicProcess } from './engine/processes/MWNAdicProcess.js';
 import { MWNPisanoModProcess } from './engine/processes/MWNPisanoModProcess.js';
 import { GoldenFibonacciEntropyDecodeProcess } from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 import { SRSZKoggeStoneProcess } from './engine/processes/SRSZKoggeStoneProcess.js';
+import { GoldenGloatProcess, packGloatGpuConfig, GLOAT_GPU_OPCODES } from './engine/processes/GoldenGloatProcess.js';
 import { BoltzmannKanEccProcess } from './deep_learning/GoldenLossyEnergyBottleneck.js';
 import AstrolargeFixedPointAdapter, { deriveGoldenDiscriminant } from './afp.js';
 export * from './codec/GoldenLogBridge.js';
+export * from './codec/GoldenGloat.js';
+export * from './codec/SoftIEEEFloat.js';
 export * from './codec/GoldenRecursiveASTCodec.js';
 export * from './codec/GoldenFibonacciEntropy.js';
 export * from './codec/GoldenSpatiotemporalStreamCodec.js';
@@ -150,34 +153,9 @@ export {
     makeMultiTaskLossAxes,
     makeSearchPolicyAxes
 } from './deep_learning/GoldenDLHypervisor.js';
-export {
-    IDEAL_FORM_GRID_SIZE,
-    IDEAL_FORM_TOKENS,
-    IDEAL_FORM_GRID_SIZE_7,
-    IDEAL_FORM_TOKENS_7,
-    MNIST_CLASS_NAMES,
-    FASHION_CLASS_NAMES,
-    buildGrid14Topology,
-    buildGrid7Topology,
-    downsample28To14Signed,
-    downsample28To7Signed,
-    downsampleForm14To7,
-    encodeImage28ToGrid14Sample,
-    encodeImage28ToGrid7Sample,
-    encodeImage28WithBottleneck14,
-    encodeImage28WithBottleneck7,
-    makeIdealFormVisionCSPAxes,
-    buildHandGeneratedDigitForms14,
-    discoverInitialIdealForms14,
-    refineIdealFormsEM,
-    measureIdealFormSeparation,
-    classifyByIdealFormDistance,
-    evaluateIdealFormRestoration,
-    renderCanvas14Lines,
-    renderFormTriptychASCII
-} from './deep_learning/GoldenIdealFormVision.js';
 export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from './engine/processes/SRSZKoggeStoneProcess.js';
+export * from './engine/processes/GoldenGloatProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRingLWEAndCommitments.js';
@@ -251,6 +229,8 @@ processRegistry.register('BoltzmannKanEccProcess', BoltzmannKanEccProcess);
 processRegistry.register('mwn_boltzmann_kan_ecc', BoltzmannKanEccProcess);
 processRegistry.register('SRSZKoggeStoneProcess', SRSZKoggeStoneProcess);
 processRegistry.register('mwn_srsz_kogge_stone', SRSZKoggeStoneProcess);
+processRegistry.register('GoldenGloatProcess', GoldenGloatProcess);
+processRegistry.register('mwn_golden_gloat', GoldenGloatProcess);
 
 export class TensorRef {
     constructor(id) {
@@ -1090,6 +1070,22 @@ export class NumerakGraph {
             params: { word_count: wordCount }
         });
         return { pos: new TensorRef(outPos), neg: new TensorRef(outNeg) };
+    }
+
+    goldenGloat(inA, inB = 0n, { elemCount = 8, op = 'MUL', config = 16 } = {}) {
+        const nodeId = this._generateNodeId('goldenGloat');
+        const idA = this._resolveId(inA);
+        const idB = this._resolveId(inB);
+        const opCode = typeof op === 'number' ? op : (GLOAT_GPU_OPCODES[String(op).toUpperCase()] ?? GLOAT_GPU_OPCODES.MUL);
+        const packedCfg = packGloatGpuConfig(config);
+        this.nodes.push({
+            id: nodeId,
+            process: 'GoldenGloatProcess',
+            inputs: [idA, idB],
+            outputs: `${nodeId}_out`,
+            params: { elem_count: elemCount, op_code: opCode, packed_cfg: packedCfg }
+        });
+        return new TensorRef(`${nodeId}_out`);
     }
 
     // --- High-Level Orchestration Macros ---

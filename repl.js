@@ -10,8 +10,10 @@ console.log(" Example: await N.int(286n).gDiv(11n).toBigInt()");
 console.log("==================================================\n");
 
 // Dynamically import numerak.js into the Node environment
-import('./numerak.js').then(async ({ NumerakGraph, Numerak, NumerakMathAPI, getOrInitRuntime }) => {
+import('./numerak.js').then(async (numerakMod) => {
+    const { NumerakGraph, Numerak, NumerakMathAPI, getOrInitRuntime } = numerakMod;
     const r = repl.start({ prompt: 'numerak> ' });
+    r.context.Gloat = numerakMod;
 
     // Initialize standalone Node WebGPU runtime by default
     const useRpc = process.env.NUMERAK_PLATFORM === 'rpc';
