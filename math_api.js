@@ -67,6 +67,37 @@ import {
     computeDyadicLucas,
     deconvolveSRM as codebookDeconvolveSRM
 } from './engine/LucasDyadicTowerAndSRM.js';
+import {
+    createGloatConfig,
+    encodeGloat,
+    decodeGloat,
+    gloatNeg,
+    gloatCmp,
+    gloatRecip,
+    gloatMul,
+    gloatDiv,
+    gloatSqrt,
+    gloatRsqrt,
+    gloatAdd,
+    gloatSub,
+    gloatDot,
+    gloatMatMul,
+    gloatDecodeMatmul,
+    gloatEncodeMatmul,
+    DirtyGloatAccumulator,
+    encodeBaseQuantumBand,
+    decodeBaseQuantumBand,
+    evalAnchorRelative,
+    projectHighBits,
+    projectLowBitsAndPrimes,
+    projectAllBitsTower,
+    encodeGGloatTower,
+    decodeGGloatTower,
+    goldenGaussianPhiPlus,
+    goldenGaussianPhiMinus
+} from './codec/GoldenGloat.js';
+import { GoldenGloatProcess } from './engine/processes/GoldenGloatProcess.js';
+import { NumerakEngineV2 } from './engine_v2.js';
 
 function isNestedArray(arr) {
     return Array.isArray(arr) && Array.isArray(arr[0]);
@@ -3078,6 +3109,124 @@ export class NumerakMathAPI {
 
     deconvolveSRM(series, strideK, options = {}) {
         return codebookDeconvolveSRM(series, strideK, options);
+    }
+
+    // --- Numerak Gloat (`iEEEEE`) Standard & Pure-Integer / WebGPU ALU API ---
+
+    gloatConfig(options = {}) {
+        return createGloatConfig(options);
+    }
+
+    gloatEncode(x, widthOrCfg = 16) {
+        return encodeGloat(x, widthOrCfg);
+    }
+
+    gloatDecode(u, widthOrCfg = 16) {
+        return decodeGloat(u, widthOrCfg);
+    }
+
+    gloatNeg(u, widthOrCfg = 16) {
+        return gloatNeg(u, widthOrCfg);
+    }
+
+    gloatCmp(a, b, widthOrCfg = 16) {
+        return gloatCmp(a, b, widthOrCfg);
+    }
+
+    gloatRecip(u, widthOrCfg = 16) {
+        return gloatRecip(u, widthOrCfg);
+    }
+
+    gloatMul(a, b, widthOrCfg = 16) {
+        return gloatMul(a, b, widthOrCfg);
+    }
+
+    gloatDiv(a, b, widthOrCfg = 16) {
+        return gloatDiv(a, b, widthOrCfg);
+    }
+
+    gloatSqrt(u, widthOrCfg = 16) {
+        return gloatSqrt(u, widthOrCfg);
+    }
+
+    gloatRsqrt(u, widthOrCfg = 16) {
+        return gloatRsqrt(u, widthOrCfg);
+    }
+
+    gloatAdd(a, b, widthOrCfg = 16) {
+        return gloatAdd(a, b, widthOrCfg);
+    }
+
+    gloatSub(a, b, widthOrCfg = 16) {
+        return gloatSub(a, b, widthOrCfg);
+    }
+
+    gloatDot(vecA, vecB, widthOrCfg = 16) {
+        return gloatDot(vecA, vecB, widthOrCfg);
+    }
+
+    gloatMatMul(matA, matB, M, K, N, widthOrCfg = 16, options = {}) {
+        return gloatMatMul(matA, matB, M, K, N, widthOrCfg, options);
+    }
+
+    gloatEncodeMatmul(values, widthOrCfg = 16) {
+        return gloatEncodeMatmul(values, widthOrCfg);
+    }
+
+    gloatDecodeMatmul(codes, widthOrCfg = 16) {
+        return gloatDecodeMatmul(codes, widthOrCfg);
+    }
+
+    dirtyGloatAccumulator(options = {}) {
+        return new DirtyGloatAccumulator(options);
+    }
+
+    gloatBaseBandEncode(x, base = 10, p = null) {
+        return encodeBaseQuantumBand(x, base, p);
+    }
+
+    gloatBaseBandDecode(band) {
+        return decodeBaseQuantumBand(band);
+    }
+
+    gloatAnchorRelative(anchor, q) {
+        return evalAnchorRelative(anchor, q);
+    }
+
+    gloatProjectHighBits(r) {
+        return projectHighBits(r);
+    }
+
+    gloatProjectLowBits(r) {
+        return projectLowBitsAndPrimes(r);
+    }
+
+    gloatProjectAllBits(r) {
+        return projectAllBitsTower(r);
+    }
+
+    ggloatEncode(val, options = {}) {
+        return encodeGGloatTower(val, options);
+    }
+
+    ggloatDecode(u, options = {}) {
+        return decodeGGloatTower(u, options);
+    }
+
+    gloatGaussianPhiPlus(delta) {
+        return goldenGaussianPhiPlus(delta);
+    }
+
+    gloatGaussianPhiMinus(delta) {
+        return goldenGaussianPhiMinus(delta);
+    }
+
+    async gloatExec(inA, inB = null, options = {}) {
+        let engine = options.engine || null;
+        if (!engine && this.runtime && this.runtime.device) {
+            engine = new NumerakEngineV2(this.runtime, this.builder.options);
+        }
+        return GoldenGloatProcess.execute(inA, inB, { ...options, engine });
     }
 }
 
