@@ -28,6 +28,14 @@
 
 import { FIB_I32 } from './GoldenBoltzmann.js';
 import { WGSL_MWN_GOLDEN_ARITH } from '../engine/wgsl_libs/mwn_golden_arith.js';
+import {
+    WGSL_MWN_GLOG_ARITH,
+    glogQ12JS,
+    glogDivI32PreJS,
+    glogDivShlI32PreJS,
+    goldenExpPhi256PrepJS,
+    goldenExpPhi256FastJS
+} from '../engine/wgsl_libs/mwn_glog_arith.js';
 
 export const GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT = 'numerak-golden-bidir-tf-v1';
 export const MAX_BIDIR_LAYERS = 6;
@@ -58,13 +66,13 @@ export const DEFAULT_BIDIR_TF_CONFIG = {
     stepCapBody: 3,        // Max Dirty-Dorf ordinal jump on body
     stepCapIn: 3,          // Max Dirty-Dorf ordinal jump on encoder
     batchSize: 32,
-    maxEvalChunk: 64,
+    maxEvalChunk: 128,
     seed: 1597
 };
 
 const PARAMS_WORDS = 64;
 const PARAMS_SLOT_BYTES = 256; // WebGPU minUniformBufferOffsetAlignment
-const MAX_ACT_BYTES_CAP = 104 * 1024 * 1024; // Safe under Apple Metal 128 MB maxStorageBufferBindingSize
+const MAX_ACT_BYTES_CAP_FALLBACK = 104 * 1024 * 1024; // Fallback when device limits are absent
 
 function makeRNG(seed = 1597) {
     let s = (seed >>> 0) || 1;
@@ -142,23 +150,9 @@ function base64ToBytes(b64) {
     return out;
 }
 
-function mwnGoldenDivJS(n, d) {
-    if (d === 0) return 0;
-    return Math.trunc(n / d);
-}
-
 function goldenExpPhi256JS(delta, tau) {
-    if (delta <= 0) return 256;
-    const t = Math.max(1, tau | 0);
-    const q = Math.trunc(delta / t);
-    if (q >= 13) return 0;
-    const r = delta - q * t;
-    const hi = PHI_POW_INV256_JS[q];
-    const lo = PHI_POW_INV256_JS[q + 1];
-    return Math.max(0, hi - Math.trunc(((hi - lo) * r) / t));
+    return goldenExpPhi256FastJS(delta, goldenExpPhi256PrepJS(tau));
 }
-
-const PHI_POW_INV256_JS = [256, 158, 98, 60, 37, 23, 14, 9, 5, 3, 2, 1, 1, 0, 0, 0];
 
 /**
  * Builds a general 2D grid D4-invariant pairwise structural bucket matrix `Uint32Array(N * N)`
@@ -369,6 +363,7 @@ export function packBidirDataset(samples, numNodes) {
 
 const WGSL_BIDIR_COMMON = /* wgsl */ `
 ${WGSL_MWN_GOLDEN_ARITH}
+${WGSL_MWN_GLOG_ARITH}
 
 struct BidirParams {
     num_nodes: u32,
@@ -467,10 +462,6 @@ var<private> FIB_TBL: array<i32, 35> = array<i32, 35>(
     317811, 514229, 832040, 1346269, 2178309, 3524578, 5702887
 );
 
-var<private> PHI_POW_INV256: array<i32, 16> = array<i32, 16>(
-    256, 158, 98, 60, 37, 23, 14, 9, 5, 3, 2, 1, 1, 0, 0, 0
-);
-
 fn fib_at(k: i32) -> i32 {
     return FIB_TBL[u32(clamp(k, 0, 34))];
 }
@@ -488,15 +479,7 @@ fn fib_ord_floor(abs_v: i32) -> i32 {
 }
 
 fn golden_exp_phi256(delta: i32, tau: i32) -> i32 {
-    if (delta <= 0) { return 256; }
-    let t = max(1, tau);
-    let qr = mwn_golden_divrem_i32(delta, t);
-    let q = qr.x;
-    if (q >= 13) { return 0; }
-    let r = qr.y;
-    let hi = PHI_POW_INV256[u32(q)];
-    let lo = PHI_POW_INV256[u32(q + 1)];
-    return max(0, hi - mwn_golden_div_i32((hi - lo) * r, t));
+    return golden_exp_phi256_fast(delta, golden_exp_phi256_prep(tau));
 }
 
 fn sample_idx(s: u32) -> u32 {
@@ -723,79 +706,134 @@ fn off_pool_max_idx() -> u32 { return P.off_pool + 2u * P.max_b * P.d_model; }
 const WGSL_BIDIR_FWD = /* wgsl */ `
 ${WGSL_BIDIR_COMMON}
 
-var<workgroup> wg_i32: array<i32, 64>;
-var<workgroup> wg_q: array<i32, 32>;
-var<workgroup> wg_mix: array<i32, 2048>;
+var<workgroup> wg_r0: array<i32, 64>;
+var<workgroup> wg_r1: array<i32, 64>;
+var<workgroup> wg_r2: array<i32, 64>;
+var<workgroup> wg_s: array<i32, 24>;
+var<workgroup> wg_x_tile: array<i32, 512>;  // 32 tokens x 16 k-tile
+var<workgroup> wg_w_tile: array<i32, 1024>; // 64 out-ch x 16 k-tile
+var<workgroup> wg_k_tile: array<i32, 512>;  // 16 keys x 32 max_Dh
+var<workgroup> wg_v_tile: array<i32, 512>;  // 16 values x 32 max_Dh
+var<workgroup> wg_brel: array<i32, 16>;
 
 @compute @workgroup_size(64)
-fn emb_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
+fn emb_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let tid = lid.x;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
     let D = P.d_model;
-    let d = idx % D;
-    let sn = idx / D;
-    let n = sn % P.num_nodes;
-    let s = sn / P.num_nodes;
+    let sn = s * P.num_nodes + n;
     let sb = sample_idx(s) * P.words_per_sample;
     let feat_mask = ds_buf[sb + 24u + n];
-
-    var acc: i32 = w_val[P.off_b_emb + d];
     let F = P.num_feats;
-    for (var f: u32 = 0u; f < F; f++) {
-        if (((feat_mask >> f) & 1u) != 0u) {
-            acc += w_val[P.off_w_emb + f * D + d];
+    let out_b = off_h_layer(0u) + sn * D;
+
+    for (var d: u32 = tid; d < D; d += 64u) {
+        var acc: i32 = w_val[P.off_b_emb + d];
+        for (var f: u32 = 0u; f < F; f++) {
+            if (((feat_mask >> f) & 1u) != 0u) {
+                acc += w_val[P.off_w_emb + f * D + d];
+            }
         }
+        act_buf[out_b + d] = clamp(acc, -P.act_cap, P.act_cap);
     }
-    act_buf[off_h_layer(0u) + idx] = clamp(acc, -P.act_cap, P.act_cap);
 }
 
+// 1 workgroup (64 threads) per token: coalesced reads, tree reduction, Base-Phi gLog MAD normalization
+// Dispatch: (N, B, 1)
 @compute @workgroup_size(64)
-fn grn_qkv_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+fn grn_qkv_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let tid = lid.x;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let l = P.cur_layer;
     let D = P.d_model;
     let xq_b = off_xq(l) + sn * D;
     let xk_b = off_xk(l) + sn * D;
     let xv_b = off_xv(l) + sn * D;
 
-    // Lock input embedding h_0 to Zero-Mean MAD=64 so residual skips never get drowned out by delta_attn/delta_ffn
+    // Lock input embedding h_0 to Zero-Mean MAD=64
     if (l == 0u) {
         let h0_b = off_h_layer(0u) + sn * D;
-        var s0: i32 = 0;
-        for (var d: u32 = 0u; d < D; d++) { s0 += act_buf[h0_b + d]; }
-        let mu0 = s0 >> P.proj_shift;
-        var a0: i32 = 0;
-        for (var d: u32 = 0u; d < D; d++) {
+        var ls0: i32 = 0;
+        for (var d: u32 = tid; d < D; d += 64u) { ls0 += act_buf[h0_b + d]; }
+        wg_r0[tid] = ls0;
+        workgroupBarrier();
+        for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+            if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+            workgroupBarrier();
+        }
+        let mu0 = wg_r0[0] >> P.proj_shift;
+        workgroupBarrier();
+        var la0: i32 = 0;
+        for (var d: u32 = tid; d < D; d += 64u) {
             let c0 = act_buf[h0_b + d] - mu0;
             act_buf[h0_b + d] = c0;
-            a0 += abs(c0);
+            la0 += abs(c0);
         }
-        let mad0 = max(16, a0 >> P.proj_shift);
-        for (var d: u32 = 0u; d < D; d++) {
-            act_buf[h0_b + d] = clamp(mwn_golden_div_i32(act_buf[h0_b + d] << 6u, mad0), -P.act_cap, P.act_cap);
+        wg_r0[tid] = la0;
+        workgroupBarrier();
+        for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+            if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+            workgroupBarrier();
         }
+        if (tid == 0u) {
+            let mad0 = max(16, wg_r0[0] >> P.proj_shift);
+            wg_s[0] = glog_q12(u32(mad0));
+        }
+        workgroupBarrier();
+        let glog_mad0 = wg_s[0];
+        for (var d: u32 = tid; d < D; d += 64u) {
+            act_buf[h0_b + d] = clamp(glog_div_shl_i32_pre(act_buf[h0_b + d], 6, glog_mad0), -P.act_cap, P.act_cap);
+        }
+        workgroupBarrier();
     }
 
     if (P.enable_dca == 0u) {
         let hin_b = off_h_layer(l) + sn * D;
-        var sum_v: i32 = 0;
-        for (var d: u32 = 0u; d < D; d++) {
+        var lsv: i32 = 0;
+        for (var d: u32 = tid; d < D; d += 64u) {
             let v = act_buf[hin_b + d];
             act_buf[xq_b + d] = v;
-            sum_v += v;
+            lsv += v;
         }
-        let mu = sum_v >> P.proj_shift;
-        var sum_abs: i32 = 0;
-        for (var d: u32 = 0u; d < D; d++) {
+        wg_r0[tid] = lsv;
+        workgroupBarrier();
+        for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+            if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+            workgroupBarrier();
+        }
+        let mu = wg_r0[0] >> P.proj_shift;
+        workgroupBarrier();
+        var lsa: i32 = 0;
+        for (var d: u32 = tid; d < D; d += 64u) {
             let c = act_buf[xq_b + d] - mu;
             act_buf[xq_b + d] = c;
-            sum_abs += abs(c);
+            lsa += abs(c);
         }
-        let mad = max(16, sum_abs >> P.proj_shift);
-        for (var d: u32 = 0u; d < D; d++) {
-            let vn = clamp(mwn_golden_div_i32(act_buf[xq_b + d] << 6u, mad), -P.act_cap, P.act_cap);
+        wg_r0[tid] = lsa;
+        workgroupBarrier();
+        for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+            if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+            workgroupBarrier();
+        }
+        if (tid == 0u) {
+            let mad = max(16, wg_r0[0] >> P.proj_shift);
+            wg_s[0] = glog_q12(u32(mad));
+        }
+        workgroupBarrier();
+        let glog_mad = wg_s[0];
+        for (var d: u32 = tid; d < D; d += 64u) {
+            let vn = clamp(glog_div_shl_i32_pre(act_buf[xq_b + d], 6, glog_mad), -P.act_cap, P.act_cap);
             act_buf[xq_b + d] = vn;
             act_buf[xk_b + d] = vn;
             act_buf[xv_b + d] = vn;
@@ -806,15 +844,12 @@ fn grn_qkv_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bgrn_b = off_bgrn(l);
     let wgrn_b = off_wgrn(l);
     let gate_sh = P.proj_shift + 3u;
-    var wbar_q: array<i32, 6>;
-    var wbar_k: array<i32, 6>;
-    var wbar_v: array<i32, 6>;
     for (var m: u32 = 0u; m <= l; m++) {
         let gm_b = off_h_layer(m) + sn * D;
         var gq: i32 = 0;
         var gk: i32 = 0;
         var gv: i32 = 0;
-        for (var d: u32 = 0u; d < D; d++) {
+        for (var d: u32 = tid; d < D; d += 64u) {
             let gd = act_buf[gm_b + d];
             if (gd != 0) {
                 gq += w_val[wgrn_b + 0u * D + d] * gd;
@@ -822,24 +857,39 @@ fn grn_qkv_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
                 gv += w_val[wgrn_b + 2u * D + d] * gd;
             }
         }
-        wbar_q[m] = clamp(gq >> gate_sh, 0, 64);
-        wbar_k[m] = clamp(gk >> gate_sh, 0, 64);
-        wbar_v[m] = clamp(gv >> gate_sh, 0, 64);
+        wg_r0[tid] = gq;
+        wg_r1[tid] = gk;
+        wg_r2[tid] = gv;
+        workgroupBarrier();
+        for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+            if (tid < st) {
+                wg_r0[tid] += wg_r0[tid + st];
+                wg_r1[tid] += wg_r1[tid + st];
+                wg_r2[tid] += wg_r2[tid + st];
+            }
+            workgroupBarrier();
+        }
+        if (tid == 0u) {
+            wg_s[m] = clamp(wg_r0[0] >> gate_sh, 0, 64);
+            wg_s[6u + m] = clamp(wg_r1[0] >> gate_sh, 0, 64);
+            wg_s[12u + m] = clamp(wg_r2[0] >> gate_sh, 0, 64);
+        }
+        workgroupBarrier();
     }
 
-    var sum_q: i32 = 0;
-    var sum_k: i32 = 0;
-    var sum_v: i32 = 0;
-    for (var d: u32 = 0u; d < D; d++) {
+    var lsq: i32 = 0;
+    var lsk: i32 = 0;
+    var lsv: i32 = 0;
+    for (var d: u32 = tid; d < D; d += 64u) {
         var aq: i32 = 0;
         var ak: i32 = 0;
         var av: i32 = 0;
         for (var m: u32 = 0u; m <= l; m++) {
             let xm = act_buf[off_h_layer(m) + sn * D + d];
             if (xm != 0) {
-                let wqm = max(0, w_val[bgrn_b + (0u * 6u + m) * D + d] + wbar_q[m]);
-                let wkm = max(0, w_val[bgrn_b + (1u * 6u + m) * D + d] + wbar_k[m]);
-                let wvm = max(0, w_val[bgrn_b + (2u * 6u + m) * D + d] + wbar_v[m]);
+                let wqm = max(0, w_val[bgrn_b + (0u * 6u + m) * D + d] + wg_s[m]);
+                let wkm = max(0, w_val[bgrn_b + (1u * 6u + m) * D + d] + wg_s[6u + m]);
+                let wvm = max(0, w_val[bgrn_b + (2u * 6u + m) * D + d] + wg_s[12u + m]);
                 aq += wqm * xm;
                 ak += wkm * xm;
                 av += wvm * xm;
@@ -851,411 +901,1063 @@ fn grn_qkv_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
         act_buf[xq_b + d] = vq;
         act_buf[xk_b + d] = vk;
         act_buf[xv_b + d] = vv;
-        sum_q += vq;
-        sum_k += vk;
-        sum_v += vv;
+        lsq += vq;
+        lsk += vk;
+        lsv += vv;
     }
+    wg_r0[tid] = lsq;
+    wg_r1[tid] = lsk;
+    wg_r2[tid] = lsv;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) {
+            wg_r0[tid] += wg_r0[tid + st];
+            wg_r1[tid] += wg_r1[tid + st];
+            wg_r2[tid] += wg_r2[tid + st];
+        }
+        workgroupBarrier();
+    }
+    let mu_q = wg_r0[0] >> P.proj_shift;
+    let mu_k = wg_r1[0] >> P.proj_shift;
+    let mu_v = wg_r2[0] >> P.proj_shift;
+    workgroupBarrier();
 
-    let mu_q = sum_q >> P.proj_shift;
-    let mu_k = sum_k >> P.proj_shift;
-    let mu_v = sum_v >> P.proj_shift;
-    var abs_q: i32 = 0;
-    var abs_k: i32 = 0;
-    var abs_v: i32 = 0;
-    for (var d: u32 = 0u; d < D; d++) {
+    var laq: i32 = 0;
+    var lak: i32 = 0;
+    var lav: i32 = 0;
+    for (var d: u32 = tid; d < D; d += 64u) {
         let cq = act_buf[xq_b + d] - mu_q;
         let ck = act_buf[xk_b + d] - mu_k;
         let cv = act_buf[xv_b + d] - mu_v;
         act_buf[xq_b + d] = cq;
         act_buf[xk_b + d] = ck;
         act_buf[xv_b + d] = cv;
-        abs_q += abs(cq);
-        abs_k += abs(ck);
-        abs_v += abs(cv);
+        laq += abs(cq);
+        lak += abs(ck);
+        lav += abs(cv);
     }
-    let mad_q = max(16, abs_q >> P.proj_shift);
-    let mad_k = max(16, abs_k >> P.proj_shift);
-    let mad_v = max(16, abs_v >> P.proj_shift);
-    for (var d: u32 = 0u; d < D; d++) {
-        act_buf[xq_b + d] = clamp(mwn_golden_div_i32(act_buf[xq_b + d] << 6u, mad_q), -P.act_cap, P.act_cap);
-        act_buf[xk_b + d] = clamp(mwn_golden_div_i32(act_buf[xk_b + d] << 6u, mad_k), -P.act_cap, P.act_cap);
-        act_buf[xv_b + d] = clamp(mwn_golden_div_i32(act_buf[xv_b + d] << 6u, mad_v), -P.act_cap, P.act_cap);
+    wg_r0[tid] = laq;
+    wg_r1[tid] = lak;
+    wg_r2[tid] = lav;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) {
+            wg_r0[tid] += wg_r0[tid + st];
+            wg_r1[tid] += wg_r1[tid + st];
+            wg_r2[tid] += wg_r2[tid + st];
+        }
+        workgroupBarrier();
+    }
+    if (tid == 0u) {
+        wg_s[18] = glog_q12(u32(max(16, wg_r0[0] >> P.proj_shift)));
+        wg_s[19] = glog_q12(u32(max(16, wg_r1[0] >> P.proj_shift)));
+        wg_s[20] = glog_q12(u32(max(16, wg_r2[0] >> P.proj_shift)));
+    }
+    workgroupBarrier();
+    let gm_q = wg_s[18];
+    let gm_k = wg_s[19];
+    let gm_v = wg_s[20];
+    for (var d: u32 = tid; d < D; d += 64u) {
+        act_buf[xq_b + d] = clamp(glog_div_shl_i32_pre(act_buf[xq_b + d], 6, gm_q), -P.act_cap, P.act_cap);
+        act_buf[xk_b + d] = clamp(glog_div_shl_i32_pre(act_buf[xk_b + d], 6, gm_k), -P.act_cap, P.act_cap);
+        act_buf[xv_b + d] = clamp(glog_div_shl_i32_pre(act_buf[xv_b + d], 6, gm_v), -P.act_cap, P.act_cap);
     }
 }
 
-@compute @workgroup_size(64)
-fn qkv_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
-    let l = P.cur_layer;
+// Coalesced 32-token x 64-channel register-tiled GEMM for Q (wid.z=0), K (wid.z=1), V (wid.z=2)
+// Dispatch: (ceil(B*N / 32), ceil(D / 64), 3) with @workgroup_size(16, 16)
+@compute @workgroup_size(16, 16)
+fn qkv_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let sn_base = wid.x * 32u;
+    let out_base = wid.y * 64u;
+    let role = wid.z; // 0=Q, 1=K, 2=V
+    let BN = P.batch_size * P.num_nodes;
     let D = P.d_model;
-    let d = idx % D;
-    let sn = idx / D;
+    if (sn_base >= BN || out_base >= D || role >= 3u) { return; }
 
-    let xq_off = off_xq(l) + sn * D;
-    let xk_off = off_xk(l) + sn * D;
-    let xv_off = off_xv(l) + sn * D;
+    let l = P.cur_layer;
+    let lx = lid.x;
+    let ly = lid.y;
+    let x_base = select(select(off_xq(l), off_xk(l), role == 1u), off_xv(l), role == 2u);
+    let w_base = select(select(off_wq(l), off_wk(l), role == 1u), off_wv(l), role == 2u);
+    let b_base = select(select(off_bq(l), off_bk(l), role == 1u), off_bv(l), role == 2u);
+    let out_act = select(select(off_q(l), off_k(l), role == 1u), off_v(l), role == 2u);
 
-    let wq_row = off_wq(l) + d * D;
-    let wk_row = off_wk(l) + d * D;
-    let wv_row = off_wv(l) + d * D;
-    var acc_q: i32 = 0;
-    var acc_k: i32 = 0;
-    var acc_v: i32 = 0;
-    for (var i: u32 = 0u; i < D; i++) {
-        let xqi = act_buf[xq_off + i];
-        let xki = act_buf[xk_off + i];
-        let xvi = act_buf[xv_off + i];
-        if (xqi != 0) { acc_q += w_val[wq_row + i] * xqi; }
-        if (xki != 0) { acc_k += w_val[wk_row + i] * xki; }
-        if (xvi != 0) { acc_v += w_val[wv_row + i] * xvi; }
+    let sn_a = sn_base + ly;
+    let sn_b = sn_base + ly + 16u;
+    let d0 = out_base + lx;
+    let d1 = d0 + 16u;
+    let d2 = d0 + 32u;
+    let d3 = d0 + 48u;
+
+    var a00: i32 = 0; var a01: i32 = 0; var a02: i32 = 0; var a03: i32 = 0;
+    var a10: i32 = 0; var a11: i32 = 0; var a12: i32 = 0; var a13: i32 = 0;
+
+    let row_a = ly * 16u;
+    let row_b = (ly + 16u) * 16u;
+    let wr0 = lx * 16u;
+    let wr1 = (lx + 16u) * 16u;
+    let wr2 = (lx + 32u) * 16u;
+    let wr3 = (lx + 48u) * 16u;
+
+    for (var k0: u32 = 0u; k0 < D; k0 += 16u) {
+        let kk = k0 + lx;
+        let vk = kk < D;
+        wg_x_tile[row_a + lx] = select(0, act_buf[x_base + sn_a * D + kk], sn_a < BN && vk);
+        wg_x_tile[row_b + lx] = select(0, act_buf[x_base + sn_b * D + kk], sn_b < BN && vk);
+
+        let r0 = out_base + ly;
+        let r1 = r0 + 16u;
+        let r2 = r0 + 32u;
+        let r3 = r0 + 48u;
+        wg_w_tile[ly * 16u + lx] = select(0, w_val[w_base + r0 * D + kk], r0 < D && vk);
+        wg_w_tile[(ly + 16u) * 16u + lx] = select(0, w_val[w_base + r1 * D + kk], r1 < D && vk);
+        wg_w_tile[(ly + 32u) * 16u + lx] = select(0, w_val[w_base + r2 * D + kk], r2 < D && vk);
+        wg_w_tile[(ly + 48u) * 16u + lx] = select(0, w_val[w_base + r3 * D + kk], r3 < D && vk);
+        workgroupBarrier();
+
+        for (var k: u32 = 0u; k < 16u; k++) {
+            let xa = wg_x_tile[row_a + k];
+            let xb = wg_x_tile[row_b + k];
+            let w0 = wg_w_tile[wr0 + k];
+            let w1 = wg_w_tile[wr1 + k];
+            let w2 = wg_w_tile[wr2 + k];
+            let w3 = wg_w_tile[wr3 + k];
+            a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+            a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+        }
+        workgroupBarrier();
     }
-    let sh_qkv = P.proj_shift;
+
+    let sh_v = P.proj_shift;
     let qkv_cap = min(192, P.act_cap);
-    act_buf[off_q(l) + idx] = clamp((acc_q >> 3u) + (w_val[off_bq(l) + d] << 2u), -32768, 32768);
-    act_buf[off_k(l) + idx] = clamp((acc_k >> 3u) + (w_val[off_bk(l) + d] << 2u), -32768, 32768);
-    act_buf[off_v(l) + idx] = clamp((acc_v >> sh_qkv) + w_val[off_bv(l) + d], -qkv_cap, qkv_cap);
-}
+    let b0 = select(0, w_val[b_base + d0], d0 < D);
+    let b1 = select(0, w_val[b_base + d1], d1 < D);
+    let b2 = select(0, w_val[b_base + d2], d2 < D);
+    let b3 = select(0, w_val[b_base + d3], d3 < D);
 
-// Pure-Integer Per-Head QK-Norm (MAD=32): guarantees scale-invariant attention scores without freezing softmax
-@compute @workgroup_size(64)
-fn qkv_norm_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
-    let l = P.cur_layer;
-    let D = P.d_model;
-    let H = P.num_heads;
-    let Dh = P.head_dim;
-    let dh_i32 = i32(max(1u, Dh));
-    let q_b = off_q(l) + sn * D;
-    let k_b = off_k(l) + sn * D;
-
-    for (var h: u32 = 0u; h < H; h++) {
-        let h_off = h * Dh;
-        var sq: i32 = 0;
-        var sk: i32 = 0;
-        for (var c: u32 = 0u; c < Dh; c++) {
-            sq += act_buf[q_b + h_off + c];
-            sk += act_buf[k_b + h_off + c];
+    if (role < 2u) {
+        if (sn_a < BN) {
+            let oa = out_act + sn_a * D;
+            if (d0 < D) { act_buf[oa + d0] = clamp((a00 >> 3u) + (b0 << 2u), -32768, 32768); }
+            if (d1 < D) { act_buf[oa + d1] = clamp((a01 >> 3u) + (b1 << 2u), -32768, 32768); }
+            if (d2 < D) { act_buf[oa + d2] = clamp((a02 >> 3u) + (b2 << 2u), -32768, 32768); }
+            if (d3 < D) { act_buf[oa + d3] = clamp((a03 >> 3u) + (b3 << 2u), -32768, 32768); }
         }
-        let mu_q = mwn_golden_div_i32(sq, dh_i32);
-        let mu_k = mwn_golden_div_i32(sk, dh_i32);
-        var aq: i32 = 0;
-        var ak: i32 = 0;
-        for (var c: u32 = 0u; c < Dh; c++) {
-            let cq = act_buf[q_b + h_off + c] - mu_q;
-            let ck = act_buf[k_b + h_off + c] - mu_k;
-            act_buf[q_b + h_off + c] = cq;
-            act_buf[k_b + h_off + c] = ck;
-            aq += abs(cq);
-            ak += abs(ck);
+        if (sn_b < BN) {
+            let ob = out_act + sn_b * D;
+            if (d0 < D) { act_buf[ob + d0] = clamp((a10 >> 3u) + (b0 << 2u), -32768, 32768); }
+            if (d1 < D) { act_buf[ob + d1] = clamp((a11 >> 3u) + (b1 << 2u), -32768, 32768); }
+            if (d2 < D) { act_buf[ob + d2] = clamp((a12 >> 3u) + (b2 << 2u), -32768, 32768); }
+            if (d3 < D) { act_buf[ob + d3] = clamp((a13 >> 3u) + (b3 << 2u), -32768, 32768); }
         }
-        let mad_q = max(16, mwn_golden_div_i32(aq, dh_i32));
-        let mad_k = max(16, mwn_golden_div_i32(ak, dh_i32));
-        for (var c: u32 = 0u; c < Dh; c++) {
-            act_buf[q_b + h_off + c] = clamp(mwn_golden_div_i32(act_buf[q_b + h_off + c] << 5u, mad_q), -128, 128);
-            act_buf[k_b + h_off + c] = clamp(mwn_golden_div_i32(act_buf[k_b + h_off + c] << 5u, mad_k), -128, 128);
+    } else {
+        if (sn_a < BN) {
+            let oa = out_act + sn_a * D;
+            if (d0 < D) { act_buf[oa + d0] = clamp((a00 >> sh_v) + b0, -qkv_cap, qkv_cap); }
+            if (d1 < D) { act_buf[oa + d1] = clamp((a01 >> sh_v) + b1, -qkv_cap, qkv_cap); }
+            if (d2 < D) { act_buf[oa + d2] = clamp((a02 >> sh_v) + b2, -qkv_cap, qkv_cap); }
+            if (d3 < D) { act_buf[oa + d3] = clamp((a03 >> sh_v) + b3, -qkv_cap, qkv_cap); }
+        }
+        if (sn_b < BN) {
+            let ob = out_act + sn_b * D;
+            if (d0 < D) { act_buf[ob + d0] = clamp((a10 >> sh_v) + b0, -qkv_cap, qkv_cap); }
+            if (d1 < D) { act_buf[ob + d1] = clamp((a11 >> sh_v) + b1, -qkv_cap, qkv_cap); }
+            if (d2 < D) { act_buf[ob + d2] = clamp((a12 >> sh_v) + b2, -qkv_cap, qkv_cap); }
+            if (d3 < D) { act_buf[ob + d3] = clamp((a13 >> sh_v) + b3, -qkv_cap, qkv_cap); }
         }
     }
 }
 
-// Pure-Integer Flash Bidirectional Golden Attention (Zero O(N^2) VRAM, arbitrary N <= 512+)
-// Dispatch: (N, B * H, 1) with @workgroup_size(64)
-@compute @workgroup_size(64)
+// Pure-Integer Per-Head QK-Norm (MAD=32): 1 SIMD-group (32 threads) per (token, head)
+// Dispatch: (N, B, H) with @workgroup_size(32)
+@compute @workgroup_size(32)
+fn qkv_norm_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let h = wid.z;
+    let c = lid.x;
+    let H = P.num_heads;
+    if (n >= P.num_nodes || s >= P.batch_size || h >= H) { return; }
+    let sn = s * P.num_nodes + n;
+    let l = P.cur_layer;
+    let D = P.d_model;
+    let Dh = P.head_dim;
+    let q_off = off_q(l) + sn * D + h * Dh;
+    let k_off = off_k(l) + sn * D + h * Dh;
+
+    let valid = c < Dh;
+    let qv = select(0, act_buf[q_off + c], valid);
+    let kv = select(0, act_buf[k_off + c], valid);
+    wg_r0[c] = qv;
+    wg_r1[c] = kv;
+    workgroupBarrier();
+
+    for (var st: u32 = 16u; st > 0u; st >>= 1u) {
+        if (c < st) {
+            wg_r0[c] += wg_r0[c + st];
+            wg_r1[c] += wg_r1[c + st];
+        }
+        workgroupBarrier();
+    }
+    if (c == 0u) {
+        let glog_dh = glog_q12(max(1u, Dh));
+        wg_s[0] = glog_dh;
+        wg_s[1] = glog_div_i32_pre(wg_r0[0], glog_dh);
+        wg_s[2] = glog_div_i32_pre(wg_r1[0], glog_dh);
+    }
+    workgroupBarrier();
+
+    let cq = select(0, qv - wg_s[1], valid);
+    let ck = select(0, kv - wg_s[2], valid);
+    wg_r0[c] = abs(cq);
+    wg_r1[c] = abs(ck);
+    workgroupBarrier();
+
+    for (var st: u32 = 16u; st > 0u; st >>= 1u) {
+        if (c < st) {
+            wg_r0[c] += wg_r0[c + st];
+            wg_r1[c] += wg_r1[c + st];
+        }
+        workgroupBarrier();
+    }
+    if (c == 0u) {
+        let glog_dh = wg_s[0];
+        let mad_q = max(16, glog_div_i32_pre(wg_r0[0], glog_dh));
+        let mad_k = max(16, glog_div_i32_pre(wg_r1[0], glog_dh));
+        wg_s[3] = glog_q12(u32(mad_q));
+        wg_s[4] = glog_q12(u32(mad_k));
+    }
+    workgroupBarrier();
+
+    if (valid) {
+        act_buf[q_off + c] = clamp(glog_div_shl_i32_pre(cq, 5, wg_s[3]), -128, 128);
+        act_buf[k_off + c] = clamp(glog_div_shl_i32_pre(ck, 5, wg_s[4]), -128, 128);
+    }
+}
+
+// FlashAttention-2 Style 128-Query Zero-Spill Register-Tiled Bidirectional Golden Attention
+// Uses explicit vec4<i32> registers (no Metal local-array stack spill), 32-key (Dh<=16) / 16-key (Dh<=32)
+// coalesced SRAM tiles (128x K/V reuse), coalesced transposed rel_buf reads, and pre-scaled Base-Phi gLog exp.
+// Dispatch: (ceil(N / 128), B * H, 1) with @workgroup_size(128)
+@compute @workgroup_size(128)
 fn attn_flash_fwd(
     @builtin(workgroup_id) wid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>
 ) {
-    let t = wid.x;
+    let t_base = wid.x * 128u;
     let sh = wid.y;
     let tid = lid.x;
     let N = P.num_nodes;
     let H = P.num_heads;
     let Dh = P.head_dim;
     let D = P.d_model;
-    if (t >= N || sh >= P.batch_size * H) { return; }
+    if (t_base >= N || sh >= P.batch_size * H) { return; }
 
     let s = sh / H;
     let h = sh % H;
     let l = P.cur_layer;
-    let q_base = off_q(l) + (s * N + t) * D + h * Dh;
+    let t = t_base + tid;
+    let valid_t = t < N;
+    let dm1 = max(1u, Dh) - 1u;
+
+    let q_s_base = off_q(l) + s * N * D + h * Dh;
     let k_s_base = off_k(l) + s * N * D + h * Dh;
     let v_s_base = off_v(l) + s * N * D + h * Dh;
     let brel_base = off_brel(l) + h * 16u;
-    let rel_row = t * N;
+    let rel_t_off = N * N;
 
-    if (tid < Dh) {
-        wg_q[tid] = act_buf[q_base + tid];
+    if (tid < 16u) {
+        wg_brel[tid] = w_val[brel_base + tid] * 4;
     }
     workgroupBarrier();
 
-    // Pass 1: parallel max score across all u in 0..N-1
-    var loc_max: i32 = -2147483647;
-    for (var u: u32 = tid; u < N; u += 64u) {
-        let ku = k_s_base + u * D;
-        var dot: i32 = 0;
-        for (var c: u32 = 0u; c < Dh; c++) {
-            dot += wg_q[c] * act_buf[ku + c];
-        }
-        var rb: i32 = 0;
-        if (P.enable_rel_bias != 0u) {
-            rb = w_val[brel_base + (rel_buf[rel_row + u] & 15u)] * 4;
-        }
-        let sc = (dot >> P.qk_shift) + rb;
-        if (sc > loc_max) { loc_max = sc; }
-    }
-    wg_i32[tid] = loc_max;
-    workgroupBarrier();
+    let ku_grp = tid >> 4u; // 0..7 (8 keys loaded in parallel)
+    let kc = tid & 15u;     // 0..15 (coalesced along head_dim)
+    let exp_prep = golden_exp_phi256_prep(P.attn_tau);
+    let use_rel = P.enable_rel_bias != 0u;
+    let qk_sh = P.qk_shift;
+    let cap = P.act_cap;
+    let t_safe = min(t, N - 1u);
 
-    for (var stride: u32 = 32u; stride > 0u; stride >>= 1u) {
-        if (tid < stride) {
-            wg_i32[tid] = max(wg_i32[tid], wg_i32[tid + stride]);
-        }
-        workgroupBarrier();
-    }
-    let s_max = wg_i32[0];
-    workgroupBarrier();
+    if (Dh <= 16u) {
+        var q0 = vec4<i32>(0); var q1 = vec4<i32>(0);
+        var q2 = vec4<i32>(0); var q3 = vec4<i32>(0);
+        var m0 = vec4<i32>(0); var m1 = vec4<i32>(0);
+        var m2 = vec4<i32>(0); var m3 = vec4<i32>(0);
 
-    // Pass 2: parallel golden_exp sum + weighted value accumulation
-    var loc_wsum: i32 = 0;
-    let mix_row = tid * 32u;
-    for (var c: u32 = 0u; c < Dh; c++) {
-        wg_mix[mix_row + c] = 0;
-    }
-    for (var u: u32 = tid; u < N; u += 64u) {
-        let ku = k_s_base + u * D;
-        var dot: i32 = 0;
-        for (var c: u32 = 0u; c < Dh; c++) {
-            dot += wg_q[c] * act_buf[ku + c];
+        if (valid_t) {
+            let qt = q_s_base + t * D;
+            q0 = vec4<i32>(
+                select(0, act_buf[qt + min(0u, dm1)], 0u < Dh),
+                select(0, act_buf[qt + min(1u, dm1)], 1u < Dh),
+                select(0, act_buf[qt + min(2u, dm1)], 2u < Dh),
+                select(0, act_buf[qt + min(3u, dm1)], 3u < Dh)
+            );
+            q1 = vec4<i32>(
+                select(0, act_buf[qt + min(4u, dm1)], 4u < Dh),
+                select(0, act_buf[qt + min(5u, dm1)], 5u < Dh),
+                select(0, act_buf[qt + min(6u, dm1)], 6u < Dh),
+                select(0, act_buf[qt + min(7u, dm1)], 7u < Dh)
+            );
+            q2 = vec4<i32>(
+                select(0, act_buf[qt + min(8u, dm1)], 8u < Dh),
+                select(0, act_buf[qt + min(9u, dm1)], 9u < Dh),
+                select(0, act_buf[qt + min(10u, dm1)], 10u < Dh),
+                select(0, act_buf[qt + min(11u, dm1)], 11u < Dh)
+            );
+            q3 = vec4<i32>(
+                select(0, act_buf[qt + min(12u, dm1)], 12u < Dh),
+                select(0, act_buf[qt + min(13u, dm1)], 13u < Dh),
+                select(0, act_buf[qt + min(14u, dm1)], 14u < Dh),
+                select(0, act_buf[qt + min(15u, dm1)], 15u < Dh)
+            );
         }
-        var rb: i32 = 0;
-        if (P.enable_rel_bias != 0u) {
-            rb = w_val[brel_base + (rel_buf[rel_row + u] & 15u)] * 4;
-        }
-        let sc = (dot >> P.qk_shift) + rb;
-        let wu = golden_exp_phi256(s_max - sc, P.attn_tau);
-        if (wu > 0) {
-            loc_wsum += wu;
-            let vu = v_s_base + u * D;
-            for (var c: u32 = 0u; c < Dh; c++) {
-                wg_mix[mix_row + c] += wu * act_buf[vu + c];
+
+        // Pass 1: exact max attention score across 32-key coalesced K tiles
+        var s_max: i32 = -2147483647;
+        for (var u0: u32 = 0u; u0 < N; u0 += 32u) {
+            for (var step: u32 = 0u; step < 32u; step += 8u) {
+                let du = step + ku_grp;
+                let u = u0 + du;
+                let uu = min(u, N - 1u);
+                let ku = k_s_base + uu * D;
+                wg_k_tile[du * 16u + kc] = select(0, act_buf[ku + min(kc, dm1)], u < N && kc < Dh);
             }
-        }
-    }
-    wg_i32[tid] = loc_wsum;
-    workgroupBarrier();
+            workgroupBarrier();
 
-    for (var stride: u32 = 32u; stride > 0u; stride >>= 1u) {
-        if (tid < stride) {
-            wg_i32[tid] += wg_i32[tid + stride];
-            let r_a = tid * 32u;
-            let r_b = (tid + stride) * 32u;
-            for (var c: u32 = 0u; c < Dh; c++) {
-                wg_mix[r_a + c] += wg_mix[r_b + c];
+            if (valid_t) {
+                let u_end = min(32u, N - u0);
+                for (var du: u32 = 0u; du < u_end; du++) {
+                    let kb = du * 16u;
+                    let dot_qk =
+                        (q0.x * wg_k_tile[kb + 0u] + q0.y * wg_k_tile[kb + 1u] + q0.z * wg_k_tile[kb + 2u] + q0.w * wg_k_tile[kb + 3u]) +
+                        (q1.x * wg_k_tile[kb + 4u] + q1.y * wg_k_tile[kb + 5u] + q1.z * wg_k_tile[kb + 6u] + q1.w * wg_k_tile[kb + 7u]) +
+                        (q2.x * wg_k_tile[kb + 8u] + q2.y * wg_k_tile[kb + 9u] + q2.z * wg_k_tile[kb + 10u] + q2.w * wg_k_tile[kb + 11u]) +
+                        (q3.x * wg_k_tile[kb + 12u] + q3.y * wg_k_tile[kb + 13u] + q3.z * wg_k_tile[kb + 14u] + q3.w * wg_k_tile[kb + 15u]);
+                    var rb: i32 = 0;
+                    if (use_rel) {
+                        rb = wg_brel[rel_buf[rel_t_off + (u0 + du) * N + t_safe] & 15u];
+                    }
+                    let sc = (dot_qk >> qk_sh) + rb;
+                    if (sc > s_max) { s_max = sc; }
+                }
             }
+            workgroupBarrier();
         }
-        workgroupBarrier();
-    }
 
-    let w_sum = max(1, wg_i32[0]);
-    if (tid == 0u) {
-        let stat_b = off_attn_stat(l) + ((s * H + h) * N + t) * 3u;
-        act_buf[stat_b + 0u] = s_max;
-        act_buf[stat_b + 1u] = w_sum;
-        act_buf[stat_b + 2u] = 0;
-    }
-    if (tid < Dh) {
-        let m_off = off_m_ctx(l) + (s * N + t) * D + h * Dh + tid;
-        act_buf[m_off] = clamp(mwn_golden_div_i32(wg_mix[tid], w_sum), -P.act_cap, P.act_cap);
+        // Pass 2: LUT-free Base-Phi gLog exponential weights + register-accumulated V mixture
+        var w_sum: i32 = 0;
+        for (var u0: u32 = 0u; u0 < N; u0 += 32u) {
+            for (var step: u32 = 0u; step < 32u; step += 8u) {
+                let du = step + ku_grp;
+                let u = u0 + du;
+                let uu = min(u, N - 1u);
+                let ku = k_s_base + uu * D;
+                let vu = v_s_base + uu * D;
+                let inb = u < N && kc < Dh;
+                let c_safe = min(kc, dm1);
+                wg_k_tile[du * 16u + kc] = select(0, act_buf[ku + c_safe], inb);
+                wg_v_tile[du * 16u + kc] = select(0, act_buf[vu + c_safe], inb);
+            }
+            workgroupBarrier();
+
+            if (valid_t) {
+                let u_end = min(32u, N - u0);
+                for (var du: u32 = 0u; du < u_end; du++) {
+                    let kb = du * 16u;
+                    let dot_qk =
+                        (q0.x * wg_k_tile[kb + 0u] + q0.y * wg_k_tile[kb + 1u] + q0.z * wg_k_tile[kb + 2u] + q0.w * wg_k_tile[kb + 3u]) +
+                        (q1.x * wg_k_tile[kb + 4u] + q1.y * wg_k_tile[kb + 5u] + q1.z * wg_k_tile[kb + 6u] + q1.w * wg_k_tile[kb + 7u]) +
+                        (q2.x * wg_k_tile[kb + 8u] + q2.y * wg_k_tile[kb + 9u] + q2.z * wg_k_tile[kb + 10u] + q2.w * wg_k_tile[kb + 11u]) +
+                        (q3.x * wg_k_tile[kb + 12u] + q3.y * wg_k_tile[kb + 13u] + q3.z * wg_k_tile[kb + 14u] + q3.w * wg_k_tile[kb + 15u]);
+                    var rb: i32 = 0;
+                    if (use_rel) {
+                        rb = wg_brel[rel_buf[rel_t_off + (u0 + du) * N + t_safe] & 15u];
+                    }
+                    let sc = (dot_qk >> qk_sh) + rb;
+                    let wu = golden_exp_phi256_fast(s_max - sc, exp_prep);
+                    if (wu > 0) {
+                        w_sum += wu;
+                        m0 += vec4<i32>(wg_v_tile[kb + 0u], wg_v_tile[kb + 1u], wg_v_tile[kb + 2u], wg_v_tile[kb + 3u]) * wu;
+                        m1 += vec4<i32>(wg_v_tile[kb + 4u], wg_v_tile[kb + 5u], wg_v_tile[kb + 6u], wg_v_tile[kb + 7u]) * wu;
+                        m2 += vec4<i32>(wg_v_tile[kb + 8u], wg_v_tile[kb + 9u], wg_v_tile[kb + 10u], wg_v_tile[kb + 11u]) * wu;
+                        m3 += vec4<i32>(wg_v_tile[kb + 12u], wg_v_tile[kb + 13u], wg_v_tile[kb + 14u], wg_v_tile[kb + 15u]) * wu;
+                    }
+                }
+            }
+            workgroupBarrier();
+        }
+
+        if (valid_t) {
+            let safe_wsum = max(1, w_sum);
+            let stat_b = off_attn_stat(l) + ((s * H + h) * N + t) * 3u;
+            act_buf[stat_b + 0u] = s_max;
+            act_buf[stat_b + 1u] = safe_wsum;
+            act_buf[stat_b + 2u] = 0;
+
+            let glog_wsum = glog_q12(u32(safe_wsum));
+            let m_off = off_m_ctx(l) + (s * N + t) * D + h * Dh;
+            if (0u < Dh)  { act_buf[m_off + 0u]  = clamp(glog_div_i32_pre(m0.x, glog_wsum), -cap, cap); }
+            if (1u < Dh)  { act_buf[m_off + 1u]  = clamp(glog_div_i32_pre(m0.y, glog_wsum), -cap, cap); }
+            if (2u < Dh)  { act_buf[m_off + 2u]  = clamp(glog_div_i32_pre(m0.z, glog_wsum), -cap, cap); }
+            if (3u < Dh)  { act_buf[m_off + 3u]  = clamp(glog_div_i32_pre(m0.w, glog_wsum), -cap, cap); }
+            if (4u < Dh)  { act_buf[m_off + 4u]  = clamp(glog_div_i32_pre(m1.x, glog_wsum), -cap, cap); }
+            if (5u < Dh)  { act_buf[m_off + 5u]  = clamp(glog_div_i32_pre(m1.y, glog_wsum), -cap, cap); }
+            if (6u < Dh)  { act_buf[m_off + 6u]  = clamp(glog_div_i32_pre(m1.z, glog_wsum), -cap, cap); }
+            if (7u < Dh)  { act_buf[m_off + 7u]  = clamp(glog_div_i32_pre(m1.w, glog_wsum), -cap, cap); }
+            if (8u < Dh)  { act_buf[m_off + 8u]  = clamp(glog_div_i32_pre(m2.x, glog_wsum), -cap, cap); }
+            if (9u < Dh)  { act_buf[m_off + 9u]  = clamp(glog_div_i32_pre(m2.y, glog_wsum), -cap, cap); }
+            if (10u < Dh) { act_buf[m_off + 10u] = clamp(glog_div_i32_pre(m2.z, glog_wsum), -cap, cap); }
+            if (11u < Dh) { act_buf[m_off + 11u] = clamp(glog_div_i32_pre(m2.w, glog_wsum), -cap, cap); }
+            if (12u < Dh) { act_buf[m_off + 12u] = clamp(glog_div_i32_pre(m3.x, glog_wsum), -cap, cap); }
+            if (13u < Dh) { act_buf[m_off + 13u] = clamp(glog_div_i32_pre(m3.y, glog_wsum), -cap, cap); }
+            if (14u < Dh) { act_buf[m_off + 14u] = clamp(glog_div_i32_pre(m3.z, glog_wsum), -cap, cap); }
+            if (15u < Dh) { act_buf[m_off + 15u] = clamp(glog_div_i32_pre(m3.w, glog_wsum), -cap, cap); }
+        }
+    } else {
+        // 16 < Dh <= 32 zero-spill path using explicit q0..q7, m0..m7 registers and 16-key SRAM tiles
+        var q0 = vec4<i32>(0); var q1 = vec4<i32>(0); var q2 = vec4<i32>(0); var q3 = vec4<i32>(0);
+        var q4 = vec4<i32>(0); var q5 = vec4<i32>(0); var q6 = vec4<i32>(0); var q7 = vec4<i32>(0);
+        var m0 = vec4<i32>(0); var m1 = vec4<i32>(0); var m2 = vec4<i32>(0); var m3 = vec4<i32>(0);
+        var m4 = vec4<i32>(0); var m5 = vec4<i32>(0); var m6 = vec4<i32>(0); var m7 = vec4<i32>(0);
+
+        if (valid_t) {
+            let qt = q_s_base + t * D;
+            q0 = vec4<i32>(act_buf[qt + 0u], act_buf[qt + 1u], act_buf[qt + 2u], act_buf[qt + 3u]);
+            q1 = vec4<i32>(act_buf[qt + 4u], act_buf[qt + 5u], act_buf[qt + 6u], act_buf[qt + 7u]);
+            q2 = vec4<i32>(act_buf[qt + 8u], act_buf[qt + 9u], act_buf[qt + 10u], act_buf[qt + 11u]);
+            q3 = vec4<i32>(act_buf[qt + 12u], act_buf[qt + 13u], act_buf[qt + 14u], act_buf[qt + 15u]);
+            q4 = vec4<i32>(
+                select(0, act_buf[qt + min(16u, dm1)], 16u < Dh),
+                select(0, act_buf[qt + min(17u, dm1)], 17u < Dh),
+                select(0, act_buf[qt + min(18u, dm1)], 18u < Dh),
+                select(0, act_buf[qt + min(19u, dm1)], 19u < Dh)
+            );
+            q5 = vec4<i32>(
+                select(0, act_buf[qt + min(20u, dm1)], 20u < Dh),
+                select(0, act_buf[qt + min(21u, dm1)], 21u < Dh),
+                select(0, act_buf[qt + min(22u, dm1)], 22u < Dh),
+                select(0, act_buf[qt + min(23u, dm1)], 23u < Dh)
+            );
+            q6 = vec4<i32>(
+                select(0, act_buf[qt + min(24u, dm1)], 24u < Dh),
+                select(0, act_buf[qt + min(25u, dm1)], 25u < Dh),
+                select(0, act_buf[qt + min(26u, dm1)], 26u < Dh),
+                select(0, act_buf[qt + min(27u, dm1)], 27u < Dh)
+            );
+            q7 = vec4<i32>(
+                select(0, act_buf[qt + min(28u, dm1)], 28u < Dh),
+                select(0, act_buf[qt + min(29u, dm1)], 29u < Dh),
+                select(0, act_buf[qt + min(30u, dm1)], 30u < Dh),
+                select(0, act_buf[qt + min(31u, dm1)], 31u < Dh)
+            );
+        }
+
+        // Pass 1: exact max attention score across 16-key coalesced K tiles
+        var s_max: i32 = -2147483647;
+        for (var u0: u32 = 0u; u0 < N; u0 += 16u) {
+            for (var step: u32 = 0u; step < 16u; step += 8u) {
+                let du = step + ku_grp;
+                let u = u0 + du;
+                let uu = min(u, N - 1u);
+                let ku = k_s_base + uu * D;
+                let kb = du * 32u;
+                let kc2 = kc + 16u;
+                wg_k_tile[kb + kc] = select(0, act_buf[ku + kc], u < N);
+                wg_k_tile[kb + kc2] = select(0, act_buf[ku + min(kc2, dm1)], u < N && kc2 < Dh);
+            }
+            workgroupBarrier();
+
+            if (valid_t) {
+                let u_end = min(16u, N - u0);
+                for (var du: u32 = 0u; du < u_end; du++) {
+                    let kb = du * 32u;
+                    let dot_lo =
+                        (q0.x * wg_k_tile[kb + 0u] + q0.y * wg_k_tile[kb + 1u] + q0.z * wg_k_tile[kb + 2u] + q0.w * wg_k_tile[kb + 3u]) +
+                        (q1.x * wg_k_tile[kb + 4u] + q1.y * wg_k_tile[kb + 5u] + q1.z * wg_k_tile[kb + 6u] + q1.w * wg_k_tile[kb + 7u]) +
+                        (q2.x * wg_k_tile[kb + 8u] + q2.y * wg_k_tile[kb + 9u] + q2.z * wg_k_tile[kb + 10u] + q2.w * wg_k_tile[kb + 11u]) +
+                        (q3.x * wg_k_tile[kb + 12u] + q3.y * wg_k_tile[kb + 13u] + q3.z * wg_k_tile[kb + 14u] + q3.w * wg_k_tile[kb + 15u]);
+                    let dot_hi =
+                        (q4.x * wg_k_tile[kb + 16u] + q4.y * wg_k_tile[kb + 17u] + q4.z * wg_k_tile[kb + 18u] + q4.w * wg_k_tile[kb + 19u]) +
+                        (q5.x * wg_k_tile[kb + 20u] + q5.y * wg_k_tile[kb + 21u] + q5.z * wg_k_tile[kb + 22u] + q5.w * wg_k_tile[kb + 23u]) +
+                        (q6.x * wg_k_tile[kb + 24u] + q6.y * wg_k_tile[kb + 25u] + q6.z * wg_k_tile[kb + 26u] + q6.w * wg_k_tile[kb + 27u]) +
+                        (q7.x * wg_k_tile[kb + 28u] + q7.y * wg_k_tile[kb + 29u] + q7.z * wg_k_tile[kb + 30u] + q7.w * wg_k_tile[kb + 31u]);
+                    var rb: i32 = 0;
+                    if (use_rel) {
+                        rb = wg_brel[rel_buf[rel_t_off + (u0 + du) * N + t_safe] & 15u];
+                    }
+                    let sc = ((dot_lo + dot_hi) >> qk_sh) + rb;
+                    if (sc > s_max) { s_max = sc; }
+                }
+            }
+            workgroupBarrier();
+        }
+
+        // Pass 2: LUT-free Base-Phi gLog exponential weights + register-accumulated V mixture
+        var w_sum: i32 = 0;
+        for (var u0: u32 = 0u; u0 < N; u0 += 16u) {
+            for (var step: u32 = 0u; step < 16u; step += 8u) {
+                let du = step + ku_grp;
+                let u = u0 + du;
+                let uu = min(u, N - 1u);
+                let ku = k_s_base + uu * D;
+                let vu = v_s_base + uu * D;
+                let kb = du * 32u;
+                let kc2 = kc + 16u;
+                let c2_safe = min(kc2, dm1);
+                let inb2 = u < N && kc2 < Dh;
+                wg_k_tile[kb + kc] = select(0, act_buf[ku + kc], u < N);
+                wg_v_tile[kb + kc] = select(0, act_buf[vu + kc], u < N);
+                wg_k_tile[kb + kc2] = select(0, act_buf[ku + c2_safe], inb2);
+                wg_v_tile[kb + kc2] = select(0, act_buf[vu + c2_safe], inb2);
+            }
+            workgroupBarrier();
+
+            if (valid_t) {
+                let u_end = min(16u, N - u0);
+                for (var du: u32 = 0u; du < u_end; du++) {
+                    let kb = du * 32u;
+                    let dot_lo =
+                        (q0.x * wg_k_tile[kb + 0u] + q0.y * wg_k_tile[kb + 1u] + q0.z * wg_k_tile[kb + 2u] + q0.w * wg_k_tile[kb + 3u]) +
+                        (q1.x * wg_k_tile[kb + 4u] + q1.y * wg_k_tile[kb + 5u] + q1.z * wg_k_tile[kb + 6u] + q1.w * wg_k_tile[kb + 7u]) +
+                        (q2.x * wg_k_tile[kb + 8u] + q2.y * wg_k_tile[kb + 9u] + q2.z * wg_k_tile[kb + 10u] + q2.w * wg_k_tile[kb + 11u]) +
+                        (q3.x * wg_k_tile[kb + 12u] + q3.y * wg_k_tile[kb + 13u] + q3.z * wg_k_tile[kb + 14u] + q3.w * wg_k_tile[kb + 15u]);
+                    let dot_hi =
+                        (q4.x * wg_k_tile[kb + 16u] + q4.y * wg_k_tile[kb + 17u] + q4.z * wg_k_tile[kb + 18u] + q4.w * wg_k_tile[kb + 19u]) +
+                        (q5.x * wg_k_tile[kb + 20u] + q5.y * wg_k_tile[kb + 21u] + q5.z * wg_k_tile[kb + 22u] + q5.w * wg_k_tile[kb + 23u]) +
+                        (q6.x * wg_k_tile[kb + 24u] + q6.y * wg_k_tile[kb + 25u] + q6.z * wg_k_tile[kb + 26u] + q6.w * wg_k_tile[kb + 27u]) +
+                        (q7.x * wg_k_tile[kb + 28u] + q7.y * wg_k_tile[kb + 29u] + q7.z * wg_k_tile[kb + 30u] + q7.w * wg_k_tile[kb + 31u]);
+                    var rb: i32 = 0;
+                    if (use_rel) {
+                        rb = wg_brel[rel_buf[rel_t_off + (u0 + du) * N + t_safe] & 15u];
+                    }
+                    let sc = ((dot_lo + dot_hi) >> qk_sh) + rb;
+                    let wu = golden_exp_phi256_fast(s_max - sc, exp_prep);
+                    if (wu > 0) {
+                        w_sum += wu;
+                        m0 += vec4<i32>(wg_v_tile[kb + 0u], wg_v_tile[kb + 1u], wg_v_tile[kb + 2u], wg_v_tile[kb + 3u]) * wu;
+                        m1 += vec4<i32>(wg_v_tile[kb + 4u], wg_v_tile[kb + 5u], wg_v_tile[kb + 6u], wg_v_tile[kb + 7u]) * wu;
+                        m2 += vec4<i32>(wg_v_tile[kb + 8u], wg_v_tile[kb + 9u], wg_v_tile[kb + 10u], wg_v_tile[kb + 11u]) * wu;
+                        m3 += vec4<i32>(wg_v_tile[kb + 12u], wg_v_tile[kb + 13u], wg_v_tile[kb + 14u], wg_v_tile[kb + 15u]) * wu;
+                        m4 += vec4<i32>(wg_v_tile[kb + 16u], wg_v_tile[kb + 17u], wg_v_tile[kb + 18u], wg_v_tile[kb + 19u]) * wu;
+                        m5 += vec4<i32>(wg_v_tile[kb + 20u], wg_v_tile[kb + 21u], wg_v_tile[kb + 22u], wg_v_tile[kb + 23u]) * wu;
+                        m6 += vec4<i32>(wg_v_tile[kb + 24u], wg_v_tile[kb + 25u], wg_v_tile[kb + 26u], wg_v_tile[kb + 27u]) * wu;
+                        m7 += vec4<i32>(wg_v_tile[kb + 28u], wg_v_tile[kb + 29u], wg_v_tile[kb + 30u], wg_v_tile[kb + 31u]) * wu;
+                    }
+                }
+            }
+            workgroupBarrier();
+        }
+
+        if (valid_t) {
+            let safe_wsum = max(1, w_sum);
+            let stat_b = off_attn_stat(l) + ((s * H + h) * N + t) * 3u;
+            act_buf[stat_b + 0u] = s_max;
+            act_buf[stat_b + 1u] = safe_wsum;
+            act_buf[stat_b + 2u] = 0;
+
+            let glog_wsum = glog_q12(u32(safe_wsum));
+            let m_off = off_m_ctx(l) + (s * N + t) * D + h * Dh;
+            act_buf[m_off + 0u]  = clamp(glog_div_i32_pre(m0.x, glog_wsum), -cap, cap);
+            act_buf[m_off + 1u]  = clamp(glog_div_i32_pre(m0.y, glog_wsum), -cap, cap);
+            act_buf[m_off + 2u]  = clamp(glog_div_i32_pre(m0.z, glog_wsum), -cap, cap);
+            act_buf[m_off + 3u]  = clamp(glog_div_i32_pre(m0.w, glog_wsum), -cap, cap);
+            act_buf[m_off + 4u]  = clamp(glog_div_i32_pre(m1.x, glog_wsum), -cap, cap);
+            act_buf[m_off + 5u]  = clamp(glog_div_i32_pre(m1.y, glog_wsum), -cap, cap);
+            act_buf[m_off + 6u]  = clamp(glog_div_i32_pre(m1.z, glog_wsum), -cap, cap);
+            act_buf[m_off + 7u]  = clamp(glog_div_i32_pre(m1.w, glog_wsum), -cap, cap);
+            act_buf[m_off + 8u]  = clamp(glog_div_i32_pre(m2.x, glog_wsum), -cap, cap);
+            act_buf[m_off + 9u]  = clamp(glog_div_i32_pre(m2.y, glog_wsum), -cap, cap);
+            act_buf[m_off + 10u] = clamp(glog_div_i32_pre(m2.z, glog_wsum), -cap, cap);
+            act_buf[m_off + 11u] = clamp(glog_div_i32_pre(m2.w, glog_wsum), -cap, cap);
+            act_buf[m_off + 12u] = clamp(glog_div_i32_pre(m3.x, glog_wsum), -cap, cap);
+            act_buf[m_off + 13u] = clamp(glog_div_i32_pre(m3.y, glog_wsum), -cap, cap);
+            act_buf[m_off + 14u] = clamp(glog_div_i32_pre(m3.z, glog_wsum), -cap, cap);
+            act_buf[m_off + 15u] = clamp(glog_div_i32_pre(m3.w, glog_wsum), -cap, cap);
+            if (16u < Dh) { act_buf[m_off + 16u] = clamp(glog_div_i32_pre(m4.x, glog_wsum), -cap, cap); }
+            if (17u < Dh) { act_buf[m_off + 17u] = clamp(glog_div_i32_pre(m4.y, glog_wsum), -cap, cap); }
+            if (18u < Dh) { act_buf[m_off + 18u] = clamp(glog_div_i32_pre(m4.z, glog_wsum), -cap, cap); }
+            if (19u < Dh) { act_buf[m_off + 19u] = clamp(glog_div_i32_pre(m4.w, glog_wsum), -cap, cap); }
+            if (20u < Dh) { act_buf[m_off + 20u] = clamp(glog_div_i32_pre(m5.x, glog_wsum), -cap, cap); }
+            if (21u < Dh) { act_buf[m_off + 21u] = clamp(glog_div_i32_pre(m5.y, glog_wsum), -cap, cap); }
+            if (22u < Dh) { act_buf[m_off + 22u] = clamp(glog_div_i32_pre(m5.z, glog_wsum), -cap, cap); }
+            if (23u < Dh) { act_buf[m_off + 23u] = clamp(glog_div_i32_pre(m5.w, glog_wsum), -cap, cap); }
+            if (24u < Dh) { act_buf[m_off + 24u] = clamp(glog_div_i32_pre(m6.x, glog_wsum), -cap, cap); }
+            if (25u < Dh) { act_buf[m_off + 25u] = clamp(glog_div_i32_pre(m6.y, glog_wsum), -cap, cap); }
+            if (26u < Dh) { act_buf[m_off + 26u] = clamp(glog_div_i32_pre(m6.z, glog_wsum), -cap, cap); }
+            if (27u < Dh) { act_buf[m_off + 27u] = clamp(glog_div_i32_pre(m6.w, glog_wsum), -cap, cap); }
+            if (28u < Dh) { act_buf[m_off + 28u] = clamp(glog_div_i32_pre(m7.x, glog_wsum), -cap, cap); }
+            if (29u < Dh) { act_buf[m_off + 29u] = clamp(glog_div_i32_pre(m7.y, glog_wsum), -cap, cap); }
+            if (30u < Dh) { act_buf[m_off + 30u] = clamp(glog_div_i32_pre(m7.z, glog_wsum), -cap, cap); }
+            if (31u < Dh) { act_buf[m_off + 31u] = clamp(glog_div_i32_pre(m7.w, glog_wsum), -cap, cap); }
+        }
     }
 }
 
-@compute @workgroup_size(64)
-fn wo_res_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
-    let l = P.cur_layer;
+// Coalesced 32-token x 64-channel register-tiled GEMM for W_O + residual
+// Dispatch: (ceil(B*N / 32), ceil(D / 64), 1) with @workgroup_size(16, 16)
+@compute @workgroup_size(16, 16)
+fn wo_res_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let sn_base = wid.x * 32u;
+    let out_base = wid.y * 64u;
+    let BN = P.batch_size * P.num_nodes;
     let D = P.d_model;
-    let d = idx % D;
-    let sn = idx / D;
+    if (sn_base >= BN || out_base >= D) { return; }
 
-    let m_base = off_m_ctx(l) + sn * D;
-    let wo_row = off_wo(l) + d * D;
-    var acc: i32 = 0;
-    for (var i: u32 = 0u; i < D; i++) {
-        let mv = act_buf[m_base + i];
-        if (mv != 0) { acc += w_val[wo_row + i] * mv; }
+    let l = P.cur_layer;
+    let lx = lid.x;
+    let ly = lid.y;
+    let m_base = off_m_ctx(l);
+    let w_base = off_wo(l);
+    let b_base = off_bo(l);
+    let h_in_base = off_h_layer(l);
+    let u_out_base = off_u_mid(l);
+
+    let sn_a = sn_base + ly;
+    let sn_b = sn_base + ly + 16u;
+    let d0 = out_base + lx;
+    let d1 = d0 + 16u;
+    let d2 = d0 + 32u;
+    let d3 = d0 + 48u;
+
+    var a00: i32 = 0; var a01: i32 = 0; var a02: i32 = 0; var a03: i32 = 0;
+    var a10: i32 = 0; var a11: i32 = 0; var a12: i32 = 0; var a13: i32 = 0;
+
+    let row_a = ly * 16u;
+    let row_b = (ly + 16u) * 16u;
+    let wr0 = lx * 16u;
+    let wr1 = (lx + 16u) * 16u;
+    let wr2 = (lx + 32u) * 16u;
+    let wr3 = (lx + 48u) * 16u;
+
+    for (var k0: u32 = 0u; k0 < D; k0 += 16u) {
+        let kk = k0 + lx;
+        let vk = kk < D;
+        wg_x_tile[row_a + lx] = select(0, act_buf[m_base + sn_a * D + kk], sn_a < BN && vk);
+        wg_x_tile[row_b + lx] = select(0, act_buf[m_base + sn_b * D + kk], sn_b < BN && vk);
+
+        let r0 = out_base + ly;
+        let r1 = r0 + 16u;
+        let r2 = r0 + 32u;
+        let r3 = r0 + 48u;
+        wg_w_tile[ly * 16u + lx] = select(0, w_val[w_base + r0 * D + kk], r0 < D && vk);
+        wg_w_tile[(ly + 16u) * 16u + lx] = select(0, w_val[w_base + r1 * D + kk], r1 < D && vk);
+        wg_w_tile[(ly + 32u) * 16u + lx] = select(0, w_val[w_base + r2 * D + kk], r2 < D && vk);
+        wg_w_tile[(ly + 48u) * 16u + lx] = select(0, w_val[w_base + r3 * D + kk], r3 < D && vk);
+        workgroupBarrier();
+
+        for (var k: u32 = 0u; k < 16u; k++) {
+            let xa = wg_x_tile[row_a + k];
+            let xb = wg_x_tile[row_b + k];
+            let w0 = wg_w_tile[wr0 + k];
+            let w1 = wg_w_tile[wr1 + k];
+            let w2 = wg_w_tile[wr2 + k];
+            let w3 = wg_w_tile[wr3 + k];
+            a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+            a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+        }
+        workgroupBarrier();
     }
+
     let sh_wo = P.proj_shift;
-    let delta = clamp((acc >> sh_wo) + w_val[off_bo(l) + d], -160, 160);
-    let h_in = act_buf[off_h_layer(l) + idx];
-    act_buf[off_u_mid(l) + idx] = clamp(h_in + delta, -P.act_cap, P.act_cap);
+    let b0 = select(0, w_val[b_base + d0], d0 < D);
+    let b1 = select(0, w_val[b_base + d1], d1 < D);
+    let b2 = select(0, w_val[b_base + d2], d2 < D);
+    let b3 = select(0, w_val[b_base + d3], d3 < D);
+
+    if (sn_a < BN) {
+        let base_a = sn_a * D;
+        if (d0 < D) { act_buf[u_out_base + base_a + d0] = clamp(act_buf[h_in_base + base_a + d0] + clamp((a00 >> sh_wo) + b0, -160, 160), -P.act_cap, P.act_cap); }
+        if (d1 < D) { act_buf[u_out_base + base_a + d1] = clamp(act_buf[h_in_base + base_a + d1] + clamp((a01 >> sh_wo) + b1, -160, 160), -P.act_cap, P.act_cap); }
+        if (d2 < D) { act_buf[u_out_base + base_a + d2] = clamp(act_buf[h_in_base + base_a + d2] + clamp((a02 >> sh_wo) + b2, -160, 160), -P.act_cap, P.act_cap); }
+        if (d3 < D) { act_buf[u_out_base + base_a + d3] = clamp(act_buf[h_in_base + base_a + d3] + clamp((a03 >> sh_wo) + b3, -160, 160), -P.act_cap, P.act_cap); }
+    }
+    if (sn_b < BN) {
+        let base_b = sn_b * D;
+        if (d0 < D) { act_buf[u_out_base + base_b + d0] = clamp(act_buf[h_in_base + base_b + d0] + clamp((a10 >> sh_wo) + b0, -160, 160), -P.act_cap, P.act_cap); }
+        if (d1 < D) { act_buf[u_out_base + base_b + d1] = clamp(act_buf[h_in_base + base_b + d1] + clamp((a11 >> sh_wo) + b1, -160, 160), -P.act_cap, P.act_cap); }
+        if (d2 < D) { act_buf[u_out_base + base_b + d2] = clamp(act_buf[h_in_base + base_b + d2] + clamp((a12 >> sh_wo) + b2, -160, 160), -P.act_cap, P.act_cap); }
+        if (d3 < D) { act_buf[u_out_base + base_b + d3] = clamp(act_buf[h_in_base + base_b + d3] + clamp((a13 >> sh_wo) + b3, -160, 160), -P.act_cap, P.act_cap); }
+    }
 }
 
+// 1 workgroup (64 threads) per token for FFN GRN + Zero-Mean Base-Phi gLog MAD Norm
+// Dispatch: (N, B, 1)
 @compute @workgroup_size(64)
-fn grn_ffn_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+fn grn_ffn_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let tid = lid.x;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let l = P.cur_layer;
     let D = P.d_model;
     let xf_b = off_xf(l) + sn * D;
     let u_b = off_u_mid(l) + sn * D;
 
-    var sum_v: i32 = 0;
+    var lsv: i32 = 0;
     if (P.enable_dca == 0u) {
-        for (var d: u32 = 0u; d < D; d++) {
+        for (var d: u32 = tid; d < D; d += 64u) {
             let v = act_buf[u_b + d];
             act_buf[xf_b + d] = v;
-            sum_v += v;
+            lsv += v;
         }
     } else {
         let bgrn_f = off_bgrn(l) + 3u * 6u * D;
         let wgrn_f = off_wgrn(l) + 3u * D;
         let gate_sh = P.proj_shift + 3u;
-        var wbar_f: array<i32, 6>;
         for (var m: u32 = 0u; m < l; m++) {
             let gm_b = off_h_layer(m) + sn * D;
             var gf: i32 = 0;
-            for (var d: u32 = 0u; d < D; d++) {
+            for (var d: u32 = tid; d < D; d += 64u) {
                 let gd = act_buf[gm_b + d];
                 if (gd != 0) { gf += w_val[wgrn_f + d] * gd; }
             }
-            wbar_f[m] = clamp(gf >> gate_sh, 0, 64);
+            wg_r0[tid] = gf;
+            workgroupBarrier();
+            for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+                if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+                workgroupBarrier();
+            }
+            if (tid == 0u) {
+                wg_s[m] = clamp(wg_r0[0] >> gate_sh, 0, 64);
+            }
+            workgroupBarrier();
         }
 
-        for (var d: u32 = 0u; d < D; d++) {
+        for (var d: u32 = tid; d < D; d += 64u) {
             var af: i32 = act_buf[u_b + d] << 6u;
             for (var m: u32 = 0u; m < l; m++) {
                 let xm = act_buf[off_h_layer(m) + sn * D + d];
                 if (xm != 0) {
-                    let wfm = max(0, w_val[bgrn_f + m * D + d] + wbar_f[m]);
+                    let wfm = max(0, w_val[bgrn_f + m * D + d] + wg_s[m]);
                     af += wfm * xm;
                 }
             }
             let v = clamp(af >> 6u, -P.act_cap, P.act_cap);
             act_buf[xf_b + d] = v;
-            sum_v += v;
+            lsv += v;
         }
     }
 
-    let mu_f = sum_v >> P.proj_shift;
-    var sum_abs_f: i32 = 0;
-    for (var d: u32 = 0u; d < D; d++) {
+    wg_r0[tid] = lsv;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+        workgroupBarrier();
+    }
+    let mu_f = wg_r0[0] >> P.proj_shift;
+    workgroupBarrier();
+
+    var lsa: i32 = 0;
+    for (var d: u32 = tid; d < D; d += 64u) {
         let c = act_buf[xf_b + d] - mu_f;
         act_buf[xf_b + d] = c;
-        sum_abs_f += abs(c);
+        lsa += abs(c);
     }
-    let mad_f = max(16, sum_abs_f >> P.proj_shift);
-    for (var d: u32 = 0u; d < D; d++) {
-        act_buf[xf_b + d] = clamp(mwn_golden_div_i32(act_buf[xf_b + d] << 6u, mad_f), -P.act_cap, P.act_cap);
+    wg_r0[tid] = lsa;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+        workgroupBarrier();
+    }
+    if (tid == 0u) {
+        let mad_f = max(16, wg_r0[0] >> P.proj_shift);
+        wg_s[0] = glog_q12(u32(mad_f));
+    }
+    workgroupBarrier();
+    let gm_f = wg_s[0];
+    for (var d: u32 = tid; d < D; d += 64u) {
+        act_buf[xf_b + d] = clamp(glog_div_shl_i32_pre(act_buf[xf_b + d], 6, gm_f), -P.act_cap, P.act_cap);
     }
 }
 
-@compute @workgroup_size(64)
-fn ffn1_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.ffn_dim;
-    if (idx >= total) { return; }
-    let l = P.cur_layer;
+// Coalesced 32-token x 64-channel register-tiled GEMM for FFN1
+// Dispatch: (ceil(B*N / 32), ceil(F / 64), 1) with @workgroup_size(16, 16)
+@compute @workgroup_size(16, 16)
+fn ffn1_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let sn_base = wid.x * 32u;
+    let out_base = wid.y * 64u;
+    let BN = P.batch_size * P.num_nodes;
     let D = P.d_model;
     let F = P.ffn_dim;
-    let f = idx % F;
-    let sn = idx / F;
+    if (sn_base >= BN || out_base >= F) { return; }
 
-    let xf_b = off_xf(l) + sn * D;
-    let w_row = off_wff1(l) + f * D;
-    var acc: i32 = 0;
-    for (var i: u32 = 0u; i < D; i++) {
-        let xv = act_buf[xf_b + i];
-        if (xv != 0) { acc += w_val[w_row + i] * xv; }
+    let l = P.cur_layer;
+    let lx = lid.x;
+    let ly = lid.y;
+    let xf_base = off_xf(l);
+    let w_base = off_wff1(l);
+    let b_base = off_bff1(l);
+    let out_act = off_ff1(l);
+
+    let sn_a = sn_base + ly;
+    let sn_b = sn_base + ly + 16u;
+    let f0 = out_base + lx;
+    let f1 = f0 + 16u;
+    let f2 = f0 + 32u;
+    let f3 = f0 + 48u;
+
+    var a00: i32 = 0; var a01: i32 = 0; var a02: i32 = 0; var a03: i32 = 0;
+    var a10: i32 = 0; var a11: i32 = 0; var a12: i32 = 0; var a13: i32 = 0;
+
+    let row_a = ly * 16u;
+    let row_b = (ly + 16u) * 16u;
+    let wr0 = lx * 16u;
+    let wr1 = (lx + 16u) * 16u;
+    let wr2 = (lx + 32u) * 16u;
+    let wr3 = (lx + 48u) * 16u;
+
+    for (var k0: u32 = 0u; k0 < D; k0 += 16u) {
+        let kk = k0 + lx;
+        let vk = kk < D;
+        wg_x_tile[row_a + lx] = select(0, act_buf[xf_base + sn_a * D + kk], sn_a < BN && vk);
+        wg_x_tile[row_b + lx] = select(0, act_buf[xf_base + sn_b * D + kk], sn_b < BN && vk);
+
+        let r0 = out_base + ly;
+        let r1 = r0 + 16u;
+        let r2 = r0 + 32u;
+        let r3 = r0 + 48u;
+        wg_w_tile[ly * 16u + lx] = select(0, w_val[w_base + r0 * D + kk], r0 < F && vk);
+        wg_w_tile[(ly + 16u) * 16u + lx] = select(0, w_val[w_base + r1 * D + kk], r1 < F && vk);
+        wg_w_tile[(ly + 32u) * 16u + lx] = select(0, w_val[w_base + r2 * D + kk], r2 < F && vk);
+        wg_w_tile[(ly + 48u) * 16u + lx] = select(0, w_val[w_base + r3 * D + kk], r3 < F && vk);
+        workgroupBarrier();
+
+        for (var k: u32 = 0u; k < 16u; k++) {
+            let xa = wg_x_tile[row_a + k];
+            let xb = wg_x_tile[row_b + k];
+            let w0 = wg_w_tile[wr0 + k];
+            let w1 = wg_w_tile[wr1 + k];
+            let w2 = wg_w_tile[wr2 + k];
+            let w3 = wg_w_tile[wr3 + k];
+            a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+            a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+        }
+        workgroupBarrier();
     }
+
     let sh_ff1 = select(4u, P.proj_shift - 1u, P.proj_shift > 4u);
-    let pre = (acc >> sh_ff1) + w_val[off_bff1(l) + f];
-    act_buf[off_ff1(l) + idx] = clamp(max(0, pre), 0, min(256, P.act_cap));
+    let ff1_cap = min(256, P.act_cap);
+    let b0 = select(0, w_val[b_base + f0], f0 < F);
+    let b1 = select(0, w_val[b_base + f1], f1 < F);
+    let b2 = select(0, w_val[b_base + f2], f2 < F);
+    let b3 = select(0, w_val[b_base + f3], f3 < F);
+
+    if (sn_a < BN) {
+        let oa = out_act + sn_a * F;
+        if (f0 < F) { act_buf[oa + f0] = clamp(max(0, (a00 >> sh_ff1) + b0), 0, ff1_cap); }
+        if (f1 < F) { act_buf[oa + f1] = clamp(max(0, (a01 >> sh_ff1) + b1), 0, ff1_cap); }
+        if (f2 < F) { act_buf[oa + f2] = clamp(max(0, (a02 >> sh_ff1) + b2), 0, ff1_cap); }
+        if (f3 < F) { act_buf[oa + f3] = clamp(max(0, (a03 >> sh_ff1) + b3), 0, ff1_cap); }
+    }
+    if (sn_b < BN) {
+        let ob = out_act + sn_b * F;
+        if (f0 < F) { act_buf[ob + f0] = clamp(max(0, (a10 >> sh_ff1) + b0), 0, ff1_cap); }
+        if (f1 < F) { act_buf[ob + f1] = clamp(max(0, (a11 >> sh_ff1) + b1), 0, ff1_cap); }
+        if (f2 < F) { act_buf[ob + f2] = clamp(max(0, (a12 >> sh_ff1) + b2), 0, ff1_cap); }
+        if (f3 < F) { act_buf[ob + f3] = clamp(max(0, (a13 >> sh_ff1) + b3), 0, ff1_cap); }
+    }
 }
 
-@compute @workgroup_size(64)
-fn ffn2_res_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
-    let l = P.cur_layer;
+// Coalesced 32-token x 64-channel register-tiled GEMM for FFN2 + residual
+// Dispatch: (ceil(B*N / 32), ceil(D / 64), 1) with @workgroup_size(16, 16)
+@compute @workgroup_size(16, 16)
+fn ffn2_res_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let sn_base = wid.x * 32u;
+    let out_base = wid.y * 64u;
+    let BN = P.batch_size * P.num_nodes;
     let D = P.d_model;
     let F = P.ffn_dim;
-    let d = idx % D;
-    let sn = idx / D;
+    if (sn_base >= BN || out_base >= D) { return; }
 
-    let f_b = off_ff1(l) + sn * F;
-    let w_row = off_wff2(l) + d * F;
-    var acc: i32 = 0;
-    for (var f: u32 = 0u; f < F; f++) {
-        let fv = act_buf[f_b + f];
-        if (fv != 0) { acc += w_val[w_row + f] * fv; }
+    let l = P.cur_layer;
+    let lx = lid.x;
+    let ly = lid.y;
+    let f_base = off_ff1(l);
+    let w_base = off_wff2(l);
+    let b_base = off_bff2(l);
+    let u_in_base = off_u_mid(l);
+    let h_out_base = off_h_layer(l + 1u);
+
+    let sn_a = sn_base + ly;
+    let sn_b = sn_base + ly + 16u;
+    let d0 = out_base + lx;
+    let d1 = d0 + 16u;
+    let d2 = d0 + 32u;
+    let d3 = d0 + 48u;
+
+    var a00: i32 = 0; var a01: i32 = 0; var a02: i32 = 0; var a03: i32 = 0;
+    var a10: i32 = 0; var a11: i32 = 0; var a12: i32 = 0; var a13: i32 = 0;
+
+    let row_a = ly * 16u;
+    let row_b = (ly + 16u) * 16u;
+    let wr0 = lx * 16u;
+    let wr1 = (lx + 16u) * 16u;
+    let wr2 = (lx + 32u) * 16u;
+    let wr3 = (lx + 48u) * 16u;
+
+    for (var k0: u32 = 0u; k0 < F; k0 += 16u) {
+        let kk = k0 + lx;
+        let vk = kk < F;
+        wg_x_tile[row_a + lx] = select(0, act_buf[f_base + sn_a * F + kk], sn_a < BN && vk);
+        wg_x_tile[row_b + lx] = select(0, act_buf[f_base + sn_b * F + kk], sn_b < BN && vk);
+
+        let r0 = out_base + ly;
+        let r1 = r0 + 16u;
+        let r2 = r0 + 32u;
+        let r3 = r0 + 48u;
+        wg_w_tile[ly * 16u + lx] = select(0, w_val[w_base + r0 * F + kk], r0 < D && vk);
+        wg_w_tile[(ly + 16u) * 16u + lx] = select(0, w_val[w_base + r1 * F + kk], r1 < D && vk);
+        wg_w_tile[(ly + 32u) * 16u + lx] = select(0, w_val[w_base + r2 * F + kk], r2 < D && vk);
+        wg_w_tile[(ly + 48u) * 16u + lx] = select(0, w_val[w_base + r3 * F + kk], r3 < D && vk);
+        workgroupBarrier();
+
+        for (var k: u32 = 0u; k < 16u; k++) {
+            let xa = wg_x_tile[row_a + k];
+            let xb = wg_x_tile[row_b + k];
+            let w0 = wg_w_tile[wr0 + k];
+            let w1 = wg_w_tile[wr1 + k];
+            let w2 = wg_w_tile[wr2 + k];
+            let w3 = wg_w_tile[wr3 + k];
+            a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+            a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+        }
+        workgroupBarrier();
     }
+
     let sh_ff2 = select(5u, P.ff2_shift - 1u, P.ff2_shift > 5u);
-    let delta = clamp((acc >> sh_ff2) + w_val[off_bff2(l) + d], -160, 160);
-    let h_next = act_buf[off_u_mid(l) + idx] + delta;
-    act_buf[off_h_layer(l + 1u) + idx] = clamp(h_next, -P.act_cap, P.act_cap);
+    let b0 = select(0, w_val[b_base + d0], d0 < D);
+    let b1 = select(0, w_val[b_base + d1], d1 < D);
+    let b2 = select(0, w_val[b_base + d2], d2 < D);
+    let b3 = select(0, w_val[b_base + d3], d3 < D);
+
+    if (sn_a < BN) {
+        let base_a = sn_a * D;
+        if (d0 < D) { act_buf[h_out_base + base_a + d0] = clamp(act_buf[u_in_base + base_a + d0] + clamp((a00 >> sh_ff2) + b0, -160, 160), -P.act_cap, P.act_cap); }
+        if (d1 < D) { act_buf[h_out_base + base_a + d1] = clamp(act_buf[u_in_base + base_a + d1] + clamp((a01 >> sh_ff2) + b1, -160, 160), -P.act_cap, P.act_cap); }
+        if (d2 < D) { act_buf[h_out_base + base_a + d2] = clamp(act_buf[u_in_base + base_a + d2] + clamp((a02 >> sh_ff2) + b2, -160, 160), -P.act_cap, P.act_cap); }
+        if (d3 < D) { act_buf[h_out_base + base_a + d3] = clamp(act_buf[u_in_base + base_a + d3] + clamp((a03 >> sh_ff2) + b3, -160, 160), -P.act_cap, P.act_cap); }
+    }
+    if (sn_b < BN) {
+        let base_b = sn_b * D;
+        if (d0 < D) { act_buf[h_out_base + base_b + d0] = clamp(act_buf[u_in_base + base_b + d0] + clamp((a10 >> sh_ff2) + b0, -160, 160), -P.act_cap, P.act_cap); }
+        if (d1 < D) { act_buf[h_out_base + base_b + d1] = clamp(act_buf[u_in_base + base_b + d1] + clamp((a11 >> sh_ff2) + b1, -160, 160), -P.act_cap, P.act_cap); }
+        if (d2 < D) { act_buf[h_out_base + base_b + d2] = clamp(act_buf[u_in_base + base_b + d2] + clamp((a12 >> sh_ff2) + b2, -160, 160), -P.act_cap, P.act_cap); }
+        if (d3 < D) { act_buf[h_out_base + base_b + d3] = clamp(act_buf[u_in_base + base_b + d3] + clamp((a13 >> sh_ff2) + b3, -160, 160), -P.act_cap, P.act_cap); }
+    }
 }
 
+// 1 workgroup (64 threads) per token for Readout GRN + Zero-Mean Base-Phi gLog MAD Norm
+// Dispatch: (N, B, 1)
 @compute @workgroup_size(64)
-fn readout_grn_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+fn readout_grn_fwd(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let tid = lid.x;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let D = P.d_model;
     let L = P.num_layers;
     let out_b = off_h_final() + sn * D;
 
-    var sum_v: i32 = 0;
+    var lsv: i32 = 0;
     if (P.enable_dca == 0u) {
         let last_b = off_h_layer(L) + sn * D;
-        for (var d: u32 = 0u; d < D; d++) {
+        for (var d: u32 = tid; d < D; d += 64u) {
             let v = act_buf[last_b + d];
             act_buf[out_b + d] = v;
-            sum_v += v;
+            lsv += v;
         }
     } else {
         let bgrn_o = off_bgrn_out();
         let wgrn_o = off_wgrn_out();
         let gate_sh = P.proj_shift + 3u;
-        var wbar_o: array<i32, 7>;
         for (var m: u32 = 0u; m <= L; m++) {
             let gm_b = off_h_layer(m) + sn * D;
             var go: i32 = 0;
-            for (var d: u32 = 0u; d < D; d++) {
+            for (var d: u32 = tid; d < D; d += 64u) {
                 let gd = act_buf[gm_b + d];
                 if (gd != 0) { go += w_val[wgrn_o + d] * gd; }
             }
-            wbar_o[m] = clamp(go >> gate_sh, 0, 64);
+            wg_r0[tid] = go;
+            workgroupBarrier();
+            for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+                if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+                workgroupBarrier();
+            }
+            if (tid == 0u) {
+                wg_s[m] = clamp(wg_r0[0] >> gate_sh, 0, 64);
+            }
+            workgroupBarrier();
         }
 
-        for (var d: u32 = 0u; d < D; d++) {
+        for (var d: u32 = tid; d < D; d += 64u) {
             var ao: i32 = 0;
             for (var m: u32 = 0u; m <= L; m++) {
                 let xm = act_buf[off_h_layer(m) + sn * D + d];
                 if (xm != 0) {
-                    let wom = max(0, w_val[bgrn_o + m * D + d] + wbar_o[m]);
+                    let wom = max(0, w_val[bgrn_o + m * D + d] + wg_s[m]);
                     ao += wom * xm;
                 }
             }
             let v = clamp(ao >> 6u, -P.act_cap, P.act_cap);
             act_buf[out_b + d] = v;
-            sum_v += v;
+            lsv += v;
         }
     }
 
-    let mu_o = sum_v >> P.proj_shift;
-    var sum_abs_o: i32 = 0;
-    for (var d: u32 = 0u; d < D; d++) {
+    wg_r0[tid] = lsv;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+        workgroupBarrier();
+    }
+    let mu_o = wg_r0[0] >> P.proj_shift;
+    workgroupBarrier();
+
+    var lsa: i32 = 0;
+    for (var d: u32 = tid; d < D; d += 64u) {
         let c = act_buf[out_b + d] - mu_o;
         act_buf[out_b + d] = c;
-        sum_abs_o += abs(c);
+        lsa += abs(c);
     }
-    let mad_o = max(16, sum_abs_o >> P.proj_shift);
-    for (var d: u32 = 0u; d < D; d++) {
-        act_buf[out_b + d] = clamp(mwn_golden_div_i32(act_buf[out_b + d] << 6u, mad_o), -P.act_cap, P.act_cap);
+    wg_r0[tid] = lsa;
+    workgroupBarrier();
+    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
+        if (tid < st) { wg_r0[tid] += wg_r0[tid + st]; }
+        workgroupBarrier();
+    }
+    if (tid == 0u) {
+        let mad_o = max(16, wg_r0[0] >> P.proj_shift);
+        wg_s[0] = glog_q12(u32(mad_o));
+    }
+    workgroupBarrier();
+    let gm_o = wg_s[0];
+    for (var d: u32 = tid; d < D; d += 64u) {
+        act_buf[out_b + d] = clamp(glog_div_shl_i32_pre(act_buf[out_b + d], 6, gm_o), -P.act_cap, P.act_cap);
     }
 }
 
@@ -1271,6 +1973,7 @@ fn pool_and_heads_fwd(
     let D = P.d_model;
     let A = N + 1u;
     let hf_s = off_h_final() + s * N * D;
+    let glog_n = glog_q12(max(1u, N));
 
     // 1. Dual global pooling (avg + max + argmax) across nodes in parallel over D
     for (var d: u32 = tid; d < D; d += 64u) {
@@ -1285,7 +1988,7 @@ fn pool_and_heads_fwd(
                 max_i = i32(n);
             }
         }
-        act_buf[off_pool_avg() + s * D + d] = clamp(mwn_golden_div_i32(sum_d << 3u, i32(max(1u, N))), -P.act_cap, P.act_cap);
+        act_buf[off_pool_avg() + s * D + d] = clamp(glog_div_shl_i32_pre(sum_d, 3, glog_n), -P.act_cap, P.act_cap);
         act_buf[off_pool_max() + s * D + d] = max_d;
         act_buf[off_pool_max_idx() + s * D + d] = max_i;
     }
@@ -1435,7 +2138,9 @@ fn pool_and_heads_fwd(
                 for (var n: u32 = 0u; n < N; n++) {
                     let tgt = read_aux_target_i32(sb, n);
                     let pred = act_buf[aux_s + n];
-                    let diff = clamp(mwn_golden_div_i32(tgt - pred, 2), -128, 128);
+                    let d_tp = tgt - pred;
+                    let half_d = select(d_tp >> 1u, -((-d_tp) >> 1u), d_tp < 0);
+                    let diff = clamp(half_d, -128, 128);
                     act_buf[ga_s + n] = diff * P.aux_weight;
                 }
             } else {
@@ -1476,7 +2181,7 @@ fn heads_bwd(
         for (var j: u32 = 0u; j < P.batch_size; j++) {
             gv_sum += act_buf[P.off_g_val + j];
         }
-        wg_i32[0] = mwn_golden_div_i32(gv_sum, i32(max(1u, P.batch_size)));
+        wg_i32[0] = glog_div_i32(gv_sum, i32(max(1u, P.batch_size)));
     }
     workgroupBarrier();
     let g_val_c = g_val - wg_i32[0];
@@ -1528,7 +2233,7 @@ fn heads_bwd(
     let wpass = off_w_pass();
     let wva = off_w_val_avg();
     let wvm = off_w_val_max();
-    let n_i32 = i32(max(1u, N));
+    let glog_n = glog_q12(max(1u, N));
 
     for (var nd: u32 = tid; nd < N * D; nd += 64u) {
         let n = nd / D;
@@ -1539,7 +2244,7 @@ fn heads_bwd(
         if (P.enable_aux_head != 0u && ga != 0) {
             g_d += (ga * w_val[wa + d]) >> 2u;
         }
-        let avg_share = mwn_golden_div_i32((g_pass * w_val[wpass + d] + g_val * w_val[wva + d]) << 1u, n_i32);
+        let avg_share = glog_div_shl_i32_pre(g_pass * w_val[wpass + d] + g_val * w_val[wva + d], 1, glog_n);
         g_d += avg_share;
         if (i32(n) == act_buf[p_idx + d]) {
             g_d += (g_val * w_val[wvm + d]) >> 3u;
@@ -1563,7 +2268,7 @@ fn project_ln_grad(g_base: u32, y_base: u32, D: u32) {
         dot_yy += ys * ys;
     }
     let denom = max(16, dot_yy >> 6u);
-    let k_q4 = clamp(mwn_golden_div_i32(dot_gy, denom), -16384, 16384);
+    let k_q4 = clamp(glog_div_i32(dot_gy, denom), -16384, 16384);
     for (var d: u32 = 0u; d < D; d++) {
         let ys = act_buf[y_base + d] >> 2u;
         let rad = (k_q4 * ys) >> 2u;
@@ -1573,8 +2278,10 @@ fn project_ln_grad(g_base: u32, y_base: u32, D: u32) {
 
 @compute @workgroup_size(64)
 fn readout_grn_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+    let n = gid.x;
+    let s = gid.y;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let D = P.d_model;
     let L = P.num_layers;
     let gf_b = off_g_final() + sn * D;
@@ -1628,9 +2335,11 @@ fn readout_grn_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn ffn2_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.ffn_dim;
-    if (idx >= total) { return; }
+    let local_idx = gid.x;
+    let s = gid.y;
+    let nf = P.num_nodes * P.ffn_dim;
+    if (local_idx >= nf || s >= P.batch_size) { return; }
+    let idx = s * nf + local_idx;
     let l = P.cur_layer;
     let D = P.d_model;
     let F = P.ffn_dim;
@@ -1659,9 +2368,11 @@ fn ffn2_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn ffn1_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
+    let local_idx = gid.x;
+    let s = gid.y;
+    let nd = P.num_nodes * P.d_model;
+    if (local_idx >= nd || s >= P.batch_size) { return; }
+    let idx = s * nd + local_idx;
     let l = P.cur_layer;
     let D = P.d_model;
     let F = P.ffn_dim;
@@ -1697,8 +2408,10 @@ fn ffn1_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn grn_ffn_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+    let n = gid.x;
+    let s = gid.y;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let l = P.cur_layer;
     let D = P.d_model;
     let gxf_b = off_g_xf() + sn * D;
@@ -1750,9 +2463,11 @@ fn grn_ffn_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn wo_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
+    let local_idx = gid.x;
+    let s = gid.y;
+    let nd = P.num_nodes * P.d_model;
+    if (local_idx >= nd || s >= P.batch_size) { return; }
+    let idx = s * nd + local_idx;
     let l = P.cur_layer;
     let D = P.d_model;
     let i = idx % D;
@@ -1818,6 +2533,7 @@ fn attn_flash_bwd_dq(
     workgroupBarrier();
 
     // Pass 1: dot_avg = (sum_u wu * dot(g_m[t], V[u])) / w_sum
+    let exp_prep_bwd = golden_exp_phi256_prep(P.attn_tau);
     var loc_dot_sum: i32 = 0;
     for (var u: u32 = tid; u < N; u += 64u) {
         let ku = k_s_base + u * D;
@@ -1826,7 +2542,7 @@ fn attn_flash_bwd_dq(
         var rb: i32 = 0;
         if (P.enable_rel_bias != 0u) { rb = w_val[brel_base + (rel_buf[rel_row + u] & 15u)] * 4; }
         let sc = (dot >> P.qk_shift) + rb;
-        let wu = golden_exp_phi256(s_max - sc, P.attn_tau);
+        let wu = golden_exp_phi256_fast(s_max - sc, exp_prep_bwd);
         if (wu > 0) {
             let vu = v_s_base + u * D;
             var dau: i32 = 0;
@@ -1842,7 +2558,8 @@ fn attn_flash_bwd_dq(
         if (tid < stride) { wg_i32[tid] += wg_i32[tid + stride]; }
         workgroupBarrier();
     }
-    let dot_avg = mwn_golden_div_i32(wg_i32[0], w_sum);
+    let glog_wsum = glog_q12(u32(w_sum));
+    let dot_avg = glog_div_i32_pre(wg_i32[0], glog_wsum);
     if (tid == 0u) {
         act_buf[stat_b + 2u] = dot_avg;
     }
@@ -1862,13 +2579,13 @@ fn attn_flash_bwd_dq(
         var rb: i32 = 0;
         if (P.enable_rel_bias != 0u) { rb = w_val[brel_base + bucket] * 4; }
         let sc = (dot >> P.qk_shift) + rb;
-        let wu = golden_exp_phi256(s_max - sc, P.attn_tau);
+        let wu = golden_exp_phi256_fast(s_max - sc, exp_prep_bwd);
         if (wu > 0) {
             let vu = v_s_base + u * D;
             var dau: i32 = 0;
             for (var c: u32 = 0u; c < Dh; c++) { dau += wg_b[c] * act_buf[vu + c]; }
             let dau_s = clamp(dau >> 2u, -8192, 8192);
-            let pu = mwn_golden_div_i32(wu << 10u, w_sum);
+            let pu = glog_div_shl_i32_pre(wu, 10, glog_wsum);
             let d_sc_q6 = clamp((pu * (dau_s - dot_avg)) >> 4u, -65536, 65536);
             if (d_sc_q6 != 0) {
                 for (var c: u32 = 0u; c < Dh; c++) {
@@ -1898,7 +2615,7 @@ fn attn_flash_bwd_dq(
             wg_mix[c] = g0;
             gs += g0;
         }
-        let g_mu = mwn_golden_div_i32(gs, i32(max(1u, Dh)));
+        let g_mu = glog_div_i32(gs, i32(max(1u, Dh)));
         var dot_gq: i32 = 0;
         var dot_qq: i32 = 0;
         for (var c: u32 = 0u; c < Dh; c++) {
@@ -1907,9 +2624,9 @@ fn attn_flash_bwd_dq(
             dot_gq += gc * wg_a[c];
             dot_qq += wg_a[c] * wg_a[c];
         }
-        let denom_q = max(1024, dot_qq);
+        let glog_dq = glog_q12(u32(max(1024, dot_qq)));
         for (var c: u32 = 0u; c < Dh; c++) {
-            let rad = mwn_golden_div_i32(dot_gq * wg_a[c], denom_q);
+            let rad = glog_div_i32_pre(dot_gq * wg_a[c], glog_dq);
             wg_mix[c] = clamp(wg_mix[c] - rad, -1024, 1024);
         }
     }
@@ -1973,6 +2690,7 @@ fn attn_flash_bwd_dkv(
     workgroupBarrier();
 
     let mix_row = tid * 32u;
+    let exp_prep_dkv = golden_exp_phi256_prep(P.attn_tau);
 
     // 1. Reduce g_V[u, c] (accumulate in Q6 and shift once after reduction to avoid 1/N underflow)
     for (var c: u32 = 0u; c < Dh; c++) { wg_mix[mix_row + c] = 0; }
@@ -1984,9 +2702,9 @@ fn attn_flash_bwd_dkv(
         if (P.enable_rel_bias != 0u) { rb = w_val[brel_base + (rel_buf[t * N + u] & 15u)] * 4; }
         let sc = (dot >> P.qk_shift) + rb;
         let sb = stat_sh + t * 3u;
-        let wu = golden_exp_phi256(act_buf[sb + 0u] - sc, P.attn_tau);
+        let wu = golden_exp_phi256_fast(act_buf[sb + 0u] - sc, exp_prep_dkv);
         if (wu > 0) {
-            let pu = mwn_golden_div_i32(wu << 10u, max(1, act_buf[sb + 1u]));
+            let pu = glog_div_shl_i32_pre(wu, 10, glog_q12(u32(max(1, act_buf[sb + 1u]))));
             let gmt = gm_s_base + t * D;
             for (var c: u32 = 0u; c < Dh; c++) {
                 wg_mix[mix_row + c] += (pu * act_buf[gmt + c]) >> 4u;
@@ -2019,13 +2737,13 @@ fn attn_flash_bwd_dkv(
         if (P.enable_rel_bias != 0u) { rb = w_val[brel_base + (rel_buf[t * N + u] & 15u)] * 4; }
         let sc = (dot >> P.qk_shift) + rb;
         let sb = stat_sh + t * 3u;
-        let wu = golden_exp_phi256(act_buf[sb + 0u] - sc, P.attn_tau);
+        let wu = golden_exp_phi256_fast(act_buf[sb + 0u] - sc, exp_prep_dkv);
         if (wu > 0) {
             let gmt = gm_s_base + t * D;
             var dau: i32 = 0;
             for (var c: u32 = 0u; c < Dh; c++) { dau += act_buf[gmt + c] * wg_b[c]; }
             let dau_s = clamp(dau >> 2u, -8192, 8192);
-            let pu = mwn_golden_div_i32(wu << 10u, max(1, act_buf[sb + 1u]));
+            let pu = glog_div_shl_i32_pre(wu, 10, glog_q12(u32(max(1, act_buf[sb + 1u]))));
             let d_sc_q6 = clamp((pu * (dau_s - act_buf[sb + 2u])) >> 4u, -65536, 65536);
             if (d_sc_q6 != 0) {
                 for (var c: u32 = 0u; c < Dh; c++) {
@@ -2052,7 +2770,7 @@ fn attn_flash_bwd_dkv(
             wg_mix[c] = g0;
             gs += g0;
         }
-        let g_mu = mwn_golden_div_i32(gs, i32(max(1u, Dh)));
+        let g_mu = glog_div_i32(gs, i32(max(1u, Dh)));
         var dot_gk: i32 = 0;
         var dot_kk: i32 = 0;
         for (var c: u32 = 0u; c < Dh; c++) {
@@ -2061,9 +2779,9 @@ fn attn_flash_bwd_dkv(
             dot_gk += gc * wg_a[c];
             dot_kk += wg_a[c] * wg_a[c];
         }
-        let denom_k = max(1024, dot_kk);
+        let glog_dk = glog_q12(u32(max(1024, dot_kk)));
         for (var c: u32 = 0u; c < Dh; c++) {
-            let rad = mwn_golden_div_i32(dot_gk * wg_a[c], denom_k);
+            let rad = glog_div_i32_pre(dot_gk * wg_a[c], glog_dk);
             wg_mix[c] = clamp(wg_mix[c] - rad, -1024, 1024);
         }
     }
@@ -2076,9 +2794,11 @@ fn attn_flash_bwd_dkv(
 
 @compute @workgroup_size(64)
 fn qkv_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
+    let local_idx = gid.x;
+    let s = gid.y;
+    let nd = P.num_nodes * P.d_model;
+    if (local_idx >= nd || s >= P.batch_size) { return; }
+    let idx = s * nd + local_idx;
     let l = P.cur_layer;
     let D = P.d_model;
     let i = idx % D;
@@ -2139,8 +2859,10 @@ fn qkv_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn grn_qkv_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sn = gid.x;
-    if (sn >= P.batch_size * P.num_nodes) { return; }
+    let n = gid.x;
+    let s = gid.y;
+    if (n >= P.num_nodes || s >= P.batch_size) { return; }
+    let sn = s * P.num_nodes + n;
     let l = P.cur_layer;
     let D = P.d_model;
     let gxq_b = off_g_xq() + sn * D;
@@ -2228,14 +2950,15 @@ fn grn_qkv_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn emb_bwd(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    let total = P.batch_size * P.num_nodes * P.d_model;
-    if (idx >= total) { return; }
+    let local_idx = gid.x;
+    let s = gid.y;
+    let nd = P.num_nodes * P.d_model;
+    if (local_idx >= nd || s >= P.batch_size) { return; }
+    let idx = s * nd + local_idx;
     let D = P.d_model;
-    let d = idx % D;
-    let sn = idx / D;
-    let n = sn % P.num_nodes;
-    let s = sn / P.num_nodes;
+    let d = local_idx % D;
+    let n = local_idx / D;
+    let sn = s * P.num_nodes + n;
     let gh = act_buf[off_gh_layer(0u) + idx];
     if (gh == 0) { return; }
 
@@ -2294,11 +3017,18 @@ fn zero_grad_w(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn zero_gh_all(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    let total = (P.num_layers + 2u) * P.max_b * P.num_nodes * P.d_model;
-    if (i < total) {
-        act_buf[P.off_g_h_all + i] = 0;
+fn zero_gh_all(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let n = wid.x;
+    let s = wid.y;
+    let m = wid.z;
+    if (n >= P.num_nodes || s >= P.batch_size || m >= P.num_layers + 2u) { return; }
+    let D = P.d_model;
+    let base = off_gh_layer(m) + (s * P.num_nodes + n) * D;
+    for (var d: u32 = lid.x; d < D; d += 64u) {
+        act_buf[base + d] = 0;
     }
 }
 
@@ -2532,7 +3262,9 @@ export class GoldenBidirectionalTransformerWebGPU {
             D + 1;                  // aux + b_aux
         const totalWeights = offHeadsW + headsWCount;
 
-        // VRAM-safe batch sizing: O(B * L * N * D), strictly under 104 MB
+        // Dynamic VRAM-safe batch sizing: O(B * L * N * D), scales up to 1 GiB with device limits
+        const maxBinding = this.device?.limits?.maxStorageBufferBindingSize || MAX_ACT_BYTES_CAP_FALLBACK;
+        const actBytesCap = Math.min(Math.floor(maxBinding * 0.65), 1024 * 1024 * 1024);
         const perSampleActWords =
             (L + 2) * N * D +                                 // h_all [0..L+1]
             L * (9 * N * D + N * F + H * N * 3 + N * 3) +     // per-layer activations + Flash stats
@@ -2540,9 +3272,9 @@ export class GoldenBidirectionalTransformerWebGPU {
             (N * F + 9 * N * D) +                             // bwd_scratch
             3 * D +                                           // pool avg/max/idx
             2 * A + 2 + 2 * N;                                // pol/val/aux + grads
-        const maxBByVram = Math.max(1, Math.floor(MAX_ACT_BYTES_CAP / (perSampleActWords * 4)));
+        const maxBByVram = Math.max(1, Math.floor(actBytesCap / (perSampleActWords * 4)));
         const reqTrainB = Math.max(1, (cfg.batchSize ?? 32) | 0);
-        const reqEvalB = Math.max(reqTrainB, (cfg.maxEvalChunk ?? 64) | 0);
+        const reqEvalB = Math.max(reqTrainB, (cfg.maxEvalChunk ?? 128) | 0);
         const maxB = Math.min(reqEvalB, maxBByVram);
         const trainB = Math.min(reqTrainB, maxB);
         const evalChunk = maxB;
@@ -2687,7 +3419,7 @@ export class GoldenBidirectionalTransformerWebGPU {
         if (!b) return;
         for (const k of [
             'relBuf', 'actBuf', 'trainDsBuf', 'valDsBuf', 'testDsBuf',
-            'inferDsBuf', 'readPolBuf', 'readValBuf', 'readAuxBuf'
+            'inferDsBuf', 'readAllBuf'
         ]) {
             if (b[k]) { b[k].destroy(); b[k] = null; }
         }
@@ -2730,7 +3462,17 @@ export class GoldenBidirectionalTransformerWebGPU {
             paramsRingBuf = mkBuf(64 * PARAMS_SLOT_BYTES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         }
 
-        const relBuf = mkBuf(this._relIdx.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, this._relIdx);
+        const Nrel = L.N;
+        const relBoth = new Uint32Array(2 * Nrel * Nrel);
+        relBoth.set(this._relIdx, 0);
+        const relOffT = Nrel * Nrel;
+        for (let t = 0; t < Nrel; t++) {
+            const rowT = t * Nrel;
+            for (let u = 0; u < Nrel; u++) {
+                relBoth[relOffT + u * Nrel + t] = this._relIdx[rowT + u];
+            }
+        }
+        const relBuf = mkBuf(relBoth.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, relBoth);
         const actBuf = mkBuf(L.totalActWords * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
 
         const pTrain = packBidirDataset(this._trainSamples, L.N);
@@ -2740,12 +3482,10 @@ export class GoldenBidirectionalTransformerWebGPU {
         const valDsBuf = mkBuf(pVal.data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, pVal.data);
         const testDsBuf = mkBuf(pTest.data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, pTest.data);
 
-        // Pre-allocate reusable GPU inference buffers (zero createBuffer/destroy per MCTS wave)
+        // Pre-allocate reusable GPU inference buffers (unified readback for 1 mapAsync per wave)
         const inferCapSamples = Math.max(L.evalChunk, 64);
         const inferDsBuf = mkBuf(inferCapSamples * pTrain.wordsPerSample * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-        const readPolBuf = mkBuf(L.evalChunk * L.A * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
-        const readValBuf = mkBuf(L.evalChunk * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
-        const readAuxBuf = mkBuf(L.evalChunk * L.N * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
+        const readAllBuf = mkBuf(L.evalChunk * (L.A + 1 + L.N) * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
 
         const mkBg = (dsBuf) => dev.createBindGroup({
             layout: this._pipelines.bgl,
@@ -2764,7 +3504,7 @@ export class GoldenBidirectionalTransformerWebGPU {
         this._buffers = {
             wPackedBuf, wValBuf, remBuf, gradWBuf, paramsRingBuf,
             relBuf, actBuf, trainDsBuf, valDsBuf, testDsBuf,
-            inferDsBuf, inferCapSamples, readPolBuf, readValBuf, readAuxBuf,
+            inferDsBuf, inferCapSamples, readAllBuf,
             wordsPerSample: pTrain.wordsPerSample,
             bgTrain: mkBg(trainDsBuf),
             bgVal: mkBg(valDsBuf),
@@ -2866,37 +3606,38 @@ export class GoldenBidirectionalTransformerWebGPU {
     _encodeForwardPass(pass, bg, slotBase, curB) {
         const L = this._layout;
         const p = this._pipelines;
-        const wgBD = Math.ceil((curB * L.N * L.D) / 64);
-        const wgBN = Math.ceil((curB * L.N) / 64);
-        const wgBF = Math.ceil((curB * L.N * L.F) / 64);
+        const tokTiles = Math.ceil((curB * L.N) / 32);
+        const dTiles = Math.ceil(L.D / 64);
+        const fTiles = Math.ceil(L.F / 64);
+        const qTiles = Math.ceil(L.N / 128);
 
         pass.setBindGroup(0, bg, [slotBase * PARAMS_SLOT_BYTES]);
         pass.setPipeline(p.embFwd);
-        pass.dispatchWorkgroups(wgBD);
+        pass.dispatchWorkgroups(L.N, curB);
 
         for (let l = 0; l < L.L; l++) {
             pass.setBindGroup(0, bg, [(slotBase + l) * PARAMS_SLOT_BYTES]);
             pass.setPipeline(p.grnQkvFwd);
-            pass.dispatchWorkgroups(wgBN);
+            pass.dispatchWorkgroups(L.N, curB);
             pass.setPipeline(p.qkvFwd);
-            pass.dispatchWorkgroups(wgBD);
+            pass.dispatchWorkgroups(tokTiles, dTiles, 3);
             pass.setPipeline(p.qkvNormFwd);
-            pass.dispatchWorkgroups(wgBN);
+            pass.dispatchWorkgroups(L.N, curB, L.H);
             pass.setPipeline(p.attnFlashFwd);
-            pass.dispatchWorkgroups(L.N, curB * L.H);
+            pass.dispatchWorkgroups(qTiles, curB * L.H);
             pass.setPipeline(p.woResFwd);
-            pass.dispatchWorkgroups(wgBD);
+            pass.dispatchWorkgroups(tokTiles, dTiles);
             pass.setPipeline(p.grnFfnFwd);
-            pass.dispatchWorkgroups(wgBN);
+            pass.dispatchWorkgroups(L.N, curB);
             pass.setPipeline(p.ffn1Fwd);
-            pass.dispatchWorkgroups(wgBF);
+            pass.dispatchWorkgroups(tokTiles, fTiles);
             pass.setPipeline(p.ffn2ResFwd);
-            pass.dispatchWorkgroups(wgBD);
+            pass.dispatchWorkgroups(tokTiles, dTiles);
         }
 
         pass.setBindGroup(0, bg, [slotBase * PARAMS_SLOT_BYTES]);
         pass.setPipeline(p.readoutGrnFwd);
-        pass.dispatchWorkgroups(wgBN);
+        pass.dispatchWorkgroups(L.N, curB);
         pass.setPipeline(p.poolHeadsFwd);
         pass.dispatchWorkgroups(curB);
     }
@@ -2941,12 +3682,11 @@ export class GoldenBidirectionalTransformerWebGPU {
             }
             dev.queue.writeBuffer(b.paramsRingBuf, 0, ringHost.subarray(0, (L.L * PARAMS_SLOT_BYTES) / 4));
 
-            const wgBD = Math.ceil((curB * L.N * L.D) / 64);
-            const wgBN = Math.ceil((curB * L.N) / 64);
-            const wgBF = Math.ceil((curB * L.N * L.F) / 64);
+            const wgND = Math.ceil((L.N * L.D) / 64);
+            const wgN = Math.ceil(L.N / 64);
+            const wgNF = Math.ceil((L.N * L.F) / 64);
             const wgW = Math.ceil(L.totalWeights / 64);
             const wgWPeak = Math.ceil((L.totalWeights + 64) / 64);
-            const wgGH = Math.ceil(((L.L + 2) * L.maxB * L.N * L.D) / 64);
 
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
@@ -2956,7 +3696,7 @@ export class GoldenBidirectionalTransformerWebGPU {
             pass.setPipeline(p.zeroGradW);
             pass.dispatchWorkgroups(wgWPeak);
             pass.setPipeline(p.zeroGhAll);
-            pass.dispatchWorkgroups(wgGH);
+            pass.dispatchWorkgroups(L.N, curB, L.L + 2);
 
             this._encodeForwardPass(pass, b.bgTrain, 0, curB);
 
@@ -2965,33 +3705,33 @@ export class GoldenBidirectionalTransformerWebGPU {
             pass.setPipeline(p.headsBwd);
             pass.dispatchWorkgroups(curB);
             pass.setPipeline(p.readoutGrnBwd);
-            pass.dispatchWorkgroups(wgBN);
+            pass.dispatchWorkgroups(wgN, curB);
 
             // Backward through layers L-1 .. 0
             for (let l = L.L - 1; l >= 0; l--) {
                 pass.setBindGroup(0, b.bgTrain, [l * PARAMS_SLOT_BYTES]);
                 pass.setPipeline(p.ffn2Bwd);
-                pass.dispatchWorkgroups(wgBF);
+                pass.dispatchWorkgroups(wgNF, curB);
                 pass.setPipeline(p.ffn1Bwd);
-                pass.dispatchWorkgroups(wgBD);
+                pass.dispatchWorkgroups(wgND, curB);
                 pass.setPipeline(p.grnFfnBwd);
-                pass.dispatchWorkgroups(wgBN);
+                pass.dispatchWorkgroups(wgN, curB);
                 pass.setPipeline(p.woBwd);
-                pass.dispatchWorkgroups(wgBD);
+                pass.dispatchWorkgroups(wgND, curB);
                 pass.setPipeline(p.attnBwdDq);
                 pass.dispatchWorkgroups(L.N, curB * L.H);
                 pass.setPipeline(p.attnBwdDkv);
                 pass.dispatchWorkgroups(L.N, curB * L.H);
                 pass.setPipeline(p.qkvBwd);
-                pass.dispatchWorkgroups(wgBD);
+                pass.dispatchWorkgroups(wgND, curB);
                 pass.setPipeline(p.grnQkvBwd);
-                pass.dispatchWorkgroups(wgBN);
+                pass.dispatchWorkgroups(wgN, curB);
             }
 
             // Input embedding backward + Group-Peak Proportional Dirty-Dorf weight update
             pass.setBindGroup(0, b.bgTrain, [0]);
             pass.setPipeline(p.embBwd);
-            pass.dispatchWorkgroups(wgBD);
+            pass.dispatchWorkgroups(wgND, curB);
             pass.setPipeline(p.reduceGradPeaks);
             pass.dispatchWorkgroups(wgW);
             pass.setPipeline(p.updateGradEmas);
@@ -3036,25 +3776,26 @@ export class GoldenBidirectionalTransformerWebGPU {
             this._encodeForwardPass(pass, bg, 0, curB);
             pass.end();
 
-            enc.copyBufferToBuffer(b.actBuf, L.offPolOut * 4, b.readPolBuf, 0, curB * A * 4);
-            enc.copyBufferToBuffer(b.actBuf, L.offValOut * 4, b.readValBuf, 0, curB * 4);
+            const polBytes = curB * A * 4;
+            const valBytes = curB * 4;
+            const auxBytes = readAux ? (curB * L.N * 4) : 0;
+            const totalCopyBytes = polBytes + valBytes + auxBytes;
+            enc.copyBufferToBuffer(b.actBuf, L.offPolOut * 4, b.readAllBuf, 0, polBytes);
+            enc.copyBufferToBuffer(b.actBuf, L.offValOut * 4, b.readAllBuf, polBytes, valBytes);
             if (readAux) {
-                enc.copyBufferToBuffer(b.actBuf, L.offAuxOut * 4, b.readAuxBuf, 0, curB * L.N * 4);
+                enc.copyBufferToBuffer(b.actBuf, L.offAuxOut * 4, b.readAllBuf, polBytes + valBytes, auxBytes);
             }
             dev.queue.submit([enc.finish()]);
 
-            const mapJobs = [b.readPolBuf.mapAsync(GPUMapMode.READ), b.readValBuf.mapAsync(GPUMapMode.READ)];
-            if (readAux) mapJobs.push(b.readAuxBuf.mapAsync(GPUMapMode.READ));
-            await Promise.all(mapJobs);
-
-            polLogitsFlat.set(new Int32Array(b.readPolBuf.getMappedRange(0, curB * A * 4)), start * A);
-            valPreds.set(new Int32Array(b.readValBuf.getMappedRange(0, curB * 4)), start);
-            b.readPolBuf.unmap();
-            b.readValBuf.unmap();
+            await b.readAllBuf.mapAsync(GPUMapMode.READ, 0, totalCopyBytes);
+            const mapped = new Int32Array(b.readAllBuf.getMappedRange(0, totalCopyBytes));
+            const polLen = curB * A;
+            polLogitsFlat.set(mapped.subarray(0, polLen), start * A);
+            valPreds.set(mapped.subarray(polLen, polLen + curB), start);
             if (readAux) {
-                auxPredsFlat.set(new Int32Array(b.readAuxBuf.getMappedRange(0, curB * L.N * 4)), start * L.N);
-                b.readAuxBuf.unmap();
+                auxPredsFlat.set(mapped.subarray(polLen + curB, polLen + curB + curB * L.N), start * L.N);
             }
+            b.readAllBuf.unmap();
         }
         return { polLogitsFlat, valPreds, auxPredsFlat, inferMs: performance.now() - t0 };
     }
@@ -3426,8 +4167,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                 a0 += Math.abs(c0);
             }
             const mad0 = Math.max(16, a0 >> this.projShift);
+            const gMad0 = glogQ12JS(mad0);
             for (let d = 0; d < D; d++) {
-                hLayers[0][outOff + d] = clampAct(mwnGoldenDivJS(hLayers[0][outOff + d] << 6, mad0));
+                hLayers[0][outOff + d] = clampAct(glogDivShlI32PreJS(hLayers[0][outOff + d], 6, gMad0));
             }
         }
 
@@ -3487,8 +4229,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                         sumAbs += Math.abs(c);
                     }
                     const mad = Math.max(16, sumAbs >> this.projShift);
+                    const gMad = glogQ12JS(mad);
                     for (let d = 0; d < D; d++) {
-                        const vn = clampAct(mwnGoldenDivJS(xq[nOff + d] << 6, mad));
+                        const vn = clampAct(glogDivShlI32PreJS(xq[nOff + d], 6, gMad));
                         xq[nOff + d] = vn;
                         xk[nOff + d] = vn;
                         xv[nOff + d] = vn;
@@ -3554,19 +4297,19 @@ export class GoldenBidirectionalTransformerCPUInference {
                         absK += Math.abs(ck);
                         absV += Math.abs(cv);
                     }
-                    const madQ = Math.max(16, absQ >> this.projShift);
-                    const madK = Math.max(16, absK >> this.projShift);
-                    const madV = Math.max(16, absV >> this.projShift);
+                    const gMadQ = glogQ12JS(Math.max(16, absQ >> this.projShift));
+                    const gMadK = glogQ12JS(Math.max(16, absK >> this.projShift));
+                    const gMadV = glogQ12JS(Math.max(16, absV >> this.projShift));
                     for (let d = 0; d < D; d++) {
-                        xq[nOff + d] = clampAct(mwnGoldenDivJS(xq[nOff + d] << 6, madQ));
-                        xk[nOff + d] = clampAct(mwnGoldenDivJS(xk[nOff + d] << 6, madK));
-                        xv[nOff + d] = clampAct(mwnGoldenDivJS(xv[nOff + d] << 6, madV));
+                        xq[nOff + d] = clampAct(glogDivShlI32PreJS(xq[nOff + d], 6, gMadQ));
+                        xk[nOff + d] = clampAct(glogDivShlI32PreJS(xk[nOff + d], 6, gMadK));
+                        xv[nOff + d] = clampAct(glogDivShlI32PreJS(xv[nOff + d], 6, gMadV));
                     }
                 }
             }
 
             const clampI32 = (x, lo, hi) => (x < lo ? lo : (x > hi ? hi : x));
-            const dhI32 = Math.max(1, Dh);
+            const glogDh = glogQ12JS(Math.max(1, Dh));
 
             // QKV projections + Per-Head QK-Norm (MAD=32); V stays linear to preserve foreground/background energy
             for (let n = 0; n < N; n++) {
@@ -3594,8 +4337,8 @@ export class GoldenBidirectionalTransformerCPUInference {
                         sq += Q[nOff + hOff + c];
                         sk += K[nOff + hOff + c];
                     }
-                    const muQ = mwnGoldenDivJS(sq, dhI32);
-                    const muK = mwnGoldenDivJS(sk, dhI32);
+                    const muQ = glogDivI32PreJS(sq, glogDh);
+                    const muK = glogDivI32PreJS(sk, glogDh);
                     let aq = 0, ak = 0;
                     for (let c = 0; c < Dh; c++) {
                         const cq = Q[nOff + hOff + c] - muQ;
@@ -3605,16 +4348,17 @@ export class GoldenBidirectionalTransformerCPUInference {
                         aq += Math.abs(cq);
                         ak += Math.abs(ck);
                     }
-                    const madQ = Math.max(16, mwnGoldenDivJS(aq, dhI32));
-                    const madK = Math.max(16, mwnGoldenDivJS(ak, dhI32));
+                    const gMadQ = glogQ12JS(Math.max(16, glogDivI32PreJS(aq, glogDh)));
+                    const gMadK = glogQ12JS(Math.max(16, glogDivI32PreJS(ak, glogDh)));
                     for (let c = 0; c < Dh; c++) {
-                        Q[nOff + hOff + c] = clampI32(mwnGoldenDivJS(Q[nOff + hOff + c] << 5, madQ), -128, 128);
-                        K[nOff + hOff + c] = clampI32(mwnGoldenDivJS(K[nOff + hOff + c] << 5, madK), -128, 128);
+                        Q[nOff + hOff + c] = clampI32(glogDivShlI32PreJS(Q[nOff + hOff + c], 5, gMadQ), -128, 128);
+                        K[nOff + hOff + c] = clampI32(glogDivShlI32PreJS(K[nOff + hOff + c], 5, gMadK), -128, 128);
                     }
                 }
             }
 
             // Bidirectional Flash Attention
+            const expPrep = goldenExpPhi256PrepJS(tau);
             for (let h = 0; h < H; h++) {
                 const hOff = h * Dh;
                 const rbBase = brelOff + h * MAX_REL_BUCKETS;
@@ -3638,16 +4382,16 @@ export class GoldenBidirectionalTransformerCPUInference {
                         for (let c = 0; c < Dh; c++) dot += Q[qt + c] * K[ku + c];
                         const rb = enableRel ? w[rbBase + (rel[relRow + u] & 15)] * 4 : 0;
                         const sc = (dot >> this.qkShift) + rb;
-                        const wu = goldenExpPhi256JS(sMax - sc, tau);
+                        const wu = goldenExpPhi256FastJS(sMax - sc, expPrep);
                         if (wu > 0) {
                             wSum += wu;
                             const vu = u * D + hOff;
                             for (let c = 0; c < Dh; c++) mixBuf[c] += wu * V[vu + c];
                         }
                     }
-                    const denom = Math.max(1, wSum);
+                    const gDenom = glogQ12JS(Math.max(1, wSum));
                     for (let c = 0; c < Dh; c++) {
-                        mCtx[qt + c] = clampAct(mwnGoldenDivJS(mixBuf[c], denom));
+                        mCtx[qt + c] = clampAct(glogDivI32PreJS(mixBuf[c], gDenom));
                     }
                 }
             }
@@ -3685,9 +4429,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                         xf[nOff + d] = c;
                         sumAbsF += Math.abs(c);
                     }
-                    const madF = Math.max(16, sumAbsF >> this.projShift);
+                    const gMadF = glogQ12JS(Math.max(16, sumAbsF >> this.projShift));
                     for (let d = 0; d < D; d++) {
-                        xf[nOff + d] = clampAct(mwnGoldenDivJS(xf[nOff + d] << 6, madF));
+                        xf[nOff + d] = clampAct(glogDivShlI32PreJS(xf[nOff + d], 6, gMadF));
                     }
                 }
             } else {
@@ -3726,9 +4470,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                         xf[nOff + d] = c;
                         sumAbsF += Math.abs(c);
                     }
-                    const madF = Math.max(16, sumAbsF >> this.projShift);
+                    const gMadF = glogQ12JS(Math.max(16, sumAbsF >> this.projShift));
                     for (let d = 0; d < D; d++) {
-                        xf[nOff + d] = clampAct(mwnGoldenDivJS(xf[nOff + d] << 6, madF));
+                        xf[nOff + d] = clampAct(glogDivShlI32PreJS(xf[nOff + d], 6, gMadF));
                     }
                 }
             }
@@ -3784,9 +4528,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                     hFinal[nOff + d] = c;
                     sumAbsO += Math.abs(c);
                 }
-                const madO = Math.max(16, sumAbsO >> this.projShift);
+                const gMadO = glogQ12JS(Math.max(16, sumAbsO >> this.projShift));
                 for (let d = 0; d < D; d++) {
-                    hFinal[nOff + d] = clampAct(mwnGoldenDivJS(hFinal[nOff + d] << 6, madO));
+                    hFinal[nOff + d] = clampAct(glogDivShlI32PreJS(hFinal[nOff + d], 6, gMadO));
                 }
             }
         } else {
@@ -3823,9 +4567,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                     hFinal[nOff + d] = c;
                     sumAbsO += Math.abs(c);
                 }
-                const madO = Math.max(16, sumAbsO >> this.projShift);
+                const gMadO = glogQ12JS(Math.max(16, sumAbsO >> this.projShift));
                 for (let d = 0; d < D; d++) {
-                    hFinal[nOff + d] = clampAct(mwnGoldenDivJS(hFinal[nOff + d] << 6, madO));
+                    hFinal[nOff + d] = clampAct(glogDivShlI32PreJS(hFinal[nOff + d], 6, gMadO));
                 }
             }
         }
@@ -3833,6 +4577,7 @@ export class GoldenBidirectionalTransformerCPUInference {
         // 4. Dual pooling + Heads
         const pAvg = new Int32Array(D);
         const pMax = new Int32Array(D);
+        const glogN = glogQ12JS(Math.max(1, N));
         for (let d = 0; d < D; d++) {
             let sum = 0;
             let mx = -2147483647;
@@ -3841,7 +4586,7 @@ export class GoldenBidirectionalTransformerCPUInference {
                 sum += v;
                 if (v > mx) mx = v;
             }
-            pAvg[d] = clampAct(mwnGoldenDivJS(sum << 3, Math.max(1, N)));
+            pAvg[d] = clampAct(glogDivShlI32PreJS(sum, 3, glogN));
             pMax[d] = mx;
         }
 

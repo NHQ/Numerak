@@ -1,37 +1,37 @@
 {
   "format": "numerak-golden-bidir-tf-v1",
   "version": 1,
-  "createdAt": "2026-11-28T20:14:47.148Z",
+  "createdAt": "2026-11-29T23:39:26.031Z",
   "endianness": "little",
-  "checksum": "8217b390",
+  "checksum": "fa3eb67f",
   "architecture": {
     "dModel": 64,
     "numHeads": 4,
     "ffnDim": 128,
-    "numLayers": 2,
+    "numLayers": 3,
     "numNodeFeatures": 32,
     "enableDCA": true,
     "enableRelBias": true,
     "enableAuxHead": true,
     "dirtySlots": 8,
-    "maxWeightOrd": 10,
+    "maxWeightOrd": 11,
     "actCap": 512,
     "attnTau": 34,
-    "polMargin": 144,
-    "valWeight": 1,
+    "polMargin": 377,
+    "valWeight": 2,
     "auxWeight": 2,
-    "totalWeights": 73092
+    "totalWeights": 108164
   },
   "weightStats": {
-    "totalWeights": 73092,
-    "nonZeroWeights": 65686,
-    "sparsityPct": 10.13,
-    "maxAbsWeight": 68
+    "totalWeights": 108164,
+    "nonZeroWeights": 81633,
+    "sparsityPct": 24.53,
+    "maxAbsWeight": 164
   },
   "meta": {
     "modelId": "numerak-golden-go-bidir-tf-v1",
-    "displayName": "Numerak Bidirectional Golden DCA Transformer Go v1 (Gen 2)",
-    "generation": 2,
+    "displayName": "Numerak Bidirectional Golden DCA Transformer Go v1 (Gen 3)",
+    "generation": 3,
     "supportedBoardSizes": [
       5,
       7,
@@ -39,17 +39,6 @@
       13,
       19
     ],
-    "mctsDefaults": {
-      "cPuct": 520,
-      "tacticalPriorBlend": 1,
-      "gnnPriorWeight": 4,
-      "gnnValueWeight": 3,
-      "batchLeaves": 4,
-      "adaptiveHalt": true,
-      "reuseTree": true,
-      "seed": 1597
-    },
-    "arenaVsGnn": "2-2 (-2.5 pts)",
     "defaultHopsByBoard": {
       "5": 4,
       "7": 4,
@@ -220,6 +209,16 @@
         "description": "Unoccupied corner quadrant 4-4 or 3-4 opening point"
       }
     ],
+    "mctsDefaults": {
+      "cPuct": 680,
+      "batchLeaves": 4,
+      "tacticalPriorBlend": 1,
+      "gnnPriorWeight": 4,
+      "gnnValueWeight": 2,
+      "adaptiveHalt": true,
+      "reuseTree": true,
+      "seed": 1597
+    },
     "difficultyPresets": {
       "instant_1ply": {
         "id": "instant_1ply",
@@ -262,46 +261,90 @@
         "adaptiveHalt": true
       }
     },
-    "cumulativeReplayGames": {
-      "9x9": 86,
-      "13x13": 0,
-      "19x19": 516
-    },
-    "lastArenaResult": {
-      "generation": 2,
-      "score": "1-1",
-      "avgMarginPts": 2,
-      "arena9x9": "1-1 (+2 pts)",
-      "arena19x19": "0-0 (+0 pts)",
-      "multiScaleValDelta": 4.44
-    },
     "trainingProvenance": {
       "generations": [
-        "gen2_transformer_9"
+        "gen0_bootstrap",
+        "gen1_transformer_9_19",
+        "gen2_transformer_9_19",
+        "gen3_transformer_9_13"
       ],
       "metricsByBoardSize": {
         "9x9": {
-          "numHops": 2,
-          "winAccPct": 50,
-          "top1Pct": 54.1,
-          "top3Pct": 83.58,
-          "top5Pct": 92.54,
-          "auxAccPct": 50,
-          "metalMsPerBoard": 0.76
+          "numHops": 3,
+          "winAccPct": 74.26,
+          "top1Pct": 54.04,
+          "top3Pct": 87.87,
+          "top5Pct": 92.28,
+          "auxAccPct": 68.08,
+          "metalMsPerBoard": 0.1
+        },
+        "19x19": {
+          "numHops": 3,
+          "winAccPct": 48.38,
+          "top1Pct": 56.25,
+          "top3Pct": 83.1,
+          "top5Pct": 89.81,
+          "auxAccPct": 56.18,
+          "metalMsPerBoard": 0.73
+        },
+        "13x13": {
+          "numHops": 3,
+          "winAccPct": 73.55,
+          "top1Pct": 53.49,
+          "top3Pct": 84.01,
+          "top5Pct": 93.6,
+          "auxAccPct": 62.68,
+          "metalMsPerBoard": 0.25
         }
       }
     },
     "promotionHistory": [
       {
+        "generation": 0,
+        "promotedAt": "2026-11-29T17:11:28.654Z",
+        "reason": "initial_bootstrap"
+      },
+      {
+        "generation": 1,
+        "promotedAt": "2026-11-29T21:28:28.530Z",
+        "prevChecksum": "3fcd1a74",
+        "arenaScore": "4-2",
+        "avgArenaMarginPts": -10.7,
+        "multiScaleValDelta": -1.94,
+        "forced": false
+      },
+      {
         "generation": 2,
-        "promotedAt": "2026-11-28T20:14:47.143Z",
-        "prevChecksum": "6c9b4e69",
-        "arenaScore": "1-1",
-        "avgArenaMarginPts": 2,
-        "multiScaleValDelta": 4.44,
+        "promotedAt": "2026-11-29T21:40:26.509Z",
+        "prevChecksum": "3df326ac",
+        "arenaScore": "3-3",
+        "avgArenaMarginPts": 5.2,
+        "multiScaleValDelta": 0.41,
+        "forced": false
+      },
+      {
+        "generation": 3,
+        "promotedAt": "2026-11-29T23:39:26.024Z",
+        "prevChecksum": "8a05ec13",
+        "arenaScore": "2-2",
+        "avgArenaMarginPts": 14,
+        "multiScaleValDelta": -4.53,
         "forced": false
       }
-    ]
+    ],
+    "cumulativeReplayGames": {
+      "9x9": 2813,
+      "13x13": 446,
+      "19x19": 2270
+    },
+    "lastArenaResult": {
+      "generation": 3,
+      "score": "2-2",
+      "avgMarginPts": 14,
+      "arena9x9": "2-2 (+14 pts)",
+      "arena19x19": "0-0 (+0 pts)",
+      "multiScaleValDelta": -4.53
+    }
   },
   "checkpointFile": "golden_go_bidir_tf_v1.json"
 }

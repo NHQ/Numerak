@@ -36,7 +36,14 @@ export const VOXEL_CHANNELS = 6;
 export const SCENE_TYPE_IDS = {
   temple_aurora: 0,
   crystal_nebula: 1,
-  torus_reactor: 2
+  torus_reactor: 2,
+  golden_mirror: 3
+};
+
+export const GOLDEN_MIRROR_BOUNDS = {
+  hx: 3744,       // Half-width of mirror aperture in world units (0.74 * 5060)
+  hy: 2808,       // Half-height of mirror aperture in world units (exact 4:3 aspect -> square cubes)
+  maxGrid: 64
 };
 
 function clamp(v, lo, hi) {
@@ -50,11 +57,329 @@ function hash3i(x, y, z, seed = 0) {
 }
 
 /**
+ * Most basic pure-integer 1 x N x M voxelization filter for live webcam or RGBA video frames.
+ * Center-crops the source image to match the `cols : rows` ratio so every `(col, row)` cell
+ * averages an exact square chunk of pixels into a single 3D voxel cube.
+ *
+ * Output layout:
+ *  - `shape`: `[1, rows, cols]` (1-voxel-deep slab of N x M cubes)
+ *  - `voxels`: `Uint8Array(cols * rows * 4)` storing `[R, G, B, luma]` per cube
+ *  - `gpuWords`: `Uint32Array(1 + cols * rows)` ready for `renderer.uploadMirrorVoxels(slab)`
+ */
+export function voxelizeVideoFrameTo1xNxM(rgbaPixels, srcWidth, srcHeight, {
+  cols = 24,
+  rows = 18,
+  mirrorX = true
+} = {}) {
+  const N = clamp(cols | 0, 4, GOLDEN_MIRROR_BOUNDS.maxGrid);
+  const M = clamp(rows | 0, 4, GOLDEN_MIRROR_BOUNDS.maxGrid);
+  const sw = Math.max(1, srcWidth | 0);
+  const sh = Math.max(1, srcHeight | 0);
+
+  // Center-crop to exact square-chunk aspect ratio so each cell samples a square video block
+  const targetRatio = N / M;
+  const srcRatio = sw / sh;
+  let cropW = sw;
+  let cropH = sh;
+  let offX = 0;
+  let offY = 0;
+  if (srcRatio > targetRatio) {
+    cropW = Math.max(N, Math.round(sh * targetRatio));
+    offX = Math.floor((sw - cropW) / 2);
+  } else if (srcRatio < targetRatio) {
+    cropH = Math.max(M, Math.round(sw / targetRatio));
+    offY = Math.floor((sh - cropH) / 2);
+  }
+
+  const voxels = new Uint8Array(N * M * 4);
+  const gpuWords = new Uint32Array(1 + N * M);
+  gpuWords[0] = ((N & 0xFFFF) | ((M & 0xFFFF) << 16)) >>> 0;
+  let lumaSum = 0;
+
+  for (let row = 0; row < M; row++) {
+    const y0 = offY + Math.floor((row * cropH) / M);
+    const y1 = Math.max(y0 + 1, offY + Math.floor(((row + 1) * cropH) / M));
+    for (let col = 0; col < N; col++) {
+      const srcCol = mirrorX ? (N - 1 - col) : col;
+      const x0 = offX + Math.floor((srcCol * cropW) / N);
+      const x1 = Math.max(x0 + 1, offX + Math.floor(((srcCol + 1) * cropW) / N));
+
+      let rAcc = 0;
+      let gAcc = 0;
+      let bAcc = 0;
+      let cnt = 0;
+      for (let sy = y0; sy < y1; sy++) {
+        const syC = sy < sh ? sy : sh - 1;
+        const rowBase = syC * sw * 4;
+        for (let sx = x0; sx < x1; sx++) {
+          const sxC = sx < sw ? sx : sw - 1;
+          const pOff = rowBase + sxC * 4;
+          rAcc += rgbaPixels[pOff + 0];
+          gAcc += rgbaPixels[pOff + 1];
+          bAcc += rgbaPixels[pOff + 2];
+          cnt++;
+        }
+      }
+      const denom = Math.max(1, cnt);
+      const r = Math.trunc(rAcc / denom);
+      const g = Math.trunc(gAcc / denom);
+      const b = Math.trunc(bAcc / denom);
+      const lum = (r * 5 + g * 8 + b * 3) >> 4;
+      const idx = row * N + col;
+      const vOff = idx * 4;
+      voxels[vOff + 0] = r;
+      voxels[vOff + 1] = g;
+      voxels[vOff + 2] = b;
+      voxels[vOff + 3] = lum;
+      gpuWords[1 + idx] = (r | (g << 8) | (b << 16) | (lum << 24)) >>> 0;
+      lumaSum += lum;
+    }
+  }
+
+  return {
+    depth: 1,
+    cols: N,
+    rows: M,
+    shape: [1, M, N],
+    voxels,
+    gpuWords,
+    meanLuma: Math.round(lumaSum / Math.max(1, N * M))
+  };
+}
+
+/**
+ * Generates an animated fallback 1 x N x M cube reflection slab when no webcam stream is active
+ * (or during headless Node WebGPU verification).
+ */
+export function generateMirrorDemoSlab({ cols = 24, rows = 18, phase = 0 } = {}) {
+  const N = clamp(cols | 0, 4, GOLDEN_MIRROR_BOUNDS.maxGrid);
+  const M = clamp(rows | 0, 4, GOLDEN_MIRROR_BOUNDS.maxGrid);
+  const voxels = new Uint8Array(N * M * 4);
+  const gpuWords = new Uint32Array(1 + N * M);
+  gpuWords[0] = ((N & 0xFFFF) | ((M & 0xFFFF) << 16)) >>> 0;
+
+  let lumaSum = 0;
+  for (let row = 0; row < M; row++) {
+    const ny = 1 - ((row + 0.5) / M) * 2; // +1 top .. -1 bottom
+    for (let col = 0; col < N; col++) {
+      const nx = ((col + 0.5) / N) * 2 - 1; // -1 left .. +1 right
+      const cx = Math.sin(phase * 0.7) * 0.16;
+      const headD = Math.hypot((nx - cx) * 1.18, ny - 0.18);
+      const torsoD = Math.hypot((nx - cx) * 0.76, (ny + 0.62) * 1.15);
+      const inSilhouette = headD < 0.34 || (torsoD < 0.52 && ny < -0.10);
+
+      let r, g, b;
+      if (inSilhouette) {
+        const rim = clamp(1 - Math.min(headD / 0.34, torsoD / 0.52), 0, 1);
+        r = clamp(Math.round(92 + 128 * rim + 24 * Math.sin(phase + nx * 3)), 0, 255);
+        g = clamp(Math.round(76 + 106 * rim + 18 * Math.cos(phase * 0.8 + ny * 3)), 0, 255);
+        b = clamp(Math.round(108 + 72 * rim), 0, 255);
+      } else {
+        const wave = 0.5 + 0.5 * Math.sin(nx * 2.6 + ny * 1.9 + phase);
+        const halo = Math.max(0, 1 - Math.hypot(nx - cx, ny - 0.05) * 0.9);
+        r = clamp(Math.round(28 + 42 * wave + 96 * halo), 0, 255);
+        g = clamp(Math.round(44 + 56 * (1 - wave) + 82 * halo), 0, 255);
+        b = clamp(Math.round(78 + 84 * wave + 44 * halo), 0, 255);
+      }
+
+      const lum = (r * 5 + g * 8 + b * 3) >> 4;
+      const idx = row * N + col;
+      const vOff = idx * 4;
+      voxels[vOff + 0] = r;
+      voxels[vOff + 1] = g;
+      voxels[vOff + 2] = b;
+      voxels[vOff + 3] = lum;
+      gpuWords[1 + idx] = (r | (g << 8) | (b << 16) | (lum << 24)) >>> 0;
+      lumaSum += lum;
+    }
+  }
+
+  return {
+    depth: 1,
+    cols: N,
+    rows: M,
+    shape: [1, M, N],
+    voxels,
+    gpuWords,
+    meanLuma: Math.round(lumaSum / Math.max(1, N * M))
+  };
+}
+
+/**
+ * Packages a 1 x N x M voxelized mirror slab into a clean pure-integer input tensor
+ * suitable for `GoldenBidirectionalTransformerWebGPU` and downstream Numerak networks.
+ */
+export function encodeMirrorSlabToNetworkTensor(slab) {
+  const N = slab.cols | 0;
+  const M = slab.rows | 0;
+  const count = N * M;
+  const voxels = slab.voxels;
+  const luma = new Uint8Array(count);
+  const signedCanvas = new Int8Array(count);
+  const featMasks = new Uint32Array(count);
+
+  for (let row = 0; row < M; row++) {
+    const rGray = (row ^ (row >> 1)) & 31;
+    for (let col = 0; col < N; col++) {
+      const idx = row * N + col;
+      const vOff = idx * 4;
+      const r = voxels[vOff + 0];
+      const g = voxels[vOff + 1];
+      const b = voxels[vOff + 2];
+      const lum = voxels[vOff + 3];
+      luma[idx] = lum;
+      signedCanvas[idx] = clamp(Math.trunc(((lum - 128) * 120) / 128), -120, 120);
+
+      let m = 0;
+      // Bits 0..3: Luma thermometer
+      if (lum >= 48) m |= (1 << 0);
+      if (lum >= 104) m |= (1 << 1);
+      if (lum >= 160) m |= (1 << 2);
+      if (lum >= 212) m |= (1 << 3);
+      // Bits 4..12: RGB 3-rung thresholds
+      if (r >= 64) m |= (1 << 4);
+      if (r >= 136) m |= (1 << 5);
+      if (r >= 200) m |= (1 << 6);
+      if (g >= 64) m |= (1 << 7);
+      if (g >= 136) m |= (1 << 8);
+      if (g >= 200) m |= (1 << 9);
+      if (b >= 64) m |= (1 << 10);
+      if (b >= 136) m |= (1 << 11);
+      if (b >= 200) m |= (1 << 12);
+      // Bits 13..16: Spatial contrast against immediate neighbors
+      const lLeft = col > 0 ? voxels[(idx - 1) * 4 + 3] : lum;
+      const lRight = col + 1 < N ? voxels[(idx + 1) * 4 + 3] : lum;
+      const lUp = row > 0 ? voxels[(idx - N) * 4 + 3] : lum;
+      const lDown = row + 1 < M ? voxels[(idx + N) * 4 + 3] : lum;
+      if (lLeft > lRight + 18) m |= (1 << 13);
+      if (lRight > lLeft + 18) m |= (1 << 14);
+      if (lUp > lDown + 18) m |= (1 << 15);
+      if (lDown > lUp + 18) m |= (1 << 16);
+      // Bits 17..26: 5-bit Gray-coded (row, col) coordinates
+      const cGray = (col ^ (col >> 1)) & 31;
+      m |= (rGray << 17) | (cGray << 22);
+      // Bits 27..29: Dominant chroma bits
+      if (r > g + 20 && r > b + 20) m |= (1 << 27);
+      if (g > r + 20 && g > b + 20) m |= (1 << 28);
+      if (b > r + 20 && b > g + 20) m |= (1 << 29);
+      // Bit 30..31: Center vs border cube flag
+      if (row > 1 && row < M - 2 && col > 1 && col < N - 2) m |= (1 << 30);
+      if (row === 0 || row === M - 1 || col === 0 || col === N - 1) m |= (1 << 31);
+
+      featMasks[idx] = m >>> 0;
+    }
+  }
+
+  return {
+    shape: [1, M, N],
+    cols: N,
+    rows: M,
+    depth: 1,
+    voxels,
+    luma,
+    signedCanvas,
+    featMasks
+  };
+}
+
+/**
+ * Emits one 3D cube surface splat per cell of a 1 x N x M voxelized webcam mirror slab.
+ */
+export function buildMirrorCubeSplatsFromSlab(slab) {
+  const N = slab.cols | 0;
+  const M = slab.rows | 0;
+  const voxels = slab.voxels;
+  const hx = GOLDEN_MIRROR_BOUNDS.hx;
+  const hy = GOLDEN_MIRROR_BOUNDS.hy;
+  const cubeW = (2 * hx) / N;
+  const cubeH = (2 * hy) / M;
+  const rad = Math.max(48, Math.round(Math.min(cubeW, cubeH) * 0.62));
+  const out = new Array(N * M);
+
+  for (let row = 0; row < M; row++) {
+    const wy = Math.round(hy - (row + 0.5) * cubeH);
+    for (let col = 0; col < N; col++) {
+      const idx = row * N + col;
+      const vOff = idx * 4;
+      const r = voxels[vOff + 0];
+      const g = voxels[vOff + 1];
+      const b = voxels[vOff + 2];
+      const lum = voxels[vOff + 3];
+      out[idx] = {
+        wx: Math.round(-hx + (col + 0.5) * cubeW),
+        wy,
+        wz: 40,
+        radius: rad,
+        r,
+        g,
+        b,
+        opacity: GOLDEN_SPLAT_ONE,
+        emissive: Math.min(180, Math.round(lum * 0.34)),
+        roughness: 46,
+        nx: 0,
+        ny: 0,
+        nz: GOLDEN_SPLAT_ONE,
+        aniso: 1,
+        tier: 0,
+        coreVib: 0
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Updates only the 1-voxel-deep mirror aperture plane inside an existing `golden_mirror`
+ * dense voxel volume using a live 1 x N x M webcam slab (avoids rebuilding the golden frame).
+ */
+export function patchMirrorVolumeFromSlab(volume, slab) {
+  if (!volume || !slab) return volume;
+  const D = volume.dim | 0;
+  const data = volume.data;
+  const N = slab.cols | 0;
+  const M = slab.rows | 0;
+  const voxels = slab.voxels;
+  const half = (D - 1) * 0.5;
+  const invHalf = 1 / Math.max(1, half);
+  const midZ = Math.round(half);
+
+  const zMin = Math.max(0, midZ);
+  const zMax = Math.min(D - 1, midZ + (D >= 48 ? 1 : 0));
+
+  for (let z = zMin; z <= zMax; z++) {
+    for (let y = 0; y < D; y++) {
+      const ny = (y - half) * invHalf;
+      if (Math.abs(ny) >= 0.555) continue;
+      const row = clamp(Math.floor(((0.555 - ny) / 1.11) * M), 0, M - 1);
+      for (let x = 0; x < D; x++) {
+        const nx = (x - half) * invHalf;
+        if (Math.abs(nx) >= 0.74) continue;
+        const col = clamp(Math.floor(((nx + 0.74) / 1.48) * N), 0, N - 1);
+        const vOff = (row * N + col) * 4;
+        const off = ((z * D + y) * D + x) * VOXEL_CHANNELS;
+        data[off + 0] = voxels[vOff + 0];
+        data[off + 1] = voxels[vOff + 1];
+        data[off + 2] = voxels[vOff + 2];
+        data[off + 3] = 255;
+        data[off + 4] = Math.min(180, Math.round(voxels[vOff + 3] * 0.34));
+        data[off + 5] = 46;
+      }
+    }
+  }
+  return volume;
+}
+
+/**
  * Synthesizes rich multi-dimensional pre-rendered 3D voxel volumes `[dim^3 * 6]`
  * (`[R, G, B, density(0..255), emissive(0..255), materialRoughness(0..255)]`)
  * combining hard architectural geometry, curved manifolds, and diffusive volumetrics.
  */
-export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 32, seed = 89 } = {}) {
+export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', {
+  dim = 32,
+  seed = 89,
+  mirrorSlab = null,
+  includeMirrorCubes = true
+} = {}) {
   const D = Math.max(16, dim | 0);
   const grid = new Uint8Array(D * D * D * VOXEL_CHANNELS);
   const half = (D - 1) * 0.5;
@@ -138,6 +463,41 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
               setVoxel(x, y, z, 245, 115 + 95 * shell, 195 - 75 * shell, dens, 185 * shell, 245);
             }
           }
+        } else if (sceneType === 'golden_mirror') {
+          const ax = Math.abs(nx);
+          const ay = Math.abs(ny);
+          const az = Math.abs(nz);
+          const inAperture = ax < 0.74 && ay < 0.555;
+          // 1. Ornate corner gilded bosses
+          if (ax >= 0.72 && ax <= 0.91 && ay >= 0.54 && ay <= 0.75 && az <= 0.15) {
+            setVoxel(x, y, z, 252, 218, 108, 255, 24, 24);
+            continue;
+          }
+          // 2. Raised inner antique-gold molding fillet around the aperture
+          if (!inAperture && ax <= 0.80 && ay <= 0.61 && nz >= -0.06 && nz <= 0.14) {
+            setVoxel(x, y, z, 250, 212, 98, 255, 20, 26);
+            continue;
+          }
+          // 3. Outer bevelled burnished gold frame rails
+          if (!inAperture && ax <= 0.89 && ay <= 0.73 && az <= 0.11) {
+            const groove = Math.sin((nx * 14 + ny * 14)) * 8;
+            setVoxel(x, y, z, 236 + groove, 186 + groove, 64, 255, 14, 38);
+            continue;
+          }
+          // 4. Solid dark-bronze mirror backplate behind the 1 x N x M cube aperture
+          if (ax <= 0.76 && ay <= 0.58 && nz >= -0.11 && nz <= -0.05) {
+            setVoxel(x, y, z, 72, 56, 36, 255, 0, 145);
+            continue;
+          }
+          // 5. Gilded pedestal base and twin risers
+          if (ny >= -0.88 && ny < -0.76 && ax <= 0.50 && az <= 0.21) {
+            setVoxel(x, y, z, 222, 174, 58, 255, 10, 48);
+            continue;
+          }
+          if (ny >= -0.76 && ny < -0.71 && Math.abs(ax - 0.28) <= 0.07 && az <= 0.10) {
+            setVoxel(x, y, z, 234, 186, 66, 255, 12, 40);
+            continue;
+          }
         } else {
           if (ny < -0.64 && Math.hypot(nx, nz) < 0.86) {
             setVoxel(x, y, z, 96, 108, 126, 255, 0, 150);
@@ -162,7 +522,38 @@ export function generateMultiDimVoxelScene(sceneType = 'temple_aurora', { dim = 
     }
   }
 
-  return { dim: D, channels: VOXEL_CHANNELS, data: grid, sceneType, seed };
+  const vol = { dim: D, channels: VOXEL_CHANNELS, data: grid, sceneType, seed };
+  if (sceneType === 'golden_mirror' && includeMirrorCubes) {
+    const activeSlab = mirrorSlab || generateMirrorDemoSlab({ cols: 24, rows: 18, phase });
+    patchMirrorVolumeFromSlab(vol, activeSlab);
+  }
+  return vol;
+}
+
+/**
+ * Precomputes the static Golden Framed Mirror structure (frame volume + frame splats without
+ * aperture cubes) so live webcam updates only regenerate the 1 x N x M cube splats in < 0.2 ms.
+ */
+export function buildGoldenMirrorFrameSplats({
+  dim = 48,
+  seed = 89,
+  superductThreshold = 24,
+  vertexStretchCore = false
+} = {}) {
+  const frameVolume = generateMultiDimVoxelScene('golden_mirror', {
+    dim,
+    seed,
+    includeMirrorCubes: false
+  });
+  const frameIngested = ingestVoxelVolumeToGoldenSplats(frameVolume, {
+    superductThreshold,
+    vertexStretchCore
+  });
+  return {
+    volume: frameVolume,
+    frameSplats: frameIngested.splats,
+    rawVoxelBytes: frameIngested.rawVoxelBytes
+  };
 }
 
 /**
@@ -1005,6 +1396,7 @@ const INF_DEPTH: u32 = 0x7FFFFFFFu;
 @group(0) @binding(5) var<storage, read_write> framebuffer: array<u32>;
 @group(0) @binding(6) var<storage, read_write> tile_opaque_z: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> hybrid_rgbd: array<vec2<u32>>; // .x = rgba, .y = vz_depth
+@group(0) @binding(8) var<storage, read> mirror_voxels: array<u32>; // [0]=cols|(rows<<16), [1..]=packed RGBA 1xNxM cubes
 
 fn isqrt_u32(n: u32) -> u32 {
   var res: u32 = 0u;
@@ -1536,6 +1928,144 @@ fn raytrace_analytical(
         final_r = clamp(lit.x + (inner_glow * 24) / 2600, 0, 255);
         final_g = clamp(lit.y + (inner_glow * 52) / 2600, 0, 255);
         final_b = clamp(lit.z + (inner_glow * 32) / 2600, 0, 255);
+      }
+    } else if (scene_id == 3u) {
+      // Scene 3: Ornate Golden Framed Mirror containing a live 1 x N x M array of 3D webcam cubes
+      var hit_cube_col: i32 = 0;
+      var hit_cube_row: i32 = 0;
+
+      // 1. Four outer burnished-gold frame rails
+      let r_top: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4480, 2808, -540), vec3<i32>(4480, 3660, 540));
+      if (r_top.x > 0 && r_top.x < best_t) { best_t = r_top.x; hnx = r_top.y; hny = r_top.z; hnz = r_top.w; prim_id = 40; }
+      let r_bot: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4480, -3660, -540), vec3<i32>(4480, -2808, 540));
+      if (r_bot.x > 0 && r_bot.x < best_t) { best_t = r_bot.x; hnx = r_bot.y; hny = r_bot.z; hnz = r_bot.w; prim_id = 40; }
+      let r_lft: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4480, -2808, -540), vec3<i32>(-3744, 2808, 540));
+      if (r_lft.x > 0 && r_lft.x < best_t) { best_t = r_lft.x; hnx = r_lft.y; hny = r_lft.z; hnz = r_lft.w; prim_id = 40; }
+      let r_rgt: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(3744, -2808, -540), vec3<i32>(4480, 2808, 540));
+      if (r_rgt.x > 0 && r_rgt.x < best_t) { best_t = r_rgt.x; hnx = r_rgt.y; hny = r_rgt.z; hnz = r_rgt.w; prim_id = 40; }
+
+      // 2. Four raised stepped inner antique-gold moldings around the mirror aperture
+      let f_top: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4020, 2808, -220), vec3<i32>(4020, 3060, 680));
+      if (f_top.x > 0 && f_top.x < best_t) { best_t = f_top.x; hnx = f_top.y; hny = f_top.z; hnz = f_top.w; prim_id = 41; }
+      let f_bot: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4020, -3060, -220), vec3<i32>(4020, -2808, 680));
+      if (f_bot.x > 0 && f_bot.x < best_t) { best_t = f_bot.x; hnx = f_bot.y; hny = f_bot.z; hnz = f_bot.w; prim_id = 41; }
+      let f_lft: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-4020, -2808, -220), vec3<i32>(-3744, 2808, 680));
+      if (f_lft.x > 0 && f_lft.x < best_t) { best_t = f_lft.x; hnx = f_lft.y; hny = f_lft.z; hnz = f_lft.w; prim_id = 41; }
+      let f_rgt: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(3744, -2808, -220), vec3<i32>(4020, 2808, 680));
+      if (f_rgt.x > 0 && f_rgt.x < best_t) { best_t = f_rgt.x; hnx = f_rgt.y; hny = f_rgt.z; hnz = f_rgt.w; prim_id = 41; }
+
+      // 3. Four ornate raised corner bosses
+      for (var ck: u32 = 0u; ck < 4u; ck = ck + 1u) {
+        let pos_x: bool = (ck & 1u) != 0u;
+        let pos_y: bool = (ck & 2u) != 0u;
+        let cx0: i32 = select(-4580, 3640, pos_x);
+        let cx1: i32 = select(-3640, 4580, pos_x);
+        let cy0: i32 = select(-3760, 2740, pos_y);
+        let cy1: i32 = select(-2740, 3760, pos_y);
+        let cb: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(cx0, cy0, -600), vec3<i32>(cx1, cy1, 740));
+        if (cb.x > 0 && cb.x < best_t) { best_t = cb.x; hnx = cb.y; hny = cb.z; hnz = cb.w; prim_id = 42; }
+      }
+
+      // 4. Solid dark-bronze mirror backplate behind the 1 x N x M cubes
+      let back_p: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-3860, -2920, -520), vec3<i32>(3860, 2920, -220));
+      if (back_p.x > 0 && back_p.x < best_t) { best_t = back_p.x; hnx = back_p.y; hny = back_p.z; hnz = back_p.w; prim_id = 43; }
+
+      // 5. Gilded pedestal plinth base + twin support struts
+      let ped_b: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-2520, -4420, -1040), vec3<i32>(2520, -3840, 1040));
+      if (ped_b.x > 0 && ped_b.x < best_t) { best_t = ped_b.x; hnx = ped_b.y; hny = ped_b.z; hnz = ped_b.w; prim_id = 44; }
+      let st_l: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(-1720, -3840, -460), vec3<i32>(-1120, -3620, 460));
+      if (st_l.x > 0 && st_l.x < best_t) { best_t = st_l.x; hnx = st_l.y; hny = st_l.z; hnz = st_l.w; prim_id = 44; }
+      let st_r: vec4<i32> = intersect_aabb(u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz, vec3<i32>(1120, -3840, -460), vec3<i32>(1720, -3620, 460));
+      if (st_r.x > 0 && st_r.x < best_t) { best_t = st_r.x; hnx = st_r.y; hny = st_r.z; hnz = st_r.w; prim_id = 44; }
+
+      // 6. Exact 1 x N x M 3D webcam cube array inside the mirror aperture
+      let m_dims: u32 = mirror_voxels[0];
+      let m_cols: i32 = i32(clamp(m_dims & 0xFFFFu, 4u, 64u));
+      let m_rows: i32 = i32(clamp((m_dims >> 16u) & 0xFFFFu, 4u, 64u));
+      let mir_hx: i32 = 3744;
+      let mir_hy: i32 = 2808;
+      let cube_w: i32 = (2 * mir_hx) / m_cols;
+      let cube_h: i32 = (2 * mir_hy) / m_rows;
+      let half_z: i32 = clamp(min(cube_w, cube_h) / 2, 64, 210);
+      let gap_x: i32 = max(4, cube_w / 24);
+      let gap_y: i32 = max(4, cube_h / 24);
+
+      let slab_h: vec4<i32> = intersect_aabb(
+        u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz,
+        vec3<i32>(-mir_hx, -mir_hy, -half_z),
+        vec3<i32>( mir_hx,  mir_hy,  half_z)
+      );
+      if (slab_h.x > 0 && slab_h.x < best_t) {
+        let sx_m: i32 = u.cam_x + (rdx * slab_h.x) / ONE;
+        let sy_m: i32 = u.cam_y + (rdy * slab_h.x) / ONE;
+        let cx0: i32 = clamp(((sx_m + mir_hx) * m_cols) / (2 * mir_hx), 0, m_cols - 1);
+        let cy0: i32 = clamp(((mir_hy - sy_m) * m_rows) / (2 * mir_hy), 0, m_rows - 1);
+        let step_x: i32 = select(-1, 1, rdx >= 0);
+        let step_y: i32 = select(1, -1, rdy >= 0);
+
+        for (var nb: u32 = 0u; nb < 4u; nb = nb + 1u) {
+          let ccx: i32 = cx0 + select(0, step_x, (nb & 1u) != 0u);
+          let ccy: i32 = cy0 + select(0, step_y, (nb & 2u) != 0u);
+          if (ccx < 0 || ccx >= m_cols || ccy < 0 || ccy >= m_rows) { continue; }
+          let x0: i32 = -mir_hx + (ccx * 2 * mir_hx) / m_cols + gap_x;
+          let x1: i32 = -mir_hx + ((ccx + 1) * 2 * mir_hx) / m_cols - gap_x;
+          let y1: i32 = mir_hy - (ccy * 2 * mir_hy) / m_rows - gap_y;
+          let y0: i32 = mir_hy - ((ccy + 1) * 2 * mir_hy) / m_rows + gap_y;
+          let ch: vec4<i32> = intersect_aabb(
+            u.cam_x, u.cam_y, u.cam_z, rdx, rdy, rdz,
+            vec3<i32>(x0, y0, -half_z),
+            vec3<i32>(x1, y1,  half_z)
+          );
+          if (ch.x > 0 && ch.x < best_t) {
+            best_t = ch.x; hnx = ch.y; hny = ch.z; hnz = ch.w;
+            hit_cube_col = ccx;
+            hit_cube_row = ccy;
+            prim_id = 45;
+          }
+        }
+      }
+
+      if (prim_id > 0) {
+        let wx: i32 = u.cam_x + (rdx * best_t) / ONE;
+        let wy: i32 = u.cam_y + (rdy * best_t) / ONE;
+        let wz: i32 = u.cam_z + (rdz * best_t) / ONE;
+        if (prim_id == 45) {
+          let vox: u32 = mirror_voxels[1u + u32(hit_cube_row * m_cols + hit_cube_col)];
+          let vr: i32 = i32(vox & 255u);
+          let vg: i32 = i32((vox >> 8u) & 255u);
+          let vb: i32 = i32((vox >> 16u) & 255u);
+          let is_front: bool = hnz > 2000;
+          let near_edge: bool = abs(wx) > 3560 || abs(wy) > 2620;
+          let lit = shade_analytical_point(
+            wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz,
+            vr, vg, vb, select(16, 48, is_front), select(68, 44, is_front), near_edge && !is_front
+          );
+          // Blend faithful webcam cube color with 3D directional & Fresnel glass shading
+          if (is_front) {
+            final_r = clamp((vr * 1500 + lit.x * 1084) / ONE, 0, 255);
+            final_g = clamp((vg * 1500 + lit.y * 1084) / ONE, 0, 255);
+            final_b = clamp((vb * 1500 + lit.z * 1084) / ONE, 0, 255);
+          } else {
+            final_r = lit.x;
+            final_g = lit.y;
+            final_b = lit.z;
+          }
+        } else {
+          if (prim_id == 40) {
+            let filigree: i32 = (icos_1024(((wx + wy) * 3) >> 4) * 10) / ONE;
+            mat_r = 236 + filigree; mat_g = 186 + filigree; mat_b = 64; mat_emis = 16; mat_rough = 34;
+          } else if (prim_id == 41) {
+            mat_r = 250; mat_g = 214; mat_b = 104; mat_emis = 22; mat_rough = 22;
+          } else if (prim_id == 42) {
+            mat_r = 252; mat_g = 220; mat_b = 114; mat_emis = 26; mat_rough = 20;
+          } else if (prim_id == 43) {
+            mat_r = 56; mat_g = 44; mat_b = 30; mat_emis = 0; mat_rough = 150;
+          } else {
+            mat_r = 220; mat_g = 172; mat_b = 58; mat_emis = 12; mat_rough = 44;
+          }
+          let lit = shade_analytical_point(wx, wy, wz, hnx, hny, hnz, rdx, rdy, rdz, mat_r, mat_g, mat_b, mat_emis, mat_rough, false);
+          final_r = lit.x; final_g = lit.y; final_b = lit.z;
+        }
       }
     } else {
       // Torus reactor: smooth cylinder base + exact sphere-traced Golden torus
@@ -2535,7 +3065,8 @@ export class GoldenGaussianSplatRendererWebGPU {
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ];
     this.splatBGL = device.createBindGroupLayout({ entries: bglEntries });
     const splatLayout = device.createPipelineLayout({ bindGroupLayouts: [this.splatBGL] });
@@ -2559,6 +3090,12 @@ export class GoldenGaussianSplatRendererWebGPU {
     this.pSort = pSort;
     this.pRast = pRast;
     this.pVoxel = pVoxel;
+
+    this.mirrorBuf = device.createBuffer({
+      size: ((1 + GOLDEN_MIRROR_BOUNDS.maxGrid * GOLDEN_MIRROR_BOUNDS.maxGrid) * 4 + 15) & ~15,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+    this.uploadMirrorVoxels(generateMirrorDemoSlab({ cols: 24, rows: 18, phase: 0 }));
 
     this._allocateScreenBuffers(this.width, this.height);
     this._allocateSplatBuffers(this.maxSplats);
@@ -2641,7 +3178,8 @@ export class GoldenGaussianSplatRendererWebGPU {
         { binding: 4, resource: { buffer: this.tileEntriesBuf } },
         { binding: 5, resource: { buffer: this.fbBuf } },
         { binding: 6, resource: { buffer: this.tileOpaqueZBuf } },
-        { binding: 7, resource: { buffer: this.hybridBuf } }
+        { binding: 7, resource: { buffer: this.hybridBuf } },
+        { binding: 8, resource: { buffer: this.mirrorBuf } }
       ]
     });
   }
@@ -2654,7 +3192,17 @@ export class GoldenGaussianSplatRendererWebGPU {
   }
 
   /**
-   * Dynamically grows `inSplatBuf` & `projSplatBuf` WITHOUT touching `this.fbBuf`!
+   * Uploads a live 1 x N x M voxelized webcam mirror slab (`slab.gpuWords`) directly to GPU.
+   */
+  uploadMirrorVoxels(slab) {
+    if (!this.mirrorBuf || !slab || !slab.gpuWords) return;
+    const maxWords = 1 + GOLDEN_MIRROR_BOUNDS.maxGrid * GOLDEN_MIRROR_BOUNDS.maxGrid;
+    const src = slab.gpuWords.length > maxWords ? slab.gpuWords.subarray(0, maxWords) : slab.gpuWords;
+    this.device.queue.writeBuffer(this.mirrorBuf, 0, src);
+  }
+
+  /**
+   * Dynamically grows `inSplatBuf` & `projSplatBuf` WITHOUT touching `this.fbBuf`.
    * Prevents `[Buffer] used in submit while destroyed` when external canvas `blitBG` holds `fbBuf`.
    */
   uploadSplats(splats) {
@@ -2674,13 +3222,16 @@ export class GoldenGaussianSplatRendererWebGPU {
     if (volume.sceneType) this.sceneType = volume.sceneType;
     if (volume.seed !== undefined) this.seed = volume.seed | 0;
     const packed = packDenseVoxelsForGPU(volume);
-    if (this.voxelBuf) this.voxelBuf.destroy();
-    this.voxelBuf = this.device.createBuffer({
-      size: packed.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
+    if (!this.voxelBuf || this._voxelBufBytes !== packed.byteLength) {
+      if (this.voxelBuf) this.voxelBuf.destroy();
+      this.voxelBuf = this.device.createBuffer({
+        size: packed.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+      });
+      this._voxelBufBytes = packed.byteLength;
+      this._rebuildVoxelBindGroup();
+    }
     this.device.queue.writeBuffer(this.voxelBuf, 0, packed);
-    this._rebuildVoxelBindGroup();
   }
 
   _rebuildVoxelBindGroup() {
@@ -2851,9 +3402,14 @@ export class GoldenGaussianSplatRendererWebGPU {
 
   destroy() {
     this.destroyBuffers();
+    if (this.mirrorBuf) {
+      try { this.mirrorBuf.destroy(); } catch {}
+      this.mirrorBuf = null;
+    }
     if (this.voxelBuf) {
       try { this.voxelBuf.destroy(); } catch {}
       this.voxelBuf = null;
+      this._voxelBufBytes = 0;
     }
   }
 }

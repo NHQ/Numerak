@@ -226,6 +226,7 @@ export class GoldenDLHypervisor {
         this.bestTrial = null;
         this.lastReport = null;
         this.tileIdx = 0;
+        this._stagnationStreak = 0;
     }
 
     /**
@@ -238,6 +239,35 @@ export class GoldenDLHypervisor {
             if (ch && ch.patch) Object.assign(cfg, ch.patch);
         }
         return cfg;
+    }
+
+    /**
+     * Builds a local 1-to-2-axis mutation around an elite choice vector to hill-climb
+     * directly around the current champion while respecting species boundaries.
+     */
+    _mutateChoices(baseChoices, numFlips = 2, fixedSpeciesIdx = null) {
+        const next = [...baseChoices];
+        if (fixedSpeciesIdx !== null && fixedSpeciesIdx >= 0) next[0] = fixedSpeciesIdx;
+        const sampledAxes = [];
+        for (let p = 1; p < this.axes.length; p++) {
+            if (this.axes[p].channels.length > 1) sampledAxes.push(p);
+        }
+        const flips = Math.min(sampledAxes.length, Math.max(1, numFlips | 0));
+        for (let f = 0; f < flips; f++) {
+            const pickIdx = this.rng.nextMod(sampledAxes.length);
+            const p = sampledAxes.splice(pickIdx, 1)[0];
+            const C = this.axes[p].channels.length;
+            const cur = next[p];
+            // Step to adjacent or random alternative channel
+            const step = this.rng.nextMod(2) === 0 ? 1 : -1;
+            let cand = cur + step;
+            if (cand < 0 || cand >= C) cand = cur - step;
+            if (cand < 0 || cand >= C || cand === cur) {
+                cand = (cur + 1 + this.rng.nextMod(Math.max(1, C - 1))) % C;
+            }
+            next[p] = cand;
+        }
+        return next;
     }
 
     /**
@@ -259,108 +289,219 @@ export class GoldenDLHypervisor {
             speciesIdx: chosenSp,
             config,
             rayPressure,
+            strategy: exploreProbe ? 'explore_probe' : 'csp_mrv',
             metaParams: meta
         };
     }
 
     /**
-     * Proposes `k` diverse CSP-cooled candidate configurations in parallel (ensuring coverage across
-     * all competing architectures when multiple species exist).
+     * Proposes `k` genuinely diverse candidate configurations in parallel per era:
+     *   - Slot 0 (when an elite/anchor exists): 1-to-2-axis local hill-climb mutation around bestTrial.
+     *   - Middle slots: distinct CSP-cooled MRV assignments avoiding forbidden pair rays.
+     *   - Final slot (when k >= 3): unconstrained exploration probe escaping auto-mute plateaus.
      */
-    proposeBatch(k = 4, { baseConfig = {}, ensureSpeciesDiversity = true } = {}) {
+    proposeBatch(k = 4, {
+        speciesIdx = null,
+        baseConfig = {},
+        ensureSpeciesDiversity = true,
+        anchorChoices = null
+    } = {}) {
         const spC = this.axes[0].channels.length;
         const proposals = [];
         const seen = new Set();
+        const meta = this.csp.getActiveMetaParams();
+        const eliteSrc = Array.isArray(anchorChoices) && anchorChoices.length === this.axes.length
+            ? anchorChoices
+            : (this.bestTrial?.choices || null);
 
         for (let i = 0; i < k; i++) {
-            const targetSp = ensureSpeciesDiversity && spC > 1 ? (i % spC) : null;
-            let bestProp = null;
-            for (let attempt = 0; attempt < 8; attempt++) {
-                const prop = this.propose({ speciesIdx: targetSp, baseConfig });
+            const targetSp = speciesIdx !== null
+                ? speciesIdx
+                : (ensureSpeciesDiversity && spC > 1 ? (i % spC) : 0);
+
+            // Slot 0: Local hill-climb around best proven configuration
+            if (i === 0 && eliteSrc) {
+                let mutated = null;
+                for (let attempt = 0; attempt < 12; attempt++) {
+                    const flips = attempt < 6 ? 1 : 2;
+                    const ch = this._mutateChoices(eliteSrc, flips, targetSp);
+                    const key = ch.join(',');
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        mutated = ch;
+                        break;
+                    }
+                }
+                if (mutated) {
+                    proposals.push({
+                        id: this._nextProposalId++,
+                        choices: mutated,
+                        speciesIdx: mutated[0],
+                        config: this.materialize(mutated, baseConfig),
+                        rayPressure: this.csp.scoreAssignmentRays(mutated),
+                        strategy: 'elite_mutate',
+                        metaParams: meta
+                    });
+                    continue;
+                }
+            }
+
+            // Final slot (for k >= 3): Full unconstrained exploration probe across all sampled axes
+            if (k >= 3 && i === k - 1) {
+                let probeChoices = null;
+                for (let attempt = 0; attempt < 12; attempt++) {
+                    const ch = new Array(this.axes.length).fill(0);
+                    ch[0] = targetSp;
+                    for (let p = 1; p < this.axes.length; p++) {
+                        ch[p] = this.rng.nextMod(this.axes[p].channels.length);
+                    }
+                    const key = ch.join(',');
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        probeChoices = ch;
+                        break;
+                    }
+                }
+                if (probeChoices) {
+                    proposals.push({
+                        id: this._nextProposalId++,
+                        choices: probeChoices,
+                        speciesIdx: probeChoices[0],
+                        config: this.materialize(probeChoices, baseConfig),
+                        rayPressure: this.csp.scoreAssignmentRays(probeChoices),
+                        strategy: 'explore_probe',
+                        metaParams: meta
+                    });
+                    continue;
+                }
+            }
+
+            // Middle slots: Distinct CSP-cooled MRV proposals (fallback to 2-axis mutation if saturated)
+            let chosenProp = null;
+            for (let attempt = 0; attempt < 10; attempt++) {
+                const prop = this.propose({ speciesIdx: targetSp, baseConfig, exploreProbe: attempt >= 5 });
                 const key = prop.choices.join(',');
-                bestProp = prop;
+                chosenProp = prop;
                 if (!seen.has(key)) {
                     seen.add(key);
                     break;
                 }
             }
-            proposals.push(bestProp);
+            if (chosenProp && seen.size <= i) {
+                const baseCh = eliteSrc || chosenProp.choices;
+                for (let attempt = 0; attempt < 12; attempt++) {
+                    const ch = this._mutateChoices(baseCh, 2 + (attempt >> 2), targetSp);
+                    const key = ch.join(',');
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        chosenProp = {
+                            id: this._nextProposalId++,
+                            choices: ch,
+                            speciesIdx: ch[0],
+                            config: this.materialize(ch, baseConfig),
+                            rayPressure: this.csp.scoreAssignmentRays(ch),
+                            strategy: 'csp_diversify',
+                            metaParams: meta
+                        };
+                        break;
+                    }
+                }
+            }
+            proposals.push(chosenProp);
         }
         return proposals;
     }
 
     /**
-     * Feeds an observed training/arena trial outcome back into the GoldenDynamicBoardCSP hypervisor.
-     * Automatically updates unary F_2 rays, pairwise exclusions, per-species Dual-Correlation
-     * Auto-Mute, and self-referential Meta-CSP parameters.
+     * Feeds a parallel cohort of evaluated proposals (`[{ proposal, primaryScore, secondaryScore, collapsed, scaleMetric, telemetry }]`)
+     * into GoldenDynamicBoardCSP in a single balanced pass without re-casting historical rays.
      */
-    recordOutcome(proposal, {
-        primaryScore,
-        secondaryScore = 0,
-        collapsed = false,
-        scaleMetric = 1000,
-        telemetry = {}
-    } = {}) {
-        const scoreNum = Number.isFinite(primaryScore) ? primaryScore : 0;
-        const valBps = Math.round(scoreNum * 100);
-        const features = { totalSamples: Math.max(1, Math.trunc(scaleMetric)) };
-        for (let p = 0; p < this.axes.length; p++) {
-            const ax = this.axes[p];
-            const ch = ax.channels[proposal.choices[p]];
-            const fKey = ax.featureKey || ax.name;
-            features[fKey] = Math.trunc(ch?.numeric ?? proposal.choices[p]);
-        }
-
-        const row = {
-            id: proposal.id,
-            tileIdx: this.tileIdx,
-            speciesIdx: proposal.speciesIdx,
-            choices: [...proposal.choices],
-            features,
-            outcomes: {
-                valBps,
-                secondaryBps: Math.round((Number(secondaryScore) || 0) * 100)
-            },
-            collapsed: Boolean(collapsed),
-            telemetry
-        };
-        this.trialRows.push(row);
+    recordBatchOutcomes(entries) {
+        if (!Array.isArray(entries) || entries.length === 0) return this.lastReport;
 
         const prevBest = this.bestTrial ? this.bestTrial.primaryScore : -Infinity;
-        const improved = !collapsed && scoreNum > prevBest;
-        if (improved || !this.bestTrial) {
-            this.bestTrial = {
+        let batchImproved = false;
+        let batchBestScore = -Infinity;
+        let anyCollapsed = false;
+
+        for (const item of entries) {
+            const {
+                proposal,
+                primaryScore,
+                secondaryScore = 0,
+                collapsed = false,
+                scaleMetric = 1000,
+                telemetry = {}
+            } = item;
+            const scoreNum = Number.isFinite(primaryScore) ? primaryScore : 0;
+            if (!collapsed && scoreNum > batchBestScore) batchBestScore = scoreNum;
+            if (collapsed) anyCollapsed = true;
+
+            const valBps = Math.round(scoreNum * 100);
+            const features = { totalSamples: Math.max(1, Math.trunc(scaleMetric)) };
+            for (let p = 0; p < this.axes.length; p++) {
+                const ax = this.axes[p];
+                const ch = ax.channels[proposal.choices[p]];
+                const fKey = ax.featureKey || ax.name;
+                features[fKey] = Math.trunc(ch?.numeric ?? proposal.choices[p]);
+            }
+
+            const row = {
                 id: proposal.id,
-                primaryScore: scoreNum,
-                secondaryScore,
+                tileIdx: this.tileIdx,
+                speciesIdx: proposal.speciesIdx,
+                choices: [...proposal.choices],
+                features,
+                outcomes: {
+                    valBps,
+                    secondaryBps: Math.round((Number(secondaryScore) || 0) * 100)
+                },
+                collapsed: Boolean(collapsed),
+                telemetry
+            };
+            this.trialRows.push(row);
+
+            const curBest = this.bestTrial ? this.bestTrial.primaryScore : -Infinity;
+            const improved = !collapsed && scoreNum > curBest;
+            if (improved || !this.bestTrial) {
+                if (improved) batchImproved = true;
+                this.bestTrial = {
+                    id: proposal.id,
+                    primaryScore: scoreNum,
+                    secondaryScore,
+                    choices: [...proposal.choices],
+                    speciesIdx: proposal.speciesIdx,
+                    config: { ...proposal.config },
+                    telemetry
+                };
+            }
+
+            this.cohortBuffer.push({
+                id: proposal.id,
                 choices: [...proposal.choices],
                 speciesIdx: proposal.speciesIdx,
                 config: { ...proposal.config },
-                telemetry
-            };
+                valAcc: scoreNum,
+                bestValAcc: scoreNum,
+                alive: !collapsed,
+                collapsed: Boolean(collapsed),
+                _rayCasted: false
+            });
         }
 
-        this.cohortBuffer.push({
-            id: proposal.id,
-            choices: [...proposal.choices],
-            speciesIdx: proposal.speciesIdx,
-            config: { ...proposal.config },
-            valAcc: scoreNum,
-            bestValAcc: scoreNum,
-            alive: !collapsed,
-            collapsed: Boolean(collapsed)
-        });
-
-        // Keep sliding window of recent cohort evaluations for crisp CSP ray induction
-        if (this.cohortBuffer.length > 24) {
-            this.cohortBuffer = this.cohortBuffer.slice(-24);
+        // Keep sliding window of recent cohort evaluations while preserving _rayCasted flags
+        if (this.cohortBuffer.length > 32) {
+            this.cohortBuffer = this.cohortBuffer.slice(-32);
         }
 
-        // Mark weakest bottom-quartile non-collapsed trials in cohort as pruned for CSP pressure
-        const workingCohort = this.cohortBuffer.map((c) => ({ ...c, _rayCasted: false }));
-        if (workingCohort.length >= 4) {
+        // Mark weakest bottom-quartile non-collapsed trials in the cohort as pruned for CSP pressure
+        // (each entry casts inhibitory rays AT MOST ONCE thanks to persistent `_rayCasted`)
+        for (const c of this.cohortBuffer) {
+            c.alive = !c.collapsed;
+        }
+        if (this.cohortBuffer.length >= 4) {
             const meta = this.csp.getActiveMetaParams();
-            const sorted = [...workingCohort].sort((a, b) => b.valAcc - a.valAcc);
+            const sorted = [...this.cohortBuffer].sort((a, b) => b.valAcc - a.valAcc);
             const cut = Math.max(1, Math.floor(sorted.length * (meta.pruneFraction ?? 0.25)));
             for (let i = sorted.length - cut; i < sorted.length; i++) {
                 sorted[i].alive = false;
@@ -371,19 +512,31 @@ export class GoldenDLHypervisor {
             ? analyzeGoldenCorrelations(this.trialRows, { targetOutcome: 'valBps', minSamples: 4 })
             : { outcomeCorrs: [], elitePairCorrs: [] };
 
-        if (workingCohort.length >= 3) {
-            this.csp.updateFromCohort(workingCohort, corrReport, this.trialRows);
+        if (this.cohortBuffer.length >= 3) {
+            this.csp.updateFromCohort(this.cohortBuffer, corrReport, this.trialRows);
+        }
+
+        // Stagnation thaw: if 3 consecutive cohorts fail to beat bestTrial, thaw muted axes & cool rays
+        if (batchImproved) {
+            this._stagnationStreak = 0;
+        } else {
+            this._stagnationStreak += 1;
+            if (this._stagnationStreak >= 3) {
+                this.csp.thawAutoMutedAxes('stagnation');
+                this.csp.decayRaysForTileExpansion();
+                this._stagnationStreak = 0;
+            }
         }
 
         // Step the self-referential Meta-CSP inside the exact same F_50/F_25/F_2 state space
-        const bestValDelta = collapsed
-            ? -2.0
-            : (Number.isFinite(prevBest) ? Math.max(-1.0, scoreNum - prevBest) : 0.25);
-        const aliveSpecies = new Set(workingCohort.filter((c) => c.alive).map((c) => c.speciesIdx)).size;
+        const bestValDelta = !Number.isFinite(batchBestScore)
+            ? (anyCollapsed ? -2.0 : -0.5)
+            : (Number.isFinite(prevBest) ? Math.max(-1.0, batchBestScore - prevBest) : 0.25);
+        const aliveSpecies = new Set(this.cohortBuffer.filter((c) => c.alive).map((c) => c.speciesIdx)).size;
         const metaStep = this.csp.recordMetaOutcomeAndAdapt({
             step: this.trialRows.length,
             bestValDelta,
-            cloneLift: improved ? Math.min(1.0, Math.max(0, bestValDelta)) : 0,
+            cloneLift: batchImproved ? Math.min(1.0, Math.max(0, bestValDelta)) : 0,
             diversityCount: Math.max(1, aliveSpecies)
         });
 
@@ -392,7 +545,7 @@ export class GoldenDLHypervisor {
             trialsSeen: this.trialRows.length,
             bestScore: this.bestTrial.primaryScore,
             bestConfig: { ...this.bestTrial.config },
-            improved,
+            improved: batchImproved,
             inducedPairExclusions: this.csp._lastInducedPeerCount,
             autoMutedAxes: mutedAxes,
             topCorrs: (corrReport.outcomeCorrs || []).slice(0, 4).map((c) => ({
@@ -403,6 +556,13 @@ export class GoldenDLHypervisor {
             activeMeta: metaStep.activeMeta
         };
         return this.lastReport;
+    }
+
+    /**
+     * Feeds a single observed training/arena trial outcome back into the GoldenDynamicBoardCSP hypervisor.
+     */
+    recordOutcome(proposal, outcome = {}) {
+        return this.recordBatchOutcomes([{ proposal, ...outcome }]);
     }
 
     /**

@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 aside: false
-title: Golden GNN Multi-Scale Go Studio
+title: Golden QCSP & Multi-Scale Go Studio
 ---
 
 <script setup>
@@ -25,7 +25,7 @@ import GoVizMount from '../../.vitepress/components/GoVizMount.vue'
       </a>
     </span>
     <span style="font-size: 0.74rem; color: var(--vp-c-text-2);">
-      Load any <code>golden_go_gnn_v1.json</code> weights file &middot; 100% Pure-Integer Dirty Dorf GNN &middot; Batched PUCT MCTS + Tree Reuse &middot; 5x5 / 9x9 / 13x13 / 19x19
+      Default <code>golden_go_qcsp_v1.json</code> (GPU Tiled 5x5 Adversarial QCSP) &middot; Switchable with Bidir DCA Transformer &amp; Golden GNN &middot; 5x5 / 9x9 / 13x13 / 19x19
     </span>
   </div>
   <GoVizMount />
