@@ -656,6 +656,9 @@ export default function App() {
           ? (ckptObj.weightStats?.nonZeroWeights ?? 5223)
           : (ckptObj.weightStats?.totalWeights ?? ckptObj.architecture?.totalWeights ?? 0),
         tableSize: isQcsp ? (ckptObj.weightStats?.totalWeights ?? 65536) : null,
+        qcspBreakdown: isQcsp && ckptObj.weightStats?.diamond12Active !== undefined
+          ? `${ckptObj.weightStats.base3x3Active}/${ckptObj.weightStats.phase3x3Active}/${ckptObj.weightStats.diamond12Active}`
+          : null,
         sparsityPct: ckptObj.weightStats?.sparsityPct ?? 0,
         numFeatures: ckptObj.architecture?.numNodeFeatures ?? 32,
         weightTied: Boolean(ckptObj.architecture?.weightTied),
@@ -1509,11 +1512,11 @@ export default function App() {
                 <div><dt>Model</dt><dd>{modelInfo ? `${modelInfo.archTag} (Gen ${modelInfo.generation})` : '--'}</dd></div>
                 <div><dt>Checksum</dt><dd>{modelInfo?.checksum || '--'}</dd></div>
                 <div>
-                  <dt>{isQcspActive ? '3x3 Patterns' : 'Weights'}</dt>
+                  <dt>{isQcspActive ? 'QCSP Patterns' : 'Weights'}</dt>
                   <dd>
                     {modelInfo
                       ? (isQcspActive
-                        ? `${modelInfo.totalWeights.toLocaleString()} / ${(modelInfo.tableSize ?? 65536).toLocaleString()} (${modelInfo.sparsityPct}% sparse)`
+                        ? `${modelInfo.totalWeights.toLocaleString()} / ${(modelInfo.tableSize ?? 65536).toLocaleString()}${modelInfo.qcspBreakdown ? ` (${modelInfo.qcspBreakdown})` : ` (${modelInfo.sparsityPct}% sparse)`}`
                         : `${modelInfo.totalWeights.toLocaleString()} (${modelInfo.sparsityPct}% sparse)`)
                       : '--'}
                   </dd>

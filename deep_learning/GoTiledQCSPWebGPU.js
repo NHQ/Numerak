@@ -451,17 +451,19 @@ function isInnerTrueEyePattern16(pat16) {
  * Populates region 4 of a unified table with prioritized, collision-free `[canon24 << 8 | (bias + 128)]`
  * 12-point diamond entries (4-slot golden-hash linear probing).
  */
-export function insertDiamondEntries(unifiedTable, entries) {
+export function insertDiamondEntries(unifiedTable, entries, { preserveOrder = false } = {}) {
     unifiedTable.fill(0, QCSP_DIAMOND_OFFSET, QCSP_UNIFIED_TABLE_WORDS);
-    const sorted = [...entries].sort((a, b) =>
-        ((b.support ?? 0) - (a.support ?? 0)) ||
-        (Math.abs(b.bias) - Math.abs(a.bias)) ||
-        (a.key - b.key)
-    );
+    const list = preserveOrder
+        ? (Array.isArray(entries) ? entries : [...entries])
+        : [...entries].sort((a, b) =>
+            ((b.support ?? 0) - (a.support ?? 0)) ||
+            (Math.abs(b.bias) - Math.abs(a.bias)) ||
+            (a.key - b.key)
+        );
     let inserted = 0;
     let dropped = 0;
-    for (let i = 0; i < sorted.length; i++) {
-        const item = sorted[i];
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
         const key = item.key >>> 0;
         const bias = Math.max(-64, Math.min(64, item.bias | 0));
         if (key === 0 || bias === 0) continue;
@@ -2599,8 +2601,17 @@ export function encodeQcspShapeTableSparse(shapeTable, start = 0, len = QCSP_SHA
 export function encodeQcspDiamondTableSparse(unifiedTable) {
     const entries = [];
     if (!unifiedTable || unifiedTable.length < QCSP_UNIFIED_TABLE_WORDS) return entries;
-    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
-        const ent = unifiedTable[i] >>> 0;
+    // Start scanning at an empty slot so no wrap-around linear-probe cluster is ever split
+    let startSlot = 0;
+    for (let s = 0; s < QCSP_DIAMOND_TABLE_SIZE; s++) {
+        if ((unifiedTable[QCSP_DIAMOND_OFFSET + s] >>> 0) === 0) {
+            startSlot = s;
+            break;
+        }
+    }
+    for (let step = 0; step < QCSP_DIAMOND_TABLE_SIZE; step++) {
+        const s = (startSlot + step) & QCSP_DIAMOND_MASK;
+        const ent = unifiedTable[QCSP_DIAMOND_OFFSET + s] >>> 0;
         if (ent !== 0) {
             const key = ent >>> 8;
             const bias = (ent & 255) - 128;
@@ -2660,7 +2671,7 @@ export function decodeQcspShapeTableFromCheckpoint(checkpoint) {
                 diaList.push({ key, bias, support: Math.abs(bias) });
             }
         }
-        insertDiamondEntries(table, diaList);
+        insertDiamondEntries(table, diaList, { preserveOrder: true });
     }
 
     const cfg = { ...DEFAULT_TILED_QCSP_CONFIG, ...(checkpoint.config || {}) };
