@@ -1572,7 +1572,7 @@ export class GoldenDynamicBoardCSP {
       const spAll = (allCandidates || []).filter((c) => c.speciesIdx === spIdx);
       const spPool = spAlive.length > 0 ? spAlive : spAll;
       const spRanked = [...spPool].sort((a, b) => b.bestValAcc - a.bestValAcc);
-      const spElites = spRanked.slice(0, Math.max(1, Math.ceil(spRanked.length * 0.5)));
+      const spElites = spRanked.slice(0, Math.max(1, Math.min(3, Math.ceil(spRanked.length * 0.25))));
 
       const candidatesToMute = [];
       for (const p of sampledIndices) {
@@ -1592,7 +1592,19 @@ export class GoldenDynamicBoardCSP {
         let eliteSpread = ax.channels.length;
         if (spElites.length >= 1) {
           const vals = spElites.map((e) => e.choices[p]).sort((a, b) => a - b);
-          consensusCh = vals[vals.length >> 1];
+          // Anchor consensus to the #1 best trial unless all top elites agree on a mode
+          const topCh = spElites[0].choices[p];
+          const counts = new Map();
+          for (const e of spElites) {
+            const c = e.choices[p];
+            counts.set(c, (counts.get(c) || 0) + 1);
+          }
+          let bestCh = topCh;
+          let bestCnt = counts.get(topCh) || 1;
+          for (const [c, cnt] of counts.entries()) {
+            if (cnt > bestCnt) { bestCh = c; bestCnt = cnt; }
+          }
+          consensusCh = bestCh;
           eliteSpread = vals[vals.length - 1] - vals[0];
         }
 
@@ -1836,13 +1848,24 @@ export class GoldenDynamicBoardCSP {
           if (r < minR) minR = r;
         }
         const cool = [];
+        const allCh = [];
+        const rayMargin = Math.max(2, Math.floor(minR / 4));
         for (let c = 0; c < C; c++) {
-          if (exploreProbe || rArr[c] <= minR + 1) cool.push({ c, r: rArr[c] });
+          const entry = { c, r: rArr[c] };
+          allCh.push(entry);
+          if (exploreProbe || rArr[c] <= minR + rayMargin) cool.push(entry);
+        }
+        allCh.sort((a, b) => a.r - b.r);
+        if (cool.length < Math.min(2, C)) {
+          // Ensure exploration always has at least the 2 coolest channels available
+          for (let k = 0; k < Math.min(2, allCh.length); k++) {
+            if (!cool.some((x) => x.c === allCh[k].c)) cool.push(allCh[k]);
+          }
         }
         if (cool.length < bestCoolCount) {
           bestCoolCount = cool.length;
           bestPos = idx;
-          bestCands = cool;
+          bestCands = exploreProbe ? allCh : cool;
         }
       }
 

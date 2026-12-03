@@ -280,10 +280,128 @@ async function main() {
   assert.ok(GOLDEN_BELL_PRESETS.length === 6 && learnedDelta > 1.0, 'Learned manifold application must visibly refine rendered splat cloud');
   assert.ok(appliedSmooth.bellAmp > appliedOrganic.bellAmp, 'Smooth game target selects stronger ringing bell than organic target');
 
+  // -------------------------------------------------------------------------
+  // Gate 5: Scene 4 (golden_mirror) — 1 x N x M Webcam Cube Voxelization,
+  //         Ornate Golden Frame + 3D Cubes (Hybrid/Splat/Dense) & Network Feed
+  // -------------------------------------------------------------------------
+  console.log('\n=== Gate 5: Scene 4 Golden Framed Mirror (1xNxM Webcam Cube Voxelization + Network Feed) ===');
+  const {
+    voxelizeVideoFrameTo1xNxM,
+    buildGoldenMirrorFrameSplats,
+    buildMirrorCubeSplatsFromSlab,
+    patchMirrorVolumeFromSlab,
+    encodeMirrorSlabToNetworkTensor
+  } = await import('../../codec/GoldenGaussianSplatRenderer.js');
+
+  // Synthesize two contrasting 96x72 RGBA "webcam" frames (4x4 square chunks -> 1 x 24 x 18 cubes)
+  const makeTestVideoFrame = (mode) => {
+    const w = 96;
+    const h = 72;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        if (mode === 'A') {
+          const left = x < w / 2;
+          rgba[off + 0] = left ? 240 : 28;
+          rgba[off + 1] = left ? 36 : 220;
+          rgba[off + 2] = left ? 42 : 244;
+        } else {
+          const top = y < h / 2;
+          rgba[off + 0] = top ? 34 : 238;
+          rgba[off + 1] = top ? 236 : 210;
+          rgba[off + 2] = top ? 76 : 44;
+        }
+        rgba[off + 3] = 255;
+      }
+    }
+    return { rgba, w, h };
+  };
+
+  const vidA = makeTestVideoFrame('A');
+  const vidB = makeTestVideoFrame('B');
+  const slabA = voxelizeVideoFrameTo1xNxM(vidA.rgba, vidA.w, vidA.h, { cols: 24, rows: 18, mirrorX: true });
+  const slabB = voxelizeVideoFrameTo1xNxM(vidB.rgba, vidB.w, vidB.h, { cols: 24, rows: 18, mirrorX: true });
+  assert.deepStrictEqual(slabA.shape, [1, 18, 24], 'Mirror voxel slab must have exact 1 x M x N shape');
+  assert.strictEqual(slabA.voxels.length, 24 * 18 * 4, '1x24x18 slab must pack 432 RGBA/luma cubes');
+  // Because mirrorX=true, left crimson in raw camera appears on the RIGHT column (col=22) of the mirror
+  const rightCubeOff = (9 * 24 + 22) * 4;
+  const leftCubeOff = (9 * 24 + 1) * 4;
+  assert.ok(
+    slabA.voxels[rightCubeOff] > 200 && slabA.voxels[leftCubeOff + 2] > 200,
+    'Mirror flip must place raw-left crimson on mirror-right and raw-right cyan on mirror-left'
+  );
+
+  const netTensor = encodeMirrorSlabToNetworkTensor(slabA);
+  assert.deepStrictEqual(netTensor.shape, [1, 18, 24], 'Network tensor preserves 1xMxN shape');
+  assert.strictEqual(netTensor.featMasks.length, 432, 'Network tensor provides 32-bit feature mask per voxel cube');
+
+  const mirrorBase = buildGoldenMirrorFrameSplats({ dim: 48, seed: 89, superductThreshold: 24 });
+  const splatsA = [...mirrorBase.frameSplats, ...buildMirrorCubeSplatsFromSlab(slabA)];
+  const splatsB = [...mirrorBase.frameSplats, ...buildMirrorCubeSplatsFromSlab(slabB)];
+  const pktMirror = encodeGoldenGaussianWire(
+    { splats: splatsA, rawVoxelBytes: mirrorBase.rawVoxelBytes },
+    { quantLevels: 24, useH4Lattice: true }
+  );
+  assert.ok(pktMirror.wireBytes > 0 && pktMirror.latentFeature16.length === 16, 'Mirror cubes must encode cleanly through wire bottleneck');
+
+  const mirrorCam = buildIntegerOrbitCamera({ yaw: 0.14, pitch: 0.06, camDist: 4.65, lightAngle: 0.7 });
+  device.pushErrorScope('validation');
+  renderer.uploadMirrorVoxels(slabA);
+  renderer.uploadSplats(splatsA);
+  patchMirrorVolumeFromSlab(mirrorBase.volume, slabA);
+  renderer.uploadDenseVoxels(mirrorBase.volume);
+  const pxMirHybA = await renderer.renderFrameReadback(mirrorCam, { mode: 'hybrid', sceneType: 'golden_mirror' });
+  const pxMirSplA = await renderer.renderFrameReadback(mirrorCam, { mode: 'splats', sceneType: 'golden_mirror', bellFreq: 24, bellAmp: 1420 });
+  const pxMirVoxA = await renderer.renderFrameReadback(mirrorCam, { mode: 'dense_voxels', sceneType: 'golden_mirror' });
+
+  renderer.uploadMirrorVoxels(slabB);
+  renderer.uploadSplats(splatsB);
+  patchMirrorVolumeFromSlab(mirrorBase.volume, slabB);
+  renderer.uploadDenseVoxels(mirrorBase.volume);
+  const pxMirHybB = await renderer.renderFrameReadback(mirrorCam, { mode: 'hybrid', sceneType: 'golden_mirror' });
+  const pxMirSplB = await renderer.renderFrameReadback(mirrorCam, { mode: 'splats', sceneType: 'golden_mirror', bellFreq: 24, bellAmp: 1420 });
+  const pxMirVoxB = await renderer.renderFrameReadback(mirrorCam, { mode: 'dense_voxels', sceneType: 'golden_mirror' });
+  const mirValErr = await device.popErrorScope();
+  assert.strictEqual(mirValErr, null, `Zero WebGPU validation errors on golden_mirror (got ${mirValErr?.message})`);
+
+  const diffMirHyb = meanAbsPixelDiff(pxMirHybA, pxMirHybB);
+  const diffMirSpl = meanAbsPixelDiff(pxMirSplA, pxMirSplB);
+  const diffMirVox = meanAbsPixelDiff(pxMirVoxA, pxMirVoxB);
+  const benchMirHyb = await renderer.benchmarkFPS(mirrorCam, { mode: 'hybrid', sceneType: 'golden_mirror', frames: 40 });
+  // Feed live 1xNxM mirror cubes directly into the trained Bidirectional Transformer
+  const appliedMirror = await trainer.applyToSplatCloud(splatsA, { targetMode: 'game_smooth', strength: 1.0 });
+  // Sample squarely inside a mirror-left cube (250, 210) and mirror-right cube (390, 210)
+  // Frame A has crimson on mirror-right and cyan on mirror-left; Frame B has emerald on top half
+  const mirLeftOff = (210 * 640 + 250) * 4;
+  const mirRightOff = (210 * 640 + 390) * 4;
+  const leftShift =
+    Math.abs(pxMirHybA[mirLeftOff] - pxMirHybB[mirLeftOff]) +
+    Math.abs(pxMirHybA[mirLeftOff + 1] - pxMirHybB[mirLeftOff + 1]) +
+    Math.abs(pxMirHybA[mirLeftOff + 2] - pxMirHybB[mirLeftOff + 2]);
+  const rightShift =
+    Math.abs(pxMirHybA[mirRightOff] - pxMirHybB[mirRightOff]) +
+    Math.abs(pxMirHybA[mirRightOff + 1] - pxMirHybB[mirRightOff + 1]) +
+    Math.abs(pxMirHybA[mirRightOff + 2] - pxMirHybB[mirRightOff + 2]);
+  console.log(
+    `  Golden Mirror 1x24x18: Hybrid diff=${diffMirHyb.toFixed(2)} ` +
+    `(leftCubeA=[${pxMirHybA[mirLeftOff]},${pxMirHybA[mirLeftOff + 1]},${pxMirHybA[mirLeftOff + 2]}], ` +
+    `rightCubeA=[${pxMirHybA[mirRightOff]},${pxMirHybA[mirRightOff + 1]},${pxMirHybA[mirRightOff + 2]}], ` +
+    `shift L/R=${leftShift}/${rightShift}, ${benchMirHyb.fps} FPS) | ` +
+    `Splat diff=${diffMirSpl.toFixed(2)} | DenseVoxel diff=${diffMirVox.toFixed(2)} | ` +
+    `Wire=${(pktMirror.wireBytes / 1024).toFixed(2)} KB | TF patches=${appliedMirror.patchCount} (${appliedMirror.inferMs} ms)`
+  );
+  assert.ok(diffMirHyb > 8.0 && leftShift > 100 && rightShift > 100, `Live webcam mirror cubes must strongly update Hybrid render (diff=${diffMirHyb}, L=${leftShift}, R=${rightShift})`);
+  assert.ok(pxMirHybA[mirLeftOff + 2] > pxMirHybA[mirLeftOff] + 80, 'Mirror-left cube in Frame A must reflect cyan (B > R)');
+  assert.ok(pxMirHybA[mirRightOff] > pxMirHybA[mirRightOff + 2] + 80, 'Mirror-right cube in Frame A must reflect crimson (R > B)');
+  assert.ok(diffMirSpl > 6.0, `Live webcam mirror cubes must strongly update Pure Splat render (diff=${diffMirSpl})`);
+  assert.ok(diffMirVox > 6.0, `Live webcam mirror cubes must strongly update Dense Voxel render (diff=${diffMirVox})`);
+  assert.ok(appliedMirror.patchCount > 20, 'Bidirectional Transformer must ingest Golden Mirror + 1xNxM cubes cleanly');
+
   blitBuf.destroy();
   trainer.destroy();
   renderer.destroy();
-  console.log('\nALL HYBRID RAYTRACE, RINGING GOLDEN-BELL & BIDIRECTIONAL TRANSFORMER GATES PASSED!');
+  console.log('\nALL HYBRID RAYTRACE, RINGING GOLDEN-BELL, GOLDEN MIRROR & BIDIRECTIONAL TRANSFORMER GATES PASSED');
 }
 
 main().then(() => process.exit(0)).catch((err) => {

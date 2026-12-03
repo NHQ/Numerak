@@ -4,18 +4,67 @@ import {
   WHITE,
   GO_DIFFICULTY_PRESETS,
   GoldenGoSession,
-  formatGoCoord
+  formatGoCoord,
+  GOLDEN_QCSP_CHECKPOINT_FORMAT,
+  GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT,
+  GOLDEN_GNN_CHECKPOINT_FORMAT
 } from '../../../../deep_learning/GoldenGoPlayer.js'
 
 const COL_LETTERS = 'ABCDEFGHJKLMNOPQRST'
 const BOARD_SIZES = [19, 13, 9, 5]
 const APP_BASE = (import.meta.env?.BASE_URL || '/').replace(/\/?$/, '/')
-const DEFAULT_MODEL_URLS = [
-  `${APP_BASE}models/go/golden_go_gnn_v1.json`,
-  '/models/go/golden_go_gnn_v1.json',
-  '/__numerak_models__/go/golden_go_gnn_v1.json',
-  './models/go/golden_go_gnn_v1.json'
-]
+
+const BUNDLED_MODELS = {
+  qcsp: {
+    id: 'qcsp',
+    label: 'GPU Tiled 5x5 QCSP (Default)',
+    fileName: 'golden_go_qcsp_v1.json',
+    format: GOLDEN_QCSP_CHECKPOINT_FORMAT
+  },
+  transformer: {
+    id: 'transformer',
+    label: 'Bidirectional DCA Transformer',
+    fileName: 'golden_go_bidir_tf_v1.json',
+    format: GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT
+  },
+  gnn: {
+    id: 'gnn',
+    label: 'Golden GNN (Dirty Dorf)',
+    fileName: 'golden_go_gnn_v1.json',
+    format: GOLDEN_GNN_CHECKPOINT_FORMAT
+  }
+}
+
+const DEFAULT_MODEL_ID = 'qcsp'
+
+function modelUrlsForFile(fileName) {
+  return [
+    `${APP_BASE}models/go/${fileName}`,
+    `/models/go/${fileName}`,
+    `/__numerak_models__/go/${fileName}`,
+    `./models/go/${fileName}`
+  ]
+}
+
+function modelIdFromFormat(format) {
+  if (format === GOLDEN_QCSP_CHECKPOINT_FORMAT) return 'qcsp'
+  if (format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT) return 'transformer'
+  if (format === GOLDEN_GNN_CHECKPOINT_FORMAT) return 'gnn'
+  return DEFAULT_MODEL_ID
+}
+
+function describeEngineDepth(sess) {
+  const fmt = sess?.checkpoint?.format
+  if (fmt === GOLDEN_QCSP_CHECKPOINT_FORMAT) {
+    const d = sess.checkpoint?.architecture?.searchDepthPlies ?? 3
+    const q = sess.checkpoint?.architecture?.quiescencePlies ?? 2
+    return `5x5 tile (${d}+${q} ply)`
+  }
+  if (fmt === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT) {
+    return `${sess?.numHops ?? 3} layers`
+  }
+  return `${sess?.numHops ?? 4} hops`
+}
 
 async function acquireWebGPUDevice() {
   if (typeof navigator === 'undefined' || !navigator.gpu) return null
@@ -372,6 +421,7 @@ export default function App() {
 
   const [modelLoaded, setModelLoaded] = useState(false)
   const [bootingDefault, setBootingDefault] = useState(true)
+  const [selectedModelId, setSelectedModelId] = useState(DEFAULT_MODEL_ID)
   const [modelFileName, setModelFileName] = useState('')
   const [modelInfo, setModelInfo] = useState(null)
   const [backendLabel, setBackendLabel] = useState('Detecting...')
@@ -387,7 +437,7 @@ export default function App() {
   const [lastSearchStats, setLastSearchStats] = useState(null)
   const [thinking, setThinking] = useState(false)
   const [autoplaying, setAutoplaying] = useState(false)
-  const [statusMsg, setStatusMsg] = useState('Detecting WebGPU and loading bundled Golden Go checkpoint...')
+  const [statusMsg, setStatusMsg] = useState('Detecting WebGPU and loading bundled Golden QCSP checkpoint...')
   const [statusIsError, setStatusIsError] = useState(false)
 
   const [showHeatmap, setShowHeatmap] = useState(false)
@@ -459,7 +509,7 @@ export default function App() {
         const sideName = cur.toPlayName === 'BLACK' ? 'Black' : 'White'
         setStatus(
           `Autoplay: ${sideName} pondering ply ${cur.plies + 1} ` +
-          `(${sessionRef.current.difficulty.label}, ${sessionRef.current.numHops} hops on ${sessionRef.current.backend})...`
+          `(${sessionRef.current.difficulty.label}, ${describeEngineDepth(sessionRef.current)} on ${sessionRef.current.backend})...`
         )
 
         // Yield paint frame + brief pause so each stone is clearly visible and Stop responds immediately
@@ -505,7 +555,7 @@ export default function App() {
     if (!sess) return
     setThinking(true)
     setHoveredCandidate(null)
-    setStatus(`Numerak Go Engine is pondering (${sess.difficulty.label}, ${sess.numHops} ${sess.checkpoint?.format === 'numerak-golden-bidir-tf-v1' ? 'layers' : 'hops'} on ${sess.backend})...`)
+    setStatus(`Numerak Go Engine is pondering (${sess.difficulty.label}, ${describeEngineDepth(sess)} on ${sess.backend})...`)
 
     // Yield one frame so the human stone and pondering indicator render immediately
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
@@ -590,26 +640,37 @@ export default function App() {
       checkpointRef.current = ckptObj
       sessionRef.current = sess
       const initState = sess.getState()
-      const isTf = ckptObj.format === 'numerak-golden-bidir-tf-v1'
+      const isQcsp = ckptObj.format === GOLDEN_QCSP_CHECKPOINT_FORMAT
+      const isTf = ckptObj.format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT
+      const archTag = isQcsp ? '5x5 Tiled QCSP' : (isTf ? 'Bidir DCA TF' : 'Golden GNN')
+      setSelectedModelId(modelIdFromFormat(ckptObj.format))
       setModelLoaded(true)
       setBootingDefault(false)
       setModelFileName(sourceLabel)
       setBackendLabel(sess.backend === 'webgpu' ? 'WebGPU Compute (i32)' : 'Pure-Integer CPU (i32)')
       setModelInfo({
+        format: ckptObj.format,
         generation: ckptObj.meta?.generation ?? 1,
         checksum: ckptObj.checksum || 'n/a',
-        totalWeights: ckptObj.weightStats?.totalWeights ?? ckptObj.architecture?.totalWeights ?? 0,
+        totalWeights: isQcsp
+          ? (ckptObj.weightStats?.nonZeroWeights ?? 5223)
+          : (ckptObj.weightStats?.totalWeights ?? ckptObj.architecture?.totalWeights ?? 0),
+        tableSize: isQcsp ? (ckptObj.weightStats?.totalWeights ?? 65536) : null,
         sparsityPct: ckptObj.weightStats?.sparsityPct ?? 0,
         numFeatures: ckptObj.architecture?.numNodeFeatures ?? 32,
         weightTied: Boolean(ckptObj.architecture?.weightTied),
-        archTag: isTf ? 'Bidir DCA TF' : 'Golden GNN',
-        displayName: ckptObj.meta?.displayName || (isTf ? 'Numerak Bidirectional DCA Transformer' : 'Numerak Golden GNN')
+        archTag,
+        displayName: ckptObj.meta?.displayName || (
+          isQcsp
+            ? 'Numerak GPU Tiled 5x5 Adversarial Golden QCSP'
+            : (isTf ? 'Numerak Bidirectional DCA Transformer' : 'Numerak Golden GNN')
+        )
       })
       setGameState(initState)
       setLastSearchStats(null)
       setStatus(
-        `Loaded ${isTf ? 'Bidir DCA TF' : 'Golden GNN'} Gen ${ckptObj.meta?.generation ?? 1} [${ckptObj.checksum}] from ${sourceLabel} ` +
-        `(${sess.numHops} ${isTf ? 'layers' : 'hops'}, ${sess.backend}).`
+        `Loaded ${archTag} Gen ${ckptObj.meta?.generation ?? 1} [${ckptObj.checksum}] from ${sourceLabel} ` +
+        `(${describeEngineDepth(sess)}, ${sess.backend}).`
       )
 
       if (isAiTurn(initState, targetHumanColor)) {
@@ -623,13 +684,16 @@ export default function App() {
     }
   }, [boardSize, difficulty, backendPref, humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
 
-  const loadDefaultRepoCheckpoint = useCallback(async ({ silentIfMissing = false } = {}) => {
-    for (const url of DEFAULT_MODEL_URLS) {
+  const loadBundledModel = useCallback(async (modelId = DEFAULT_MODEL_ID, { silentIfMissing = false } = {}) => {
+    const entry = BUNDLED_MODELS[modelId] || BUNDLED_MODELS[DEFAULT_MODEL_ID]
+    setSelectedModelId(entry.id)
+    setStatus(`Loading ${entry.label} (${entry.fileName})...`)
+    for (const url of modelUrlsForFile(entry.fileName)) {
       try {
         const resp = await fetch(url, { cache: 'no-cache' })
         if (!resp.ok) continue
         const ckpt = await resp.json()
-        await mountCheckpointObject(ckpt, url.split('/').pop())
+        await mountCheckpointObject(ckpt, entry.fileName)
         return true
       } catch {
         // Try next URL candidate
@@ -637,14 +701,19 @@ export default function App() {
     }
     setBootingDefault(false)
     if (!silentIfMissing) {
-      setStatus('Bundled checkpoint not reachable at default URL. Use Load Weights (.json) to pick models/go/golden_go_gnn_v1.json.', true)
+      setStatus(`Bundled checkpoint not reachable at default URL. Use Load Weights (.json) to pick models/go/${entry.fileName}.`, true)
     } else {
-      setStatus('Ready. Drop or select models/go/golden_go_gnn_v1.json to start playing.')
+      setStatus(`Ready. Drop or select models/go/${entry.fileName} to start playing.`)
     }
     return false
   }, [mountCheckpointObject, setStatus])
 
-  // Initial mount: detect WebGPU and load bundled checkpoint automatically
+  const handleModelSelectChange = useCallback(async (nextModelId) => {
+    setSelectedModelId(nextModelId)
+    await loadBundledModel(nextModelId, { silentIfMissing: false })
+  }, [loadBundledModel])
+
+  // Initial mount: detect WebGPU and load bundled QCSP checkpoint automatically
   useEffect(() => {
     let active = true
     ;(async () => {
@@ -653,7 +722,7 @@ export default function App() {
       gpuDeviceRef.current = dev
       setGpuAvailable(Boolean(dev))
       setBackendLabel(dev ? 'WebGPU Available' : 'Pure-Integer CPU (i32)')
-      await loadDefaultRepoCheckpoint({ silentIfMissing: true })
+      await loadBundledModel(DEFAULT_MODEL_ID, { silentIfMissing: true })
     })()
 
     return () => {
@@ -767,13 +836,14 @@ export default function App() {
     const st = await sess.setBoardSize(nextN)
     setGameState(st)
     setLastSearchStats(null)
-    setStatus(`Hot-swapped same Dirty Dorf weights to ${nextN}x${nextN} (${sess.numHops} pondering hops, Komi ${(st.komiHalfPts / 2).toFixed(1)}).`)
+    const tag = modelInfo?.archTag || 'Golden Go'
+    setStatus(`Hot-swapped ${tag} to ${nextN}x${nextN} (${describeEngineDepth(sess)}, Komi ${(st.komiHalfPts / 2).toFixed(1)}).`)
     if (isAiTurn(st, humanColor)) {
       void triggerAiTurn(seq)
     } else {
       void refreshCurrentAnalysis(seq)
     }
-  }, [humanColor, isAiTurn, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
+  }, [humanColor, isAiTurn, modelInfo, refreshCurrentAnalysis, setStatus, stopAutoplay, triggerAiTurn])
 
   const handleDifficultyChange = useCallback((nextDiff) => {
     setDifficulty(nextDiff)
@@ -855,7 +925,7 @@ export default function App() {
     searchSeqRef.current += 1
     const seq = searchSeqRef.current
     setThinking(true)
-    setStatus(`Analyzing position with ${sess.difficulty.label} (${sess.numHops} hops, ${sess.backend})...`)
+    setStatus(`Analyzing position with ${sess.difficulty.label} (${describeEngineDepth(sess)}, ${sess.backend})...`)
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
     if (searchSeqRef.current !== seq) return
     try {
@@ -915,8 +985,9 @@ export default function App() {
   const handleExportSgf = useCallback(() => {
     const sess = sessionRef.current
     if (!sess) return
-    const bName = humanColor === 'black' ? 'Human' : `Numerak Gen ${modelInfo?.generation ?? 1}`
-    const wName = humanColor === 'white' ? 'Human' : `Numerak Gen ${modelInfo?.generation ?? 1}`
+    const aiLabel = `Numerak ${modelInfo?.archTag || 'Golden Go'} Gen ${modelInfo?.generation ?? 1}`
+    const bName = humanColor === 'black' ? 'Human' : aiLabel
+    const wName = humanColor === 'white' ? 'Human' : aiLabel
     const sgf = sess.exportSGF({ blackName: bName, whiteName: wName })
     const blob = new Blob([sgf], { type: 'application/x-go-sgf;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -1012,7 +1083,7 @@ export default function App() {
     : 'Even'
 
   const turnLabel = !modelLoaded
-    ? (bootingDefault ? 'Loading bundled Golden Go weights...' : 'Load a weights file to begin playing')
+    ? (bootingDefault ? 'Loading bundled Golden QCSP weights...' : 'Load a weights file to begin playing')
     : gameState?.isGameOver
       ? `Game Over (${formatScoreHalfPts(gameState.trompTaylorScoreHalfPts, gameState.komiHalfPts)})`
       : autoplaying
@@ -1023,6 +1094,8 @@ export default function App() {
 
   const searchMetric = lastSearchStats || analysis?.stats || null
   const activeSideLabel = gameState?.toPlayName === 'WHITE' ? 'White' : 'Black'
+  const isQcspActive = modelInfo?.format === GOLDEN_QCSP_CHECKPOINT_FORMAT
+  const isTfActive = modelInfo?.format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT
 
   return (
     <div
@@ -1038,7 +1111,7 @@ export default function App() {
         <div className="go-drop-overlay" aria-hidden="true">
           <div className="go-drop-card">
             <p className="go-drop-title">Drop Golden Go Weights (.json) or Game (.sgf)</p>
-            <p className="go-drop-sub">Accepts golden_go_gnn_v1.json and any models/go/history/gen_*.json checkpoint</p>
+            <p className="go-drop-sub">Accepts golden_go_qcsp_v1.json, golden_go_bidir_tf_v1.json, golden_go_gnn_v1.json, or archived history checkpoints</p>
           </div>
         </div>
       )}
@@ -1052,7 +1125,7 @@ export default function App() {
           <div>
             <h1 className="go-title">Numerak Golden Go Studio</h1>
             <p className="go-subtitle">
-              100% Pure-Integer Multi-Scale Golden GNN &amp; Batched PUCT MCTS (5x5 to 19x19)
+              100% Pure-Integer GPU Tiled 5x5 Adversarial QCSP &amp; Batched PUCT MCTS (5x5 to 19x19)
             </p>
           </div>
         </div>
@@ -1060,9 +1133,9 @@ export default function App() {
         <div className="go-topbar-actions">
           <span className={`go-pill ${modelLoaded ? 'is-ready' : 'is-warn'}`} role="status">
             {modelLoaded
-              ? `Gen ${modelInfo?.generation ?? 1} · ${modelInfo?.checksum}`
+              ? `${modelInfo?.archTag || 'QCSP'} · ${modelInfo?.checksum}`
               : bootingDefault
-                ? 'Loading Default Weights...'
+                ? 'Loading QCSP Weights...'
                 : 'No Weights Loaded'}
           </span>
           <span className={`go-pill ${backendLabel.includes('WebGPU') ? 'is-gpu' : 'is-gold'}`}>
@@ -1085,9 +1158,9 @@ export default function App() {
           <button
             type="button"
             className="go-btn"
-            onClick={() => void loadDefaultRepoCheckpoint({ silentIfMissing: false })}
+            onClick={() => void loadBundledModel(DEFAULT_MODEL_ID, { silentIfMissing: false })}
           >
-            Load Repo Gen
+            Load QCSP Weights
           </button>
         </div>
       </header>
@@ -1144,10 +1217,10 @@ export default function App() {
 
             {!modelLoaded && !bootingDefault && (
               <div className="go-empty-overlay">
-                <h2>Load Golden GNN Weights to Play</h2>
+                <h2>Load Golden QCSP Weights to Play</h2>
                 <p>
-                  Drop or choose <code>models/go/golden_go_gnn_v1.json</code> (or any archived generation from
-                  <code>models/go/history/</code>) to play live against the pure-integer neural engine on WebGPU or CPU.
+                  Drop or choose <code>models/go/golden_go_qcsp_v1.json</code> (or <code>golden_go_bidir_tf_v1.json</code> /
+                  <code>golden_go_gnn_v1.json</code>) to play live on WebGPU or pure-integer CPU.
                 </p>
                 <div className="go-empty-actions">
                   <label className="go-btn is-primary" htmlFor="go-weights-file-input">
@@ -1156,9 +1229,9 @@ export default function App() {
                   <button
                     type="button"
                     className="go-btn is-emerald"
-                    onClick={() => void loadDefaultRepoCheckpoint({ silentIfMissing: false })}
+                    onClick={() => void loadBundledModel(DEFAULT_MODEL_ID, { silentIfMissing: false })}
                   >
-                    Load Bundled Checkpoint
+                    Load Bundled QCSP Weights
                   </button>
                 </div>
               </div>
@@ -1253,10 +1326,25 @@ export default function App() {
           )}
         </main>
 
-        <aside className="go-sidebar" aria-label="Match settings and live neural analysis">
+        <aside className="go-sidebar" aria-label="Match settings and live engine analysis">
           <article className="go-card">
             <h2>Match Controls</h2>
             <div className="go-controls-grid">
+              <div className="go-field is-full">
+                <label htmlFor="go-select-model">Inference Engine / Weights</label>
+                <select
+                  id="go-select-model"
+                  value={selectedModelId}
+                  onChange={(e) => void handleModelSelectChange(e.target.value)}
+                >
+                  {Object.values(BUNDLED_MODELS).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="go-field">
                 <label htmlFor="go-select-board">Board Size</label>
                 <select
@@ -1367,7 +1455,7 @@ export default function App() {
                   {searchMetric
                     ? (searchMetric.simsDone > 0
                       ? `${searchMetric.elapsedMs} ms (${searchMetric.simsDone}s)`
-                      : `${searchMetric.elapsedMs} ms (1-ply)`)
+                      : `${searchMetric.elapsedMs} ms (${isQcspActive ? '5x5 QCSP' : '1-ply'})`)
                     : '--'}
                 </dd>
               </div>
@@ -1407,8 +1495,8 @@ export default function App() {
               ) : (
                 <p className="go-empty-note">
                   {bootingDefault
-                    ? 'Loading neural policy priors and candidate lines...'
-                    : 'Play a move or click Analyze to inspect GNN candidate moves and PV lines.'}
+                    ? 'Loading QCSP tactical priors and candidate lines...'
+                    : 'Play a move or click Analyze to inspect candidate moves and PV lines.'}
                 </p>
               )}
             </div>
@@ -1418,10 +1506,28 @@ export default function App() {
             <details className="go-details" open>
               <summary>Loaded Checkpoint Info</summary>
               <dl className="go-meta-dl">
-                <div><dt>Generation</dt><dd>{modelInfo ? `Gen ${modelInfo.generation}` : '--'}</dd></div>
+                <div><dt>Model</dt><dd>{modelInfo ? `${modelInfo.archTag} (Gen ${modelInfo.generation})` : '--'}</dd></div>
                 <div><dt>Checksum</dt><dd>{modelInfo?.checksum || '--'}</dd></div>
-                <div><dt>Weights</dt><dd>{modelInfo ? `${modelInfo.totalWeights.toLocaleString()} (${modelInfo.sparsityPct}% sparse)` : '--'}</dd></div>
-                <div><dt>Hops / Feats</dt><dd>{gameState ? `${gameState.numHops} hops · ${modelInfo?.numFeatures ?? 32}-bit` : '--'}</dd></div>
+                <div>
+                  <dt>{isQcspActive ? '3x3 Patterns' : 'Weights'}</dt>
+                  <dd>
+                    {modelInfo
+                      ? (isQcspActive
+                        ? `${modelInfo.totalWeights.toLocaleString()} / ${(modelInfo.tableSize ?? 65536).toLocaleString()} (${modelInfo.sparsityPct}% sparse)`
+                        : `${modelInfo.totalWeights.toLocaleString()} (${modelInfo.sparsityPct}% sparse)`)
+                      : '--'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{isQcspActive ? 'Tile / Depth' : (isTfActive ? 'Layers / Feats' : 'Hops / Feats')}</dt>
+                  <dd>
+                    {gameState
+                      ? (isQcspActive
+                        ? '5x5 · 3+2 ply'
+                        : `${gameState.numHops} ${isTfActive ? 'layers' : 'hops'} · ${modelInfo?.numFeatures ?? 32}-bit`)
+                      : '--'}
+                  </dd>
+                </div>
                 <div><dt>Tree Reuse</dt><dd>{searchMetric ? `${searchMetric.reusedVisits ?? 0} visits` : '--'}</dd></div>
                 <div><dt>Source File</dt><dd>{modelFileName || 'None'}</dd></div>
               </dl>
@@ -1452,7 +1558,7 @@ export default function App() {
 
       <footer className={`go-status-footer ${statusIsError ? 'is-error' : ''}`}>
         <span role="status" aria-live="polite">{statusMsg}</span>
-        <span>Zero f32 · Pure i32 Dirty Dorf GNN · Bit-Exact WebGPU / CPU</span>
+        <span>Zero f32 · Pure i32 {modelInfo?.archTag || '5x5 Tiled QCSP'} · Bit-Exact WebGPU / CPU</span>
       </footer>
     </div>
   )

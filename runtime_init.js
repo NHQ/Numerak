@@ -83,6 +83,16 @@ export async function initWebGPU(targetRuntime = runtime, options = {}) {
                 if (adapter.limits.maxStorageBuffersPerShaderStage) {
                     requiredLimits.maxStorageBuffersPerShaderStage = adapter.limits.maxStorageBuffersPerShaderStage;
                 }
+                const SAFE_2GB = 2147483648; // 2 GiB ceiling (safe for 32-bit offsets and browser/Dawn limits)
+                if (adapter.limits.maxBufferSize) {
+                    requiredLimits.maxBufferSize = Math.min(adapter.limits.maxBufferSize, SAFE_2GB);
+                }
+                if (adapter.limits.maxStorageBufferBindingSize) {
+                    const maxBuf = requiredLimits.maxBufferSize || adapter.limits.maxBufferSize || SAFE_2GB;
+                    // Align down to 4 bytes and keep <= maxBufferSize
+                    const wantStorage = Math.min(adapter.limits.maxStorageBufferBindingSize, maxBuf, SAFE_2GB);
+                    requiredLimits.maxStorageBufferBindingSize = Math.floor(wantStorage / 4) * 4;
+                }
             }
 
             targetRuntime.device = await adapter.requestDevice({ requiredLimits });

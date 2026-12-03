@@ -2,6 +2,12 @@
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import {
   generateMultiDimVoxelScene,
+  buildGoldenMirrorFrameSplats,
+  voxelizeVideoFrameTo1xNxM,
+  generateMirrorDemoSlab,
+  buildMirrorCubeSplatsFromSlab,
+  patchMirrorVolumeFromSlab,
+  encodeMirrorSlabToNetworkTensor,
   ingestVoxelVolumeToGoldenSplats,
   encodeGoldenGaussianWire,
   decodeGoldenGaussianWire,
@@ -18,6 +24,14 @@ const SCENES = [
   { id: 'temple_aurora', label: 'Golden Temple + Volumetric Aurora' },
   { id: 'crystal_nebula', label: '24-Cell Crystal + Spiral Nebula' },
   { id: 'torus_reactor', label: 'Symplectic Plasma Torus' },
+  { id: 'golden_mirror', label: 'Golden Mirror (Webcam 1×N×M Voxels)' },
+];
+
+const MIRROR_GRIDS = [
+  { id: '16x12', label: '1×16×12', cols: 16, rows: 12 },
+  { id: '24x18', label: '1×24×18', cols: 24, rows: 18 },
+  { id: '32x24', label: '1×32×24', cols: 32, rows: 24 },
+  { id: '40x30', label: '1×40×30', cols: 40, rows: 30 },
 ];
 
 const VIEW_MODES = [
@@ -50,6 +64,14 @@ const liveFps = ref(0);
 const benchResult = ref(null);
 const benchBusy = ref(false);
 
+// Golden Mirror 1 x N x M Webcam Voxelizer state
+const mirrorGridId = ref('24x18');
+const mirrorFlipX = ref(true);
+const webcamActive = ref(false);
+const webcamStatus = ref('Demo Reflection');
+const webcamError = ref('');
+const liveMirrorPacket = shallowRef(null);
+
 // Live Bidirectional Transformer Manifold Learning state
 const tfTargetMode = ref('game_smooth');
 const tfBusy = ref(false);
@@ -65,8 +87,61 @@ const drag = { active: false, lastX: 0, lastY: 0 };
 const camState = { yaw: 0.55, pitch: 0.30, camDist: 4.9, lightAngle: 0.7 };
 let benchActive = false;
 
+// Reusable webcam + offscreen capture elements (no per-frame DOM/canvas churn)
+let webcamStream = null;
+let webcamVideo = null;
+let captureCanvas = null;
+let captureCtx = null;
+let latestMirrorSplats = null;
+let latestMirrorSlab = null;
+
+function getMirrorGrid() {
+  return MIRROR_GRIDS.find((g) => g.id === mirrorGridId.value) || MIRROR_GRIDS[1];
+}
+
+const mirrorFrameCache = computed(() => {
+  if (sceneType.value !== 'golden_mirror') return null;
+  return buildGoldenMirrorFrameSplats({
+    dim: voxelDim.value,
+    seed: 89,
+    superductThreshold: superductThreshold.value,
+    vertexStretchCore: vertexStretchCore.value,
+  });
+});
+
 const codecState = computed(() => {
   const t0 = performance.now();
+  if (sceneType.value === 'golden_mirror') {
+    const grid = getMirrorGrid();
+    const slab = latestMirrorSlab && latestMirrorSlab.cols === grid.cols && latestMirrorSlab.rows === grid.rows
+      ? latestMirrorSlab
+      : generateMirrorDemoSlab({ cols: grid.cols, rows: grid.rows, phase: 0 });
+    const frameBase = mirrorFrameCache.value || buildGoldenMirrorFrameSplats({
+      dim: voxelDim.value,
+      seed: 89,
+      superductThreshold: superductThreshold.value,
+      vertexStretchCore: vertexStretchCore.value,
+    });
+    patchMirrorVolumeFromSlab(frameBase.volume, slab);
+    const cubeSplats = buildMirrorCubeSplatsFromSlab(slab);
+    const combinedSplats = [...frameBase.frameSplats, ...cubeSplats];
+    const fineCount = frameBase.frameSplats.length + cubeSplats.length;
+    const packet = encodeGoldenGaussianWire(
+      { splats: combinedSplats, rawVoxelBytes: frameBase.rawVoxelBytes },
+      { quantLevels: quantLevels.value, useH4Lattice: useH4.value }
+    );
+    const decodedSplats = decodeGoldenGaussianWire(packet, { neuralImprint: false });
+    const codecMs = +(performance.now() - t0).toFixed(1);
+    return {
+      volume: frameBase.volume,
+      fineCount,
+      ingested: { splats: combinedSplats, rawVoxelBytes: frameBase.rawVoxelBytes },
+      packet,
+      decodedSplats: combinedSplats,
+      wireDecodedSplats: decodedSplats,
+      codecMs,
+    };
+  }
   const volume = generateMultiDimVoxelScene(sceneType.value, { dim: voxelDim.value, seed: 89 });
   const fineCount = ingestVoxelVolumeToGoldenSplats(volume, { superductThreshold: 0 }).splats.length;
   const ingested = ingestVoxelVolumeToGoldenSplats(volume, {
@@ -82,6 +157,13 @@ const codecState = computed(() => {
   return { volume, fineCount, ingested, packet, decodedSplats, codecMs };
 });
 
+const displayedPacket = computed(() => {
+  if (sceneType.value === 'golden_mirror' && liveMirrorPacket.value) {
+    return liveMirrorPacket.value;
+  }
+  return codecState.value.packet;
+});
+
 const activeSplats = computed(() => {
   if (tfApplyLearned.value && learnedSplatsOverride.value) {
     return learnedSplatsOverride.value;
@@ -89,8 +171,119 @@ const activeSplats = computed(() => {
   return codecState.value.decodedSplats;
 });
 
+function stopWebcam() {
+  if (webcamStream) {
+    for (const track of webcamStream.getTracks()) {
+      try { track.stop(); } catch {}
+    }
+    webcamStream = null;
+  }
+  if (webcamVideo) {
+    try {
+      webcamVideo.pause();
+      webcamVideo.srcObject = null;
+    } catch {}
+  }
+  webcamActive.value = false;
+  webcamStatus.value = 'Demo Reflection';
+}
+
+async function startWebcam() {
+  webcamError.value = '';
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    webcamStatus.value = 'Camera Unavailable (Demo)';
+    webcamError.value = 'Webcam API (navigator.mediaDevices.getUserMedia) is not available in this context.';
+    return;
+  }
+  stopWebcam();
+  webcamStatus.value = 'Starting Webcam...';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+      audio: false,
+    });
+    if (cancelled || sceneType.value !== 'golden_mirror') {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    if (!webcamVideo) {
+      webcamVideo = document.createElement('video');
+      webcamVideo.muted = true;
+      webcamVideo.playsInline = true;
+      webcamVideo.autoplay = true;
+    }
+    webcamStream = stream;
+    webcamVideo.srcObject = stream;
+    await webcamVideo.play();
+    webcamActive.value = true;
+    webcamStatus.value = 'Live Webcam';
+  } catch (err) {
+    webcamActive.value = false;
+    webcamStatus.value = 'Demo Reflection';
+    webcamError.value = err?.message || 'Camera access declined; using animated 1×N×M demo reflection.';
+  }
+}
+
+function selectScene(id) {
+  sceneType.value = id;
+  if (id === 'golden_mirror') {
+    autoOrbit.value = false;
+    camState.yaw = 0.14;
+    camState.pitch = 0.06;
+    camState.camDist = 4.65;
+    if (!webcamActive.value) {
+      startWebcam();
+    }
+  } else {
+    stopWebcam();
+    liveMirrorPacket.value = null;
+  }
+}
+
+function captureMirrorSlab(now) {
+  const grid = getMirrorGrid();
+  const cols = grid.cols;
+  const rows = grid.rows;
+  if (webcamActive.value && webcamVideo && webcamVideo.readyState >= 2 && webcamVideo.videoWidth > 0 && webcamVideo.videoHeight > 0) {
+    const capW = cols * 4;
+    const capH = rows * 4;
+    if (!captureCanvas) {
+      captureCanvas = document.createElement('canvas');
+      captureCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (captureCanvas.width !== capW || captureCanvas.height !== capH) {
+      captureCanvas.width = capW;
+      captureCanvas.height = capH;
+    }
+    const vw = webcamVideo.videoWidth;
+    const vh = webcamVideo.videoHeight;
+    const targetRatio = cols / rows;
+    const srcRatio = vw / vh;
+    let sw = vw;
+    let sh = vh;
+    let sx = 0;
+    let sy = 0;
+    if (srcRatio > targetRatio) {
+      sw = Math.round(vh * targetRatio);
+      sx = Math.floor((vw - sw) / 2);
+    } else if (srcRatio < targetRatio) {
+      sh = Math.round(vw / targetRatio);
+      sy = Math.floor((vh - sh) / 2);
+    }
+    captureCtx.drawImage(webcamVideo, sx, sy, sw, sh, 0, 0, capW, capH);
+    const imgData = captureCtx.getImageData(0, 0, capW, capH);
+    return voxelizeVideoFrameTo1xNxM(imgData.data, capW, capH, {
+      cols,
+      rows,
+      mirrorX: mirrorFlipX.value,
+    });
+  }
+  return generateMirrorDemoSlab({ cols, rows, phase: now * 0.0012 });
+}
+
 watch(codecState, async (next) => {
   learnedSplatsOverride.value = null;
+  liveMirrorPacket.value = null;
   if (!gpu) return;
   gpu.renderer.uploadDenseVoxels(next.volume);
   if (trainerInstance && tfStatus.value && tfApplyLearned.value) {
@@ -183,6 +376,8 @@ async function setupWebGPU() {
   let frames = 0;
   let lastFpsT = performance.now();
   let lastT = performance.now();
+  let lastMirrorUpdateT = 0;
+  let lastMirrorWireT = 0;
 
   const tick = (now) => {
     if (cancelled || !gpu) return;
@@ -201,8 +396,39 @@ async function setupWebGPU() {
     }
     rebuildBlitBindGroupIfNeeded();
 
-    const cam = buildIntegerOrbitCamera(camState);
     const vm = viewMode.value;
+    if (sceneType.value === 'golden_mirror' && now - lastMirrorUpdateT >= 33) {
+      lastMirrorUpdateT = now;
+      const slab = captureMirrorSlab(now);
+      latestMirrorSlab = slab;
+      renderer.uploadMirrorVoxels(slab);
+
+      const frameBase = mirrorFrameCache.value;
+      if (frameBase) {
+        const cubeSplats = buildMirrorCubeSplatsFromSlab(slab);
+        const combined = [...frameBase.frameSplats, ...cubeSplats];
+        latestMirrorSplats = combined;
+        if (!(tfApplyLearned.value && learnedSplatsOverride.value)) {
+          renderer.uploadSplats(combined);
+        }
+        if (vm === 4) {
+          patchMirrorVolumeFromSlab(frameBase.volume, slab);
+          renderer.uploadDenseVoxels(frameBase.volume);
+        }
+        if (typeof window !== 'undefined') {
+          window.__NUMERAK_MIRROR_VOXELS__ = encodeMirrorSlabToNetworkTensor(slab);
+        }
+        if (now - lastMirrorWireT >= 260) {
+          lastMirrorWireT = now;
+          liveMirrorPacket.value = encodeGoldenGaussianWire(
+            { splats: combined, rawVoxelBytes: frameBase.rawVoxelBytes },
+            { quantLevels: quantLevels.value, useH4Lattice: useH4.value }
+          );
+        }
+      }
+    }
+
+    const cam = buildIntegerOrbitCamera(camState);
     const isHybrid = vm === 5;
     const effBandRes = bandRes.value >= 64 ? 252 : bandRes.value;
 
@@ -274,6 +500,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  stopWebcam();
   teardownWebGPU();
 });
 
@@ -300,7 +527,10 @@ async function trainBidirectionalManifold() {
         };
       },
     });
-    const applied = await trainerInstance.applyToSplatCloud(codecState.value.decodedSplats, {
+    const inputSplats = (sceneType.value === 'golden_mirror' && latestMirrorSplats)
+      ? latestMirrorSplats
+      : codecState.value.decodedSplats;
+    const applied = await trainerInstance.applyToSplatCloud(inputSplats, {
       targetMode: tfTargetMode.value,
       strength: 1.0,
     });
@@ -309,7 +539,7 @@ async function trainBidirectionalManifold() {
     bellAmp.value = applied.bellAmp;
     bellDelta.value = applied.bellDelta ?? 0;
     tfApplyLearned.value = true;
-    if (viewMode.value === 5) viewMode.value = 0; // Switch to Pure Splat + Bell so user sees the surface smoothing directly!
+    if (viewMode.value === 5) viewMode.value = 0;
     gpu.renderer.uploadSplats(applied.splats);
     tfStatus.value = {
       progress: `Trained (${res.totalMs} ms)`,
@@ -402,10 +632,13 @@ function onWheel(e) {
       </div>
       <div class="ggs-badges">
         <span class="ggs-pill ggs-pill-gold">
-          Wire: {{ (codecState.packet.wireBytes / 1024).toFixed(2) }} KB ({{ codecState.packet.compressionRatio }}× vs {{ (codecState.packet.rawVoxelBytes / 1024).toFixed(0) }} KB Voxels)
+          Wire: {{ (displayedPacket.wireBytes / 1024).toFixed(2) }} KB ({{ displayedPacket.compressionRatio }}× vs {{ (displayedPacket.rawVoxelBytes / 1024).toFixed(0) }} KB Voxels)
         </span>
         <span class="ggs-pill ggs-pill-blue">
-          Splats: {{ codecState.packet.splatCount }} ({{ (codecState.fineCount / Math.max(1, codecState.packet.splatCount)).toFixed(2) }}× superducted)
+          Splats: {{ displayedPacket.splatCount }} ({{ (codecState.fineCount / Math.max(1, displayedPacket.splatCount)).toFixed(2) }}× superducted)
+        </span>
+        <span v-if="sceneType === 'golden_mirror'" class="ggs-pill ggs-pill-gold">
+          Mirror: {{ getMirrorGrid().label }} &middot; {{ webcamStatus }}
         </span>
         <span class="ggs-pill ggs-pill-green">Display: {{ liveFps }} FPS</span>
       </div>
@@ -422,11 +655,38 @@ function onWheel(e) {
             :key="sc.id"
             class="ggs-btn"
             :class="{ active: sceneType === sc.id }"
-            @click="sceneType = sc.id"
+            @click="selectScene(sc.id)"
           >
             {{ sc.label }}
           </button>
         </div>
+
+        <template v-if="sceneType === 'golden_mirror'">
+          <div class="ggs-sec-title">Golden Mirror Webcam &amp; 1×N×M Voxels</div>
+          <div class="ggs-btn-row">
+            <button
+              class="ggs-btn"
+              :class="{ active: webcamActive }"
+              @click="webcamActive ? stopWebcam() : startWebcam()"
+            >
+              {{ webcamActive ? 'Stop Webcam' : 'Start Webcam' }}
+            </button>
+            <button
+              v-for="mg in MIRROR_GRIDS"
+              :key="mg.id"
+              class="ggs-btn ggs-btn-mini"
+              :class="{ active: mirrorGridId === mg.id }"
+              @click="mirrorGridId = mg.id"
+            >
+              {{ mg.label }}
+            </button>
+          </div>
+          <label class="ggs-check">
+            <input v-model="mirrorFlipX" type="checkbox" />
+            <span>Horizontal Mirror Flip (1×N×M Cube Slab)</span>
+          </label>
+          <div v-if="webcamError" style="font-size: 0.7rem; color: #f2cc60;">{{ webcamError }}</div>
+        </template>
 
         <div class="ggs-sec-title">Render Pipeline Mode</div>
         <div class="ggs-btn-col">
@@ -488,7 +748,7 @@ function onWheel(e) {
           </button>
         </div>
         <label class="ggs-slider-row">
-          <span>Harmonic quantx Rungs (p = {{ quantLevels }}) &middot; {{ codecState.packet.bitsPerVoxel }} bpv</span>
+          <span>Harmonic quantx Rungs (p = {{ quantLevels }}) &middot; {{ displayedPacket.bitsPerVoxel }} bpv</span>
           <input v-model.number="quantLevels" type="range" min="6" max="64" step="2" />
         </label>
         <label class="ggs-slider-row">
@@ -552,7 +812,7 @@ function onWheel(e) {
         <div class="ggs-metrics-grid">
           <div class="ggs-card">
             <div class="ggs-card-label">Over-the-Wire Packet</div>
-            <div class="ggs-card-val">{{ (codecState.packet.wireBytes / 1024).toFixed(2) }} KB ({{ codecState.packet.compressionRatio }}×)</div>
+            <div class="ggs-card-val">{{ (displayedPacket.wireBytes / 1024).toFixed(2) }} KB ({{ displayedPacket.compressionRatio }}×)</div>
           </div>
           <div class="ggs-card">
             <div class="ggs-card-label">Ringing Golden-Bell</div>
@@ -580,7 +840,7 @@ function onWheel(e) {
             {{ tfStatus.progress }} &middot; Voted Bell: <strong>{{ tfStatus.presetName }}</strong>
           </div>
           <div class="ggs-token-strip">
-            <span v-for="(val, idx) in Array.from(codecState.packet.latentFeature16)" :key="idx" class="ggs-tok">
+            <span v-for="(val, idx) in Array.from(displayedPacket.latentFeature16)" :key="idx" class="ggs-tok">
               H[{{ idx }}]={{ val }}
             </span>
           </div>

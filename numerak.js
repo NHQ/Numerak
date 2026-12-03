@@ -145,6 +145,42 @@ export {
     packBidirDataset
 } from './deep_learning/GoldenBidirectionalTransformerWebGPU.js';
 export {
+    GoBoardFeaturesWebGPU,
+    GO_GPU_BOARD_WORDS,
+    GO_GPU_META_STRIDE
+} from './deep_learning/GoBoardFeaturesWebGPU.js';
+export {
+    QCSP_MAX_BOARD_N,
+    QCSP_MAX_CELLS,
+    QCSP_SHAPE_TABLE_SIZE,
+    GOLDEN_QCSP_CHECKPOINT_FORMAT,
+    DEFAULT_TILED_QCSP_CONFIG,
+    computeQcspChecksum,
+    encodeQcspShapeTableSparse,
+    decodeQcspShapeTableFromCheckpoint,
+    buildQcspCheckpoint,
+    generateGoldenAngleEndgames,
+    encode3x3Pattern16,
+    imprintGoldenAngleShapeTable,
+    trainQcspShapeTableFromGames,
+    GoTiledQCSPCPUInference,
+    GoTiledQCSPWebGPU
+} from './deep_learning/GoTiledQCSPWebGPU.js';
+export {
+    GLOG_Q12_TWO,
+    GLOG_Q12_256,
+    GLOG_Q12_4096,
+    WGSL_MWN_GLOG_ARITH,
+    glogQ12JS,
+    gexpQ12JS,
+    glogDivI32PreJS,
+    glogDivShlI32PreJS,
+    glogDivI32JS,
+    goldenExpPhi256GlogJS,
+    goldenExpPhi256PrepJS,
+    goldenExpPhi256FastJS
+} from './engine/wgsl_libs/mwn_glog_arith.js';
+export {
     GoldenDLHypervisor,
     makeStandardOptimAxes,
     makeMultiTaskLossAxes,
