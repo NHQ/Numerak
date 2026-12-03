@@ -187,6 +187,37 @@ export {
     makeSearchPolicyAxes
 } from './deep_learning/GoldenDLHypervisor.js';
 export {
+    GOLDEN_QCSP_SOLVER_FORMAT,
+    QCSP_GEN_MAX_AXES,
+    QCSP_GEN_MAX_CHANNELS,
+    QCSP_GEN_NUM_REGIMES,
+    QCSP_GEN_NUM_ACTIONS,
+    QCSP_GEN_HASH_SIZE,
+    QCSP_GEN_TABLE_WORDS,
+    QCSP_ACTION_STAY,
+    QCSP_ACTION_LOCAL_STEP,
+    QCSP_ACTION_LOCAL_MULTI,
+    QCSP_ACTION_CONTINUE_VEL,
+    QCSP_ACTION_REVERSE_DIR,
+    QCSP_ACTION_DRAMATIC_JUMP,
+    QCSP_ACTION_ELITE_BRANCH,
+    QCSP_ACTION_SWITCH_NET,
+    QCSP_ACTION_NAMES,
+    DEFAULT_QCSP_SOLVER_CONFIG,
+    encodePairKey24,
+    encodeSeqKey24,
+    encodeTrajectoryRegime6,
+    flipAdversarialRegime6,
+    lookupGeneralHashBiasJS,
+    upsertGeneralHashEntryJS,
+    encodeGeneralHashSparse,
+    decodeGeneralHashSparse,
+    computeGeneralQcspChecksum,
+    GoldenQCSPSolverCPU,
+    GoldenQCSPSolverWebGPU,
+    GoldenQCSPHypervisor
+} from './deep_learning/GoldenQCSPSolver.js';
+export {
     IDEAL_FORM_GRID_SIZE,
     IDEAL_FORM_TOKENS,
     IDEAL_FORM_GRID_SIZE_7,

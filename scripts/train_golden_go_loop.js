@@ -58,6 +58,7 @@ import {
     makeMultiTaskLossAxes,
     makeSearchPolicyAxes
 } from '../deep_learning/GoldenDLHypervisor.js';
+import { GoldenQCSPHypervisor } from '../deep_learning/GoldenQCSPSolver.js';
 import {
     BLACK,
     WHITE,
@@ -151,6 +152,7 @@ function parseArgs(argv) {
         arenaSims19: 32,
         qcspCohort: 4,
         useHypervisor: true,
+        hypervisorMode: 'qcsp', // 'qcsp' | 'csp' | 'off'
         gtpCmd: '',
         tryPachi: false,
         gtpPairs: 1,
@@ -191,7 +193,8 @@ function parseArgs(argv) {
                 '  --arena-sims9 <N>    Arena MCTS sims/move on 9x9 (default: 36)',
                 '  --arena-sims19 <N>   Arena MCTS sims/move on 19x19 (default: 32)',
                 '  --qcsp-cohort <N>    Parallel QCSP challenger cohort size per era in --arch qcsp (default: 4)',
-                '  --no-hypervisor      Disable GoldenDLHypervisor CSP metaparameter tuning',
+                '  --hypervisor <mode>  Hypervisor backend: qcsp | csp | off (default: qcsp)',
+                '  --no-hypervisor      Disable hypervisor metaparameter tuning (alias for --hypervisor off)',
                 '  --pachi              Optionally play benchmark games against local Pachi if installed',
                 '  --gtp <cmd>          Optional custom GTP v2 challenger command (non-fatal if unavailable)',
                 '  --gtp-pairs <N>      Color-balanced GTP challenger pairs when enabled (default: 1)',
@@ -229,8 +232,16 @@ function parseArgs(argv) {
         else if (a === '--arena-sims9') opts.arenaSims9 = Math.max(12, nextInt());
         else if (a === '--arena-sims19') opts.arenaSims19 = Math.max(12, nextInt());
         else if (a === '--qcsp-cohort') opts.qcspCohort = Math.max(1, Math.min(8, nextInt()));
-        else if (a === '--no-hypervisor') opts.useHypervisor = false;
-        else if (a === '--pachi') opts.tryPachi = true;
+        else if (a === '--hypervisor') {
+            const v = String(argv[++i] || '').toLowerCase();
+            if (v === 'qcsp' || v === 'csp' || v === 'off') {
+                opts.hypervisorMode = v;
+                opts.useHypervisor = v !== 'off';
+            }
+        } else if (a === '--no-hypervisor') {
+            opts.useHypervisor = false;
+            opts.hypervisorMode = 'off';
+        } else if (a === '--pachi') opts.tryPachi = true;
         else if (a === '--gtp') opts.gtpCmd = String(argv[++i] || '');
         else if (a === '--gtp-pairs') opts.gtpPairs = Math.max(1, nextInt());
         else if (a === '--gtp-board') opts.gtpBoard = Number.parseInt(argv[++i], 10) || 9;
@@ -301,7 +312,7 @@ function shouldSampleBalancedPly(ply, stride) {
     return (ply % stride) === (Math.trunc(ply / stride) & 1);
 }
 
-function buildSharedHypervisor(seed = 2026) {
+function buildSharedHypervisor(seed = 2026, mode = 'qcsp') {
     const axes = [
         ...makeStandardOptimAxes({
             includeArchitecture: [
@@ -313,15 +324,16 @@ function buildSharedHypervisor(seed = 2026) {
         ...makeSearchPolicyAxes()
     ];
 
+    const Cls = mode === 'csp' ? GoldenDLHypervisor : GoldenQCSPHypervisor;
     if (fs.existsSync(HYPERVISOR_STATE_PATH)) {
         try {
             const saved = JSON.parse(fs.readFileSync(HYPERVISOR_STATE_PATH, 'utf8'));
-            return GoldenDLHypervisor.fromState(saved, { axes, seed });
+            return Cls.fromState(saved, { axes, seed });
         } catch {
-            // Fallback cleanly to fresh hypervisor if state file was corrupted
+            // Fallback cleanly to fresh hypervisor if state file format changed or was corrupted
         }
     }
-    return new GoldenDLHypervisor({ axes, seed });
+    return new Cls({ axes, seed });
 }
 
 function saveHypervisorState(hypervisor) {
@@ -1480,7 +1492,7 @@ async function trainAndGateArchitecture({
     };
 }
 
-function buildQcspHypervisor(seed = 2026) {
+function buildQcspHypervisor(seed = 2026, mode = 'qcsp') {
     const axes = [
         {
             name: 'species',
@@ -1676,15 +1688,16 @@ function buildQcspHypervisor(seed = 2026) {
         }
     ];
 
+    const Cls = mode === 'csp' ? GoldenDLHypervisor : GoldenQCSPHypervisor;
     if (fs.existsSync(QCSP_HYPERVISOR_STATE_PATH)) {
         try {
             const saved = JSON.parse(fs.readFileSync(QCSP_HYPERVISOR_STATE_PATH, 'utf8'));
-            return GoldenDLHypervisor.fromState(saved, { axes, seed });
+            return Cls.fromState(saved, { axes, seed });
         } catch {
             // Fallback cleanly to fresh QCSP hypervisor state
         }
     }
-    return new GoldenDLHypervisor({ axes, seed });
+    return new Cls({ axes, seed });
 }
 
 function choicesFromQcspCheckpoint(hv, ckpt) {
@@ -1915,7 +1928,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
     }
     const anchorEng = await GoTiledQCSPWebGPU.fromCheckpoint(device, anchorCkpt, null, { maxEvalChunk: 256 });
     const anchorMctsOpts = qcspMctsOptsFromMeta(anchorCkpt.meta);
-    const qcspHypervisor = opts.useHypervisor ? buildQcspHypervisor(opts.seed ^ 0x51C5) : null;
+    const qcspHypervisor = opts.useHypervisor ? buildQcspHypervisor(opts.seed ^ 0x51C5, opts.hypervisorMode) : null;
     const cohortSize = qcspHypervisor ? Math.max(1, opts.qcspCohort | 0) : 1;
     const chalEngs = [];
     for (let k = 0; k < cohortSize; k++) {
@@ -1924,8 +1937,9 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
     let incChoices = qcspHypervisor ? choicesFromQcspCheckpoint(qcspHypervisor, incCkpt) : null;
 
     if (qcspHypervisor) {
+        const hvLabel = opts.hypervisorMode === 'csp' ? 'GoldenDLHypervisor' : 'GoldenQCSPHypervisor (Self-Tuning RL)';
         console.log(
-            `[QCSP Hypervisor] Active GoldenDLHypervisor (${qcspHypervisor.axes.length} axes, cohort K=${cohortSize}, ` +
+            `[QCSP Hypervisor] Active ${hvLabel} (${qcspHypervisor.axes.length} axes, cohort K=${cohortSize}, ` +
             `anchor=Gen ${anchorCkpt.meta?.generation ?? 1} [${anchorCkpt.checksum}]): ` +
             `${qcspHypervisor.trialRows.length} prior trials loaded from ${QCSP_HYPERVISOR_STATE_PATH}`
         );
@@ -2484,11 +2498,14 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
     for (const ce of chalEngs) ce.destroy();
     anchorEng.destroy();
     incEng.destroy();
+    if (qcspHypervisor && typeof qcspHypervisor.destroy === 'function') qcspHypervisor.destroy();
     if (gtpClient) await gtpClient.quit();
+    const fWs = incCkpt.weightStats || {};
     console.log(
         `\n=== QCSP-Only Parallel-Cohort Self-Play Complete (${opts.gens} eras, ${totalCandidatesEvaluated} candidates in ${totalSec} s) ===\n` +
         `  Active Gen ${finalGen} [checksum=${incCkpt.checksum}] | Promotions=${promotions}/${opts.gens} | ` +
-        `Active 3x3 Patterns=${incCkpt.weightStats?.nonZeroWeights ?? 0}/65536 | ` +
+        `Active Patterns=${fWs.nonZeroWeights ?? 0}/${fWs.totalWeights ?? 65536}` +
+        `${fWs.diamond12Active !== undefined ? ` (3x3=${fWs.base3x3Active}, ph=${fWs.phase3x3Active}, 12pt=${fWs.diamond12Active})` : ''} | ` +
         `Self-Play Games=${totalSelfPlayGames} | Arena Games=${totalArenaGamesAll}`
     );
 }
@@ -2512,7 +2529,7 @@ async function runLoop() {
         `sims(9/13/19)=${opts.sims9}/${opts.sims13}/${opts.sims19} | batchLeaves=${opts.batchLeaves} | ` +
         `arenaPairs(9/19)=${opts.arenaPairs9}/${opts.arenaPairs19}` +
         (opts.arch === 'qcsp' ? ` | qcspCohort=${opts.qcspCohort}` : '') +
-        ` | hypervisor=${opts.useHypervisor ? 'on' : 'off'}`
+        ` | hypervisor=${opts.useHypervisor ? opts.hypervisorMode : 'off'}`
     );
 
     const runtime = await getOrInitRuntime();
@@ -2544,10 +2561,13 @@ async function runLoop() {
         return;
     }
 
-    const hypervisor = opts.useHypervisor ? buildSharedHypervisor(opts.seed) : null;
+    const hypervisor = opts.useHypervisor ? buildSharedHypervisor(opts.seed, opts.hypervisorMode) : null;
     if (hypervisor) {
+        const hvLabel = opts.hypervisorMode === 'csp'
+            ? 'GoldenDLHypervisor (GoldenDynamicBoardCSP)'
+            : 'GoldenQCSPHypervisor (Self-Tuning RL QCSP)';
         console.log(
-            `[Hypervisor] Active GoldenDLHypervisor (GoldenDynamicBoardCSP): ` +
+            `[Hypervisor] Active ${hvLabel}: ` +
             `${hypervisor.trialRows.length} prior trials loaded from ${HYPERVISOR_STATE_PATH}`
         );
     }
