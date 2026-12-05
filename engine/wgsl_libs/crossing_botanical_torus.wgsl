@@ -114,8 +114,8 @@ fn evalTorusLocal(
     let ang: f32 = torsionKappa * u.y;
     let ca: f32 = cos(ang);
     let sa: f32 = sin(ang);
-    let coilAmp: f32 = (0.06 * torsionKappa) / (1.0 + abs(torsionKappa));
-    let coilFreq: f32 = 2.4;
+    let coilAmp: f32 = (0.072 * torsionKappa) / (1.0 + 0.55 * abs(torsionKappa));
+    let coilFreq: f32 = 9.6;
     wx = u.x * ca - u.z * sa + coilAmp * (cos(coilFreq * u.y) - 1.0);
     wz = u.x * sa + u.z * ca + coilAmp * sin(coilFreq * u.y);
   }
@@ -219,8 +219,8 @@ fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f
 
   let sectorCenterRad: f32 = node.sectorSpan.x;
   let sectorHalfRad: f32 = node.sectorSpan.y;
-  let rhoN: f32 = sqrt(uN.x * uN.x + uN.z * uN.z + 1e-12);
-  let wAz: f32 = rhoN * cos(sectorHalfRad) - (uN.x * cos(sectorCenterRad) + uN.z * sin(sectorCenterRad));
+  let rhoN: f32 = sqrt(uTw.x * uTw.x + uTw.z * uTw.z + 1e-12);
+  let wAz: f32 = rhoN * cos(sectorHalfRad) - (uTw.x * cos(sectorCenterRad) + uTw.z * sin(sectorCenterRad));
   let wAx: f32 = smaxTau(spanMin - uN.y, uN.y - spanMax, 0.015);
 
   fieldVal = smaxTau(smaxTau(fieldVal, wAz, 0.012), wAx, 0.012);

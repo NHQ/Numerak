@@ -136,16 +136,22 @@ function makeOrbitCamera(baseCamera, angleRad, width, height) {
   return buildCameraFromPose(pos, target, [0, 1, 0], fovDeg, width, height);
 }
 
-function applyCloseupCamera(baseCamera, width, height) {
-  const basePos = baseCamera?.camPos || baseCamera?.pos || baseCamera?.eye || [0, 0.35, 3.1];
-  const baseTarget = baseCamera?.lookAt || baseCamera?.target || [0, 0.25, 0];
+function applyCloseupCamera(baseCamera, width, height, focusScene = null) {
+  if (focusScene?.cupAnchor?.anchorPos) {
+    const ap = focusScene.cupAnchor.anchorPos;
+    const target = [ap[0], ap[1] + 0.14, ap[2]];
+    const pos = [ap[0] + 0.18, ap[1] + 0.24, ap[2] + 1.38];
+    return buildCameraFromPose(pos, target, [0, 1, 0], 38, width, height);
+  }
+  const basePos = baseCamera?.camPos || baseCamera?.pos || baseCamera?.eye || [0, 0.44, 3.65];
+  const baseTarget = baseCamera?.lookAt || baseCamera?.target || [0, 0.40, 0];
   const target = [baseTarget[0], baseTarget[1] + 0.12, baseTarget[2]];
   const pos = [
-    target[0] + (basePos[0] - target[0]) * 0.52,
-    target[1] + (basePos[1] - target[1]) * 0.65,
-    target[2] + (basePos[2] - target[2]) * 0.52
+    target[0] + (basePos[0] - target[0]) * 0.50,
+    target[1] + (basePos[1] - target[1]) * 0.60,
+    target[2] + (basePos[2] - target[2]) * 0.50
   ];
-  const fovDeg = (baseCamera?.fovDeg ?? 42) * 0.88;
+  const fovDeg = (baseCamera?.fovDeg ?? 44) * 0.86;
   return buildCameraFromPose(pos, target, [0, 1, 0], fovDeg, width, height);
 }
 
@@ -850,9 +856,6 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
 
     const instances = args.instances > 1 ? buildInstanceRing(args.instances) : null;
     const baseCam = createDefaultBotanicalCamera({ width: args.width, height: args.height });
-    const camera = args.closeup
-      ? applyCloseupCamera(baseCam, args.width, args.height)
-      : baseCam;
 
     const targetList = [];
     if (args.latent) {
@@ -881,6 +884,9 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
 
     for (let idx = 0; idx < targetList.length; idx++) {
       const { stem, scene, z6 } = targetList[idx];
+      const camera = args.closeup
+        ? applyCloseupCamera(baseCam, args.width, args.height, scene)
+        : baseCam;
       const commonOpts = {
         width: args.width,
         height: args.height,
@@ -932,11 +938,20 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
 
       if (idx === 0) {
         if (renderer.backend === 'webgpu') {
-          const cpuRef = renderBotanicalSceneCpu(scene, camera, {
+          const probeW = Math.min(args.width, 128);
+          const probeH = Math.min(args.height, 128);
+          const probeOpts = {
             ...commonOpts,
+            width: probeW,
+            height: probeH,
             diaphanous: primaryDiaph
-          });
-          psnrCpuGpuDb = computeRgbaPsnrDb(primaryFrame.rgba, cpuRef.rgba);
+          };
+          const gpuProbe =
+            probeW === args.width && probeH === args.height
+              ? primaryFrame
+              : await renderer.render(scene, camera, probeOpts);
+          const cpuRef = renderBotanicalSceneCpu(scene, camera, probeOpts);
+          psnrCpuGpuDb = computeRgbaPsnrDb(gpuProbe.rgba, cpuRef.rgba);
         } else {
           psnrCpuGpuDb = 99.0;
         }
@@ -1006,9 +1021,12 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
       const zStart = [0.12, 0.08, 0.15, 0.55, 0.04, 0.04];
       const zEnd = args.latent ?? [0.94, 0.90, 0.90, 0.85, 0.95, 0.96];
       const trajectory = interpolateLatentTrajectory(generator, zStart, zEnd, args.morphStrip);
+      const morphCamera = args.closeup
+        ? applyCloseupCamera(baseCam, args.width, args.height, trajectory[trajectory.length - 1]?.scene)
+        : baseCam;
       const morphFrames = [];
       for (const step of trajectory) {
-        const res = await renderer.render(step.scene, camera, {
+        const res = await renderer.render(step.scene, morphCamera, {
           width: args.width,
           height: args.height,
           cutaway: args.cutaway,
