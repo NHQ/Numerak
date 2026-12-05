@@ -8,6 +8,7 @@
  */
 
 import { GoldenIntRNG } from './GoldenCSP.js';
+import { GoBoardFeaturesWebGPU } from './GoBoardFeaturesWebGPU.js';
 
 export const EMPTY = 0;
 export const BLACK = 1;
@@ -1286,8 +1287,8 @@ export class GoldenGoMCTS {
         };
     }
 
-    _buildPriors(board, gnnLogits = null, historySet = null, outHeatmap = null) {
-        const tacScores = board.scoreTacticalMoves(historySet);
+    _buildPriors(board, gnnLogits = null, historySet = null, outHeatmap = null, precomputedTacScores = null) {
+        const tacScores = precomputedTacScores || board.scoreTacticalMoves(historySet);
         const numA = board.numCells + 1;
         const cands = [];
 
@@ -1372,17 +1373,19 @@ export class GoldenGoMCTS {
         }));
     }
 
-    _heuristicLeafValue(board) {
+    _heuristicLeafValue(board, precomputedBouzyScore = null) {
         // Pure-integer smooth rational saturation of 2-hop Bouzy influence into (-512, +512)
         // Never hard-clips: preserves move discrimination even in large leads or deficits
-        const pos = board.evaluatePositionHalfPts();
+        const pos = (precomputedBouzyScore !== null && precomputedBouzyScore !== undefined)
+            ? precomputedBouzyScore
+            : board.evaluatePositionHalfPts();
         const pov = board.toPlay === BLACK ? pos : -pos;
         const knee = board.N >= 19 ? 56 : (board.N >= 9 ? 32 : 16);
         return Math.trunc((pov * 512) / (Math.abs(pov) + knee)) | 0;
     }
 
-    _combineLeafValue(board, gnnValRaw) {
-        const posVal = this._heuristicLeafValue(board);
+    _combineLeafValue(board, gnnValRaw, precomputedBouzyScore = null) {
+        const posVal = this._heuristicLeafValue(board, precomputedBouzyScore);
         if (!this.gnn || this.gnnValueWeight <= 0) return posVal;
         const gv = Math.max(-512, Math.min(512, gnnValRaw)) | 0;
         return Math.trunc((gv * this.gnnValueWeight + posVal * 4) / (this.gnnValueWeight + 4));
@@ -1584,20 +1587,31 @@ export class GoldenGoMCTS {
             }
 
             // Deduplicate unique unexpanded leaves before batched Metal GPU evaluation
-            const toEval = [];
+            const toEvalBoards = [];
             const leafToEvalIdx = new Map();
             for (let i = 0; i < pendingLeaves.length; i++) {
                 const lf = pendingLeaves[i].leaf;
                 if (!lf.terminal && !lf.expanded && !leafToEvalIdx.has(lf)) {
-                    leafToEvalIdx.set(lf, toEval.length);
-                    if (this.gnn) toEval.push(extractGoNxNGraphSample(pendingLeaves[i].simBoard));
-                    else toEval.push(null);
+                    leafToEvalIdx.set(lf, toEvalBoards.length);
+                    toEvalBoards.push(pendingLeaves[i].simBoard);
                 }
             }
 
             let batchEv = null;
-            if (this.gnn && toEval.length > 0) {
-                batchEv = await this.gnn.inferBatch(toEval);
+            let gpuTacList = null;
+            let gpuBouzyScores = null;
+            if (this.gnn && toEvalBoards.length > 0) {
+                let toEvalSamples;
+                if (this.gnn.device && toEvalBoards.length >= 2) {
+                    const gpuFeat = GoBoardFeaturesWebGPU.getForDevice(this.gnn.device);
+                    const extracted = await gpuFeat.extractAndScoreBatch(toEvalBoards);
+                    toEvalSamples = extracted.samples;
+                    gpuTacList = extracted.tacScoresList;
+                    gpuBouzyScores = extracted.bouzyScores;
+                } else {
+                    toEvalSamples = toEvalBoards.map((bd) => extractGoNxNGraphSample(bd));
+                }
+                batchEv = await this.gnn.inferBatch(toEvalSamples);
                 gpuBatches++;
             }
 
@@ -1613,8 +1627,10 @@ export class GoldenGoMCTS {
                     const eIdx = leafToEvalIdx.get(leaf);
                     if (batchEv && eIdx !== undefined) {
                         const logits = batchEv.polLogitsFlat.subarray(eIdx * numA, (eIdx + 1) * numA);
-                        leafVal = this._combineLeafValue(simBoard, batchEv.valPreds[eIdx]);
-                        const priors = this._buildPriors(simBoard, logits);
+                        const bScore = gpuBouzyScores ? gpuBouzyScores[eIdx] : null;
+                        const tacScores = gpuTacList ? gpuTacList[eIdx] : null;
+                        leafVal = this._combineLeafValue(simBoard, batchEv.valPreds[eIdx], bScore);
+                        const priors = this._buildPriors(simBoard, logits, null, null, tacScores);
                         leaf.children = priors.map((p) => ({
                             move: p.move,
                             prior: p.prior,
@@ -1953,15 +1969,31 @@ export async function runConcurrentBatchedGoGames(N, matchSpecs, {
 
         // Batch-evaluate all unexpanded roots per engine in ONE GPU call each
         for (const [engine, sts] of needRootByEngine.entries()) {
-            const samples = sts.map((st) => extractGoNxNGraphSample(st.board, { historySet: st.history }));
+            let samples;
+            let gpuTacList = null;
+            let gpuBouzyScores = null;
+            if (engine.device && sts.length >= 2) {
+                const gpuFeat = GoBoardFeaturesWebGPU.getForDevice(engine.device);
+                const extracted = await gpuFeat.extractAndScoreBatch(
+                    sts.map((st) => ({ board: st.board, historySet: st.history })),
+                    { refineLadders: true, enforceSuperko: true }
+                );
+                samples = extracted.samples;
+                gpuTacList = extracted.tacScoresList;
+                gpuBouzyScores = extracted.bouzyScores;
+            } else {
+                samples = sts.map((st) => extractGoNxNGraphSample(st.board, { historySet: st.history }));
+            }
             const ev = await evalEngineBatch(engine, samples);
             for (let i = 0; i < sts.length; i++) {
                 const st = sts[i];
                 const mcts = st.agents[st.board.toPlay].mcts;
                 const r = mcts._makeNode(st.board.toPlay);
                 const logits = ev.polLogitsFlat.subarray(i * numA, (i + 1) * numA);
-                const rVal = mcts._combineLeafValue(st.board, ev.valPreds[i]);
-                const priors = mcts._buildPriors(st.board, logits, st.history);
+                const bScore = gpuBouzyScores ? gpuBouzyScores[i] : null;
+                const tacScores = gpuTacList ? gpuTacList[i] : null;
+                const rVal = mcts._combineLeafValue(st.board, ev.valPreds[i], bScore);
+                const priors = mcts._buildPriors(st.board, logits, st.history, null, tacScores);
                 r.children = priors.map((p) => ({
                     move: p.move,
                     prior: p.prior,
@@ -2031,7 +2063,7 @@ export async function runConcurrentBatchedGoGames(N, matchSpecs, {
         }
 
         // 3. Evaluate ALL pending leaves for each engine in ONE SINGLE GPU batch
-        const applyWaveResults = (waveObj, leafToEvalIdx, batchEv) => {
+        const applyWaveResults = (waveObj, leafToEvalIdx, batchEv, gpuTacList = null, gpuBouzyScores = null) => {
             const { st, mcts, curBatch, pendingLeaves } = waveObj;
             const cachedLeafVals = new Map();
             for (let i = 0; i < pendingLeaves.length; i++) {
@@ -2045,8 +2077,10 @@ export async function runConcurrentBatchedGoGames(N, matchSpecs, {
                     const eIdx = leafToEvalIdx ? leafToEvalIdx.get(leaf) : undefined;
                     if (batchEv && eIdx !== undefined) {
                         const logits = batchEv.polLogitsFlat.subarray(eIdx * numA, (eIdx + 1) * numA);
-                        leafVal = mcts._combineLeafValue(simBoard, batchEv.valPreds[eIdx]);
-                        const priors = mcts._buildPriors(simBoard, logits);
+                        const bScore = gpuBouzyScores ? gpuBouzyScores[eIdx] : null;
+                        const tacScores = gpuTacList ? gpuTacList[eIdx] : null;
+                        leafVal = mcts._combineLeafValue(simBoard, batchEv.valPreds[eIdx], bScore);
+                        const priors = mcts._buildPriors(simBoard, logits, null, null, tacScores);
                         leaf.children = priors.map((p) => ({
                             move: p.move,
                             prior: p.prior,
@@ -2092,20 +2126,35 @@ export async function runConcurrentBatchedGoGames(N, matchSpecs, {
         };
 
         for (const [engine, waves] of wavesByEngine.entries()) {
-            const toEval = [];
+            const toEvalBoards = [];
             const leafToEvalIdx = new Map();
             for (const w of waves) {
                 for (const item of w.pendingLeaves) {
                     const lf = item.leaf;
                     if (!lf.terminal && !lf.expanded && !leafToEvalIdx.has(lf)) {
-                        leafToEvalIdx.set(lf, toEval.length);
-                        toEval.push(extractGoNxNGraphSample(item.simBoard));
+                        leafToEvalIdx.set(lf, toEvalBoards.length);
+                        toEvalBoards.push(item.simBoard);
                     }
                 }
             }
-            const batchEv = toEval.length > 0 ? await evalEngineBatch(engine, toEval) : null;
+            let batchEv = null;
+            let gpuTacList = null;
+            let gpuBouzyScores = null;
+            if (toEvalBoards.length > 0) {
+                let toEvalSamples;
+                if (engine.device && toEvalBoards.length >= 2) {
+                    const gpuFeat = GoBoardFeaturesWebGPU.getForDevice(engine.device);
+                    const extracted = await gpuFeat.extractAndScoreBatch(toEvalBoards);
+                    toEvalSamples = extracted.samples;
+                    gpuTacList = extracted.tacScoresList;
+                    gpuBouzyScores = extracted.bouzyScores;
+                } else {
+                    toEvalSamples = toEvalBoards.map((bd) => extractGoNxNGraphSample(bd));
+                }
+                batchEv = await evalEngineBatch(engine, toEvalSamples);
+            }
             for (const w of waves) {
-                applyWaveResults(w, leafToEvalIdx, batchEv);
+                applyWaveResults(w, leafToEvalIdx, batchEv, gpuTacList, gpuBouzyScores);
             }
         }
         for (const w of heurWaves) {
@@ -2114,8 +2163,75 @@ export async function runConcurrentBatchedGoGames(N, matchSpecs, {
     }
 
     // 4. Clean tight tactical completion for any games that reached activePliesCap before double-pass
+    //    When a WebGPU device is available, advance all finishing boards in lockstep on GPU.
+    let sharedGpuDevice = null;
     for (const st of states) {
-        if (st.phase === 'finish') {
+        const bDev = st.agents[BLACK]?.cfg?.engine?.device;
+        const wDev = st.agents[WHITE]?.cfg?.engine?.device;
+        if (bDev) { sharedGpuDevice = bDev; break; }
+        if (wDev) { sharedGpuDevice = wDev; break; }
+    }
+    const finishing = states.filter((st) => st.phase === 'finish');
+    if (sharedGpuDevice && finishing.length >= 4) {
+        const gpuFeat = GoBoardFeaturesWebGPU.getForDevice(sharedGpuDevice);
+        const finPlies = new Int32Array(finishing.length);
+        while (true) {
+            const batchIdx = [];
+            const batchBoards = [];
+            for (let i = 0; i < finishing.length; i++) {
+                const st = finishing[i];
+                if (st.phase === 'finish' && st.board.consecutivePasses < 2 && finPlies[i] < st.maxFinishPlies) {
+                    batchIdx.push(i);
+                    batchBoards.push(st.board);
+                } else {
+                    st.phase = 'done';
+                }
+            }
+            if (batchBoards.length === 0) break;
+
+            if (batchBoards.length >= 4) {
+                const { tacScoresList } = await gpuFeat.extractAndScoreBatch(batchBoards, {
+                    refineLadders: true,
+                    enforceSuperko: false
+                });
+                for (let k = 0; k < batchIdx.length; k++) {
+                    const st = finishing[batchIdx[k]];
+                    const scores = tacScoresList[k];
+                    // Pick highest-scoring Superko-legal move (exact match to selectTightHeuristicMove)
+                    let played = -1;
+                    for (let attempt = 0; attempt < 4; attempt++) {
+                        let bestM = st.board.passMove;
+                        let bestS = -2000000;
+                        for (let m = 0; m < numA; m++) {
+                            if (scores[m] > bestS) { bestS = scores[m]; bestM = m; }
+                        }
+                        const undo = st.board.playMove(bestM, st.history);
+                        if (undo) { played = bestM; break; }
+                        scores[bestM] = -2000000;
+                    }
+                    if (played < 0) {
+                        played = st.board.passMove;
+                        st.board.playMove(played, st.history);
+                    }
+                    st.moves.push(played);
+                    finPlies[batchIdx[k]]++;
+                }
+            } else {
+                for (let k = 0; k < batchIdx.length; k++) {
+                    const st = finishing[batchIdx[k]];
+                    let mv = st.board.selectTightHeuristicMove(null, st.history, 1);
+                    let undo = st.board.playMove(mv, st.history);
+                    if (!undo) {
+                        mv = st.board.passMove;
+                        st.board.playMove(mv, st.history);
+                    }
+                    st.moves.push(mv);
+                    finPlies[batchIdx[k]]++;
+                }
+            }
+        }
+    } else {
+        for (const st of finishing) {
             let fin = 0;
             while (st.board.consecutivePasses < 2 && fin < st.maxFinishPlies) {
                 let mv = st.board.selectTightHeuristicMove(null, st.history, 1);
