@@ -150,6 +150,9 @@ function parseArgs(argv) {
         arenaPairs19: 1,
         arenaSims9: 36,
         arenaSims19: 32,
+        hofCount: 4,
+        hofPairs9: 2,
+        hofPairs19: 1,
         qcspCohort: 4,
         useHypervisor: true,
         hypervisorMode: 'qcsp', // 'qcsp' | 'csp' | 'off'
@@ -192,6 +195,9 @@ function parseArgs(argv) {
                 '  --arena-pairs19 <N>  Color-balanced Arena pairs on 19x19 (default: 1)',
                 '  --arena-sims9 <N>    Arena MCTS sims/move on 9x9 (default: 36)',
                 '  --arena-sims19 <N>   Arena MCTS sims/move on 19x19 (default: 32)',
+                '  --hof-count <N>      Previous title holders in anti-regression gauntlet (default: 4, 0=off)',
+                '  --hof-pairs9 <N>     Color-balanced gauntlet pairs per title holder on 9x9/13x13 (default: 2)',
+                '  --hof-pairs19 <N>    Color-balanced gauntlet pairs per title holder on 19x19 (default: 1)',
                 '  --qcsp-cohort <N>    Parallel QCSP challenger cohort size per era in --arch qcsp (default: 4)',
                 '  --hypervisor <mode>  Hypervisor backend: qcsp | csp | off (default: qcsp)',
                 '  --no-hypervisor      Disable hypervisor metaparameter tuning (alias for --hypervisor off)',
@@ -200,7 +206,7 @@ function parseArgs(argv) {
                 '  --gtp-pairs <N>      Color-balanced GTP challenger pairs when enabled (default: 1)',
                 '  --gtp-board <N>      Board size for optional GTP challenger (default: 9)',
                 '  --force-promote      Promote Challenger even if Arena Gate ties/rejects',
-                '  --benchmark-only     In --arch qcsp mode, run Arena benchmarks without writing replay/logs',
+                '  --benchmark-only     Run read-only Arena + Previous Title Holder Gauntlet without saving',
                 '  --seed <N>           Explicit base RNG seed (default: time-derived)'
             ].join('\n'));
             process.exit(0);
@@ -231,6 +237,9 @@ function parseArgs(argv) {
         else if (a === '--arena-pairs19') opts.arenaPairs19 = Math.max(0, nextInt());
         else if (a === '--arena-sims9') opts.arenaSims9 = Math.max(12, nextInt());
         else if (a === '--arena-sims19') opts.arenaSims19 = Math.max(12, nextInt());
+        else if (a === '--hof-count') opts.hofCount = Math.max(0, Math.min(8, nextInt()));
+        else if (a === '--hof-pairs9') opts.hofPairs9 = Math.max(0, Math.min(8, nextInt()));
+        else if (a === '--hof-pairs19') opts.hofPairs19 = Math.max(0, Math.min(6, nextInt()));
         else if (a === '--qcsp-cohort') opts.qcspCohort = Math.max(1, Math.min(8, nextInt()));
         else if (a === '--hypervisor') {
             const v = String(argv[++i] || '').toLowerCase();
@@ -852,6 +861,458 @@ async function runConcurrentCohortScreening(N, incEngine, incMctsOpts, challenge
     };
 }
 
+/**
+ * Discovers archived previous title-holder checkpoints for `archKey` in `models/go/history/`.
+ * Prefers exact lineage ancestors referenced in `incumbentCkpt.meta.promotionHistory`
+ * (`prevChecksum` matches) when multiple archives exist for the same generation, and strictly
+ * excludes the current incumbent (`gen >= curGen` or matching `incumbentCkpt.checksum`).
+ */
+function discoverArchivedTitleHolders(archKey, incumbentCkpt) {
+    if (!fs.existsSync(HISTORY_DIR) || !ARCH_FILES[archKey]) return [];
+    const baseName = ARCH_FILES[archKey].baseName;
+    const curGen = incumbentCkpt?.meta?.generation ?? 0;
+    const curChecksum = incumbentCkpt?.checksum || '';
+
+    const lineageChecksums = new Set();
+    const promoHist = Array.isArray(incumbentCkpt?.meta?.promotionHistory)
+        ? incumbentCkpt.meta.promotionHistory
+        : [];
+    for (const entry of promoHist) {
+        if (entry?.prevChecksum && entry.prevChecksum !== curChecksum) {
+            lineageChecksums.add(entry.prevChecksum);
+        }
+    }
+
+    const primaryRe = new RegExp(`^${baseName}_gen_(\\d+)_([0-9a-f]+)\\.json$`, 'i');
+    const legacyGnnRe = /^gen_(\d+)_([0-9a-f]+)\.json$/i;
+    const byGen = new Map();
+
+    for (const fname of fs.readdirSync(HISTORY_DIR)) {
+        let m = primaryRe.exec(fname);
+        let isLegacy = false;
+        if (!m && archKey === 'gnn') {
+            m = legacyGnnRe.exec(fname);
+            isLegacy = Boolean(m);
+        }
+        if (!m) continue;
+
+        const gen = Number.parseInt(m[1], 10);
+        const checksum = m[2].toLowerCase();
+        if (!Number.isFinite(gen) || gen >= curGen) continue;
+        if (checksum === curChecksum) continue;
+
+        const filePath = path.join(HISTORY_DIR, fname);
+        let mtimeMs = 0;
+        try {
+            mtimeMs = fs.statSync(filePath).mtimeMs;
+        } catch {
+            continue;
+        }
+
+        const inLineage = lineageChecksums.has(checksum);
+        const cand = { gen, checksum, filePath, fileName: fname, mtimeMs, inLineage, isLegacy };
+        const prev = byGen.get(gen);
+        if (!prev) {
+            byGen.set(gen, cand);
+        } else {
+            // Prefer: (1) direct promotionHistory ancestor, (2) non-legacy filename, (3) newest archive
+            const candBetter =
+                (cand.inLineage && !prev.inLineage) ||
+                (cand.inLineage === prev.inLineage && !cand.isLegacy && prev.isLegacy) ||
+                (cand.inLineage === prev.inLineage && cand.isLegacy === prev.isLegacy && cand.mtimeMs > prev.mtimeMs);
+            if (candBetter) byGen.set(gen, cand);
+        }
+    }
+
+    return [...byGen.values()].sort((a, b) => a.gen - b.gen);
+}
+
+/**
+ * Selects up to `maxHolders` previous title holders stratified across the full historical
+ * lineage: always includes the earliest anchor (catches cumulative drift), the most recent
+ * predecessor below the current incumbent (catches short-cycle rock-paper-scissors loops),
+ * and evenly spaced intermediate era champions.
+ */
+function selectStratifiedTitleHolders(allHolders, maxHolders) {
+    if (!Array.isArray(allHolders) || allHolders.length === 0 || maxHolders <= 0) return [];
+    if (allHolders.length <= maxHolders) return [...allHolders];
+    if (maxHolders === 1) return [allHolders[0]];
+
+    const m = allHolders.length;
+    const chosenIndices = new Set();
+    const pickNear = (target) => {
+        for (let d = 0; d < m; d++) {
+            const hi = target + d;
+            if (hi < m && !chosenIndices.has(hi)) { chosenIndices.add(hi); return; }
+            const lo = target - d;
+            if (lo >= 0 && !chosenIndices.has(lo)) { chosenIndices.add(lo); return; }
+        }
+    };
+
+    pickNear(0);
+    pickNear(m - 1);
+    for (let k = 1; k < maxHolders - 1; k++) {
+        const target = Math.round((k * (m - 1)) / (maxHolders - 1));
+        pickNear(target);
+    }
+
+    return [...chosenIndices].sort((a, b) => a - b).map((idx) => allHolders[idx]);
+}
+
+function destroyTitleHolderPool(pool) {
+    if (!pool) return;
+    for (const entry of pool.values()) {
+        if (entry?.engine && typeof entry.engine.destroy === 'function') {
+            entry.engine.destroy();
+        }
+    }
+    pool.clear();
+}
+
+/**
+ * GPU-Parallel Previous Title Holders Regression Gauntlet (Anti-Cyclical Hall of Fame Gate).
+ * Evaluates a Challenger concurrently against stratified historical champions spanning earliest,
+ * mid-era, and recent generations inside ONE lockstep Metal GPU wave per board size. Blocks
+ * non-transitive rock-paper-scissors tricks where Gen N+1 exploits Gen N while regressing
+ * against earlier title holders.
+ */
+async function runTitleHolderRegressionGauntlet({
+    device,
+    archKey,
+    challengerEngine,
+    challengerLabel,
+    challengerMctsOpts,
+    incumbentCkpt,
+    boards,
+    opts,
+    seed = 0x5A17,
+    cachedPool = null
+}) {
+    const hofCount = opts.hofCount ?? 4;
+    if (hofCount <= 0) {
+        return {
+            ran: false,
+            passed: true,
+            totalWins: 0,
+            totalLosses: 0,
+            totalGames: 0,
+            avgMarginPts: 0,
+            wins19: 0,
+            losses19: 0,
+            avgMargin19: 0,
+            nonLosingHolders: 0,
+            holderCount: 0,
+            severeFailures: [],
+            holders: [],
+            summary: null,
+            reason: 'disabled'
+        };
+    }
+
+    const allArchived = discoverArchivedTitleHolders(archKey, incumbentCkpt);
+    if (allArchived.length === 0) {
+        return {
+            ran: false,
+            passed: true,
+            totalWins: 0,
+            totalLosses: 0,
+            totalGames: 0,
+            avgMarginPts: 0,
+            wins19: 0,
+            losses19: 0,
+            avgMargin19: 0,
+            nonLosingHolders: 0,
+            holderCount: 0,
+            severeFailures: [],
+            holders: [],
+            summary: null,
+            reason: 'no_prior_holders'
+        };
+    }
+
+    const primaryPick = selectStratifiedTitleHolders(allArchived, hofCount);
+    const primarySet = new Set(primaryPick.map((h) => h.checksum));
+    const fallbackQueue = [...allArchived].reverse().filter((h) => !primarySet.has(h.checksum));
+    const candidateQueue = [...primaryPick, ...fallbackQueue];
+
+    const pool = cachedPool || new Map();
+    const loadedHolders = [];
+    const firstBoard = boards[0] || 9;
+
+    for (const spec of candidateQueue) {
+        if (loadedHolders.length >= hofCount) break;
+        const cached = pool.get(spec.checksum);
+        if (cached) {
+            loadedHolders.push(cached);
+            continue;
+        }
+        try {
+            const ckpt = JSON.parse(fs.readFileSync(spec.filePath, 'utf8'));
+            let engine;
+            let mctsOpts;
+            if (archKey === 'qcsp') {
+                engine = await GoTiledQCSPWebGPU.fromCheckpoint(device, ckpt, null, { maxEvalChunk: 256 });
+                mctsOpts = qcspMctsOptsFromMeta(ckpt.meta);
+            } else {
+                engine = await createEngineFromCheckpoint(device, archKey, ckpt, firstBoard);
+                mctsOpts = mctsOptsFromHyperparams(ckpt.meta?.mctsDefaults || {});
+            }
+            const rec = {
+                gen: ckpt.meta?.generation ?? spec.gen,
+                checksum: ckpt.checksum || spec.checksum,
+                inLineage: spec.inLineage,
+                ckpt,
+                engine,
+                mctsOpts
+            };
+            pool.set(rec.checksum, rec);
+            loadedHolders.push(rec);
+        } catch (err) {
+            console.log(
+                `    [Title Holder Gauntlet] Skipped incompatible archive Gen ${spec.gen} [${spec.checksum.slice(0, 8)}]: ${err.message}`
+            );
+        }
+    }
+
+    // Evict stale cached engines outside the current active Hall-of-Fame selection to bound VRAM
+    if (cachedPool) {
+        const keep = new Set(loadedHolders.map((h) => h.checksum));
+        for (const [chk, entry] of cachedPool.entries()) {
+            if (!keep.has(chk)) {
+                if (entry?.engine && typeof entry.engine.destroy === 'function') entry.engine.destroy();
+                cachedPool.delete(chk);
+            }
+        }
+    }
+
+    loadedHolders.sort((a, b) => a.gen - b.gen);
+    if (loadedHolders.length === 0) {
+        if (!cachedPool) destroyTitleHolderPool(pool);
+        return {
+            ran: false,
+            passed: true,
+            totalWins: 0,
+            totalLosses: 0,
+            totalGames: 0,
+            avgMarginPts: 0,
+            wins19: 0,
+            losses19: 0,
+            avgMargin19: 0,
+            nonLosingHolders: 0,
+            holderCount: 0,
+            severeFailures: [],
+            holders: [],
+            summary: null,
+            reason: 'no_compatible_holders'
+        };
+    }
+
+    const holderStats = loadedHolders.map((h, idx) => ({
+        idx,
+        gen: h.gen,
+        checksum: h.checksum,
+        inLineage: h.inLineage,
+        wins: 0,
+        losses: 0,
+        totalGames: 0,
+        marginSum: 0,
+        avgMarginPts: 0,
+        byBoard: {}
+    }));
+
+    let totalWins = 0;
+    let totalLosses = 0;
+    let totalMarginSum = 0;
+    let totalGames = 0;
+    let wins19 = 0;
+    let losses19 = 0;
+    let margin19Sum = 0;
+    let total19Games = 0;
+
+    try {
+        for (const N of boards) {
+            const pairs = N >= 19 ? (opts.hofPairs19 ?? 1) : (opts.hofPairs9 ?? 2);
+            if (pairs <= 0) continue;
+            const arenaSims = N >= 19 ? opts.arenaSims19 : opts.arenaSims9;
+
+            if (archKey === 'qcsp') {
+                challengerEngine.setBoardSize(N);
+                for (const h of loadedHolders) h.engine.setBoardSize(N);
+            } else {
+                await swapEngineForInference(challengerEngine, archKey, N);
+                for (const h of loadedHolders) await swapEngineForInference(h.engine, archKey, N);
+            }
+
+            const capPlies = N >= 19 ? 160 : 100;
+            const specs = [];
+            for (let hi = 0; hi < loadedHolders.length; hi++) {
+                const h = loadedHolders[hi];
+                for (let p = 0; p < pairs; p++) {
+                    const pairSeedB = (seed ^ (N * 257) ^ ((hi + 1) * 1009) + p * 7919) >>> 0;
+                    const pairSeedW = (pairSeedB + 3571) >>> 0;
+                    // Game 1: Challenger = Black, Former Title Holder = White
+                    specs.push({
+                        black: { engine: challengerEngine, simsPerMove: arenaSims, batchLeaves: opts.batchLeaves, mctsOpts: challengerMctsOpts, openingVarietyPlies: 2 },
+                        white: { engine: h.engine, simsPerMove: arenaSims, batchLeaves: opts.batchLeaves, mctsOpts: h.mctsOpts, openingVarietyPlies: 2 },
+                        komiHalfPts: defaultKomiHalfPts(N),
+                        activePliesCap: capPlies,
+                        maxFinishPlies: N >= 19 ? 160 : 48,
+                        seed: pairSeedB,
+                        meta: { holderIdx: hi, aColor: 'B' }
+                    });
+                    // Game 2: Former Title Holder = Black, Challenger = White
+                    specs.push({
+                        black: { engine: h.engine, simsPerMove: arenaSims, batchLeaves: opts.batchLeaves, mctsOpts: h.mctsOpts, openingVarietyPlies: 2 },
+                        white: { engine: challengerEngine, simsPerMove: arenaSims, batchLeaves: opts.batchLeaves, mctsOpts: challengerMctsOpts, openingVarietyPlies: 2 },
+                        komiHalfPts: defaultKomiHalfPts(N),
+                        activePliesCap: capPlies,
+                        maxFinishPlies: N >= 19 ? 160 : 48,
+                        seed: pairSeedW,
+                        meta: { holderIdx: hi, aColor: 'W' }
+                    });
+                }
+            }
+
+            const t0 = performance.now();
+            const { games, stats } = await runConcurrentBatchedGoGames(N, specs, {
+                adaptiveHalt: true,
+                recordSoftPolicy: false
+            });
+            const sec = ((performance.now() - t0) / 1000).toFixed(1);
+
+            const boardRecs = loadedHolders.map(() => ({ wins: 0, losses: 0, marginSum: 0, total: 0 }));
+            for (const g of games) {
+                const hi = g.meta.holderIdx;
+                const aIsBlack = g.meta.aColor === 'B';
+                const margin = aIsBlack ? (g.scoreHalfPts / 2) : (-g.scoreHalfPts / 2);
+                const aWon = aIsBlack ? g.blackWins : !g.blackWins;
+
+                const br = boardRecs[hi];
+                const hs = holderStats[hi];
+                if (aWon) {
+                    br.wins++;
+                    hs.wins++;
+                    totalWins++;
+                    if (N >= 19) wins19++;
+                } else {
+                    br.losses++;
+                    hs.losses++;
+                    totalLosses++;
+                    if (N >= 19) losses19++;
+                }
+                br.marginSum += margin;
+                br.total++;
+                hs.marginSum += margin;
+                hs.totalGames++;
+                totalMarginSum += margin;
+                totalGames++;
+                if (N >= 19) {
+                    margin19Sum += margin;
+                    total19Games++;
+                }
+            }
+
+            const parts = [];
+            for (let hi = 0; hi < loadedHolders.length; hi++) {
+                const br = boardRecs[hi];
+                const h = loadedHolders[hi];
+                const bAvg = br.total > 0 ? +(br.marginSum / br.total).toFixed(1) : 0;
+                holderStats[hi].byBoard[`${N}x${N}`] = `${br.wins}-${br.losses} (${bAvg >= 0 ? '+' : ''}${bAvg} pts)`;
+                parts.push(`Gen${h.gen}[${h.checksum.slice(0, 4)}]:${br.wins}-${br.losses}(${bAvg >= 0 ? '+' : ''}${bAvg})`);
+            }
+            console.log(
+                `    [Title Holder Gauntlet ${N}x${N}] ${challengerLabel} vs ${loadedHolders.length} past champions ` +
+                `(${games.length} concurrent games, ${arenaSims}s, ${sec} s, ${stats.avgLeavesPerGpuBatch} leaves/batch) -> ${parts.join(' | ')}`
+            );
+        }
+    } finally {
+        if (!cachedPool) destroyTitleHolderPool(pool);
+    }
+
+    if (totalGames === 0) {
+        return {
+            ran: false,
+            passed: true,
+            totalWins: 0,
+            totalLosses: 0,
+            totalGames: 0,
+            avgMarginPts: 0,
+            wins19: 0,
+            losses19: 0,
+            avgMargin19: 0,
+            nonLosingHolders: 0,
+            holderCount: loadedHolders.length,
+            severeFailures: [],
+            holders: holderStats,
+            summary: null,
+            reason: 'zero_gauntlet_pairs'
+        };
+    }
+
+    let nonLosingHolders = 0;
+    const severeFailures = [];
+    for (const hs of holderStats) {
+        hs.avgMarginPts = hs.totalGames > 0 ? +(hs.marginSum / hs.totalGames).toFixed(1) : 0;
+        if (hs.wins >= hs.losses) nonLosingHolders++;
+        const isSevere =
+            (hs.losses - hs.wins >= 2 && hs.avgMarginPts < -2.0) ||
+            (hs.wins === 0 && hs.totalGames >= 2 && hs.avgMarginPts < -3.0);
+        if (isSevere) {
+            severeFailures.push(`Gen${hs.gen}[${hs.checksum.slice(0, 4)}] ${hs.wins}-${hs.losses} (${hs.avgMarginPts} pts)`);
+        }
+    }
+
+    const avgMarginPts = +(totalMarginSum / totalGames).toFixed(1);
+    const avgMargin19 = total19Games > 0 ? +(margin19Sum / total19Games).toFixed(1) : 0;
+    const aggPass = totalWins > totalLosses || (totalWins === totalLosses && avgMarginPts >= 0.5);
+    const majorityHoldersPass = nonLosingHolders >= Math.ceil(holderStats.length / 2);
+    const noSevereHolderRegression = severeFailures.length === 0;
+    const board19Pass = total19Games === 0 || wins19 >= losses19 || avgMargin19 >= -1.0;
+    const passed = aggPass && majorityHoldersPass && noSevereHolderRegression && board19Pass;
+
+    const failReasons = [];
+    if (!aggPass) failReasons.push(`aggregate ${totalWins}-${totalLosses} (${avgMarginPts >= 0 ? '+' : ''}${avgMarginPts} pts)`);
+    if (!majorityHoldersPass) failReasons.push(`non-losing ${nonLosingHolders}/${holderStats.length} holders`);
+    if (!noSevereHolderRegression) failReasons.push(`severe regressions: ${severeFailures.join(', ')}`);
+    if (!board19Pass) failReasons.push(`19x19 regression ${wins19}-${losses19} (${avgMargin19} pts)`);
+
+    const winPct = ((totalWins * 100) / totalGames).toFixed(1);
+    const summary = `${totalWins}-${totalLosses} (${winPct}%, ${avgMarginPts >= 0 ? '+' : ''}${avgMarginPts} pts vs ${holderStats.length} past champions: ${holderStats.map((h) => `G${h.gen}:${h.wins}-${h.losses}`).join(', ')})`;
+    console.log(
+        `    [Title Holder Gauntlet Verdict] ${passed ? 'PASS' : 'BLOCKED'} ` +
+        `(aggregate ${totalWins}-${totalLosses}, ${winPct}%, avg ${avgMarginPts >= 0 ? '+' : ''}${avgMarginPts} pts | ` +
+        `non-losing ${nonLosingHolders}/${holderStats.length} holders` +
+        `${failReasons.length > 0 ? ` | failed: ${failReasons.join('; ')}` : ''})`
+    );
+
+    return {
+        ran: true,
+        passed,
+        totalWins,
+        totalLosses,
+        totalGames,
+        avgMarginPts,
+        wins19,
+        losses19,
+        avgMargin19,
+        nonLosingHolders,
+        holderCount: holderStats.length,
+        severeFailures,
+        holders: holderStats.map((h) => ({
+            gen: h.gen,
+            checksum: h.checksum,
+            inLineage: h.inLineage,
+            score: `${h.wins}-${h.losses}`,
+            wins: h.wins,
+            losses: h.losses,
+            avgMarginPts: h.avgMarginPts,
+            byBoard: h.byBoard
+        })),
+        summary,
+        reason: passed ? 'passed' : failReasons.join('; ')
+    };
+}
+
 async function runOptionalGtpBenchmark(N, engine, gtpClient, numPairs, { maxSims = 48, mctsOpts = {}, seed = 8888 } = {}) {
     const mcts = new GoldenGoMCTS(engine, { batchLeaves: 4, ...mctsOpts, seed });
     const komi = defaultKomiHalfPts(N);
@@ -1133,7 +1594,8 @@ async function trainAndGateArchitecture({
     opts,
     genSeed,
     hypervisor,
-    gtpClient
+    gtpClient,
+    hofPool = null
 }) {
     const metaInfo = ARCH_FILES[archKey];
     const curGen = incumbentCkpt.meta?.generation ?? 0;
@@ -1298,7 +1760,7 @@ async function trainAndGateArchitecture({
     const avgArenaMarginPts = totalArenaGames > 0 ? +(weightedMarginSum / totalArenaGames).toFixed(1) : 0;
     const noSevereRegression = worstBoardValDelta >= -8.0;
     const decisiveArenaWin = totalArenaGames > 0 && totalChalWins > totalIncWins && avgArenaMarginPts > 0;
-    const arenaPassed =
+    const incArenaPassed =
         weightsChanged &&
         (
             decisiveArenaWin ||
@@ -1311,32 +1773,58 @@ async function trainAndGateArchitecture({
                 )
             )
         );
+
+    // 3. Anti-Cyclical Previous Title Holders Regression Gauntlet (runs whenever Challenger beats Incumbent)
+    let gauntletRes = { ran: false, passed: true, totalWins: 0, totalLosses: 0, totalGames: 0, avgMarginPts: 0, holders: [], summary: null, reason: 'skipped' };
+    if (incArenaPassed && (opts.hofCount ?? 4) > 0) {
+        gauntletRes = await runTitleHolderRegressionGauntlet({
+            device: challengerEngine.device,
+            archKey,
+            challengerEngine,
+            challengerLabel: `Chal ${metaInfo.label} Gen ${nextGen}`,
+            challengerMctsOpts: mctsOpts,
+            incumbentCkpt,
+            boards: opts.boards,
+            opts,
+            seed: (genSeed ^ 0x4AF1) >>> 0,
+            cachedPool: hofPool
+        });
+    }
+
+    const arenaPassed = incArenaPassed && gauntletRes.passed;
     const promoted = arenaPassed || (weightsChanged && opts.forcePromote);
 
-    // Feed outcome back into persistent GoldenDLHypervisor
+    // Feed outcome back into persistent Hypervisor (incorporates Title Holder Gauntlet anti-trick signal)
     let hvReport = null;
     if (hypervisor) {
         const arenaWinPct = totalArenaGames > 0 ? (totalChalWins * 100) / totalArenaGames : 50;
-        const primaryScore = +(finalValComboAvg + (arenaWinPct - 50) * 0.5).toFixed(2);
+        const hofWinPct = gauntletRes.ran && gauntletRes.totalGames > 0
+            ? (gauntletRes.totalWins * 100) / gauntletRes.totalGames
+            : arenaWinPct;
+        const effWinPct = gauntletRes.ran ? (arenaWinPct * 0.6 + hofWinPct * 0.4) : arenaWinPct;
+        const hofPenalty = gauntletRes.ran && !gauntletRes.passed ? -15 : 0;
+        const primaryScore = +(finalValComboAvg + (effWinPct - 50) * 0.5 + hofPenalty).toFixed(2);
         const totalSamplesSeen = Array.from(replayDataBySize.values()).reduce((acc, x) => acc + x.splits.train.length, 0);
         hvReport = hypervisor.recordOutcome(proposal, {
             primaryScore,
             secondaryScore: multiScaleValDelta,
-            collapsed: worstBoardValDelta < -20,
+            collapsed: worstBoardValDelta < -20 || (gauntletRes.ran && gauntletRes.severeFailures?.length > 0),
             scaleMetric: totalSamplesSeen,
             telemetry: {
                 arch: metaInfo.speciesId,
                 gen: nextGen,
                 promoted,
                 arenaScore: `${totalChalWins}-${totalIncWins}`,
+                gauntletScore: gauntletRes.ran ? `${gauntletRes.totalWins}-${gauntletRes.totalLosses}` : null,
                 multiScaleValDelta
             }
         });
         saveHypervisorState(hypervisor);
+        const metaExploreLabel = hvReport.activeMeta?.exploreRate ?? hvReport.metaProfile ?? 'n/a';
         console.log(
             `  [Hypervisor | ${metaInfo.label}] Recorded score=${primaryScore} ` +
             `(best=${hvReport.bestScore}, trials=${hvReport.trialsSeen}, muted=${hvReport.autoMutedAxes}, ` +
-            `pairLaws=${hvReport.inducedPairExclusions}, metaExplore=${hvReport.activeMeta.exploreRate}%)`
+            `pairLaws=${hvReport.inducedPairExclusions}, metaExplore=${metaExploreLabel})`
         );
     }
 
@@ -1377,6 +1865,7 @@ async function trainAndGateArchitecture({
             prevChecksum: incumbentCkpt.checksum,
             arenaScore: `${totalChalWins}-${totalIncWins}`,
             avgArenaMarginPts,
+            titleHolderGauntlet: gauntletRes.ran ? gauntletRes.summary : null,
             multiScaleValDelta,
             forced: !arenaPassed && opts.forcePromote
         });
@@ -1411,6 +1900,12 @@ async function trainAndGateArchitecture({
                 avgMarginPts: avgArenaMarginPts,
                 arena9x9: `${arena9.chalWins}-${arena9.incWins} (${arena9.avgMarginPts >= 0 ? '+' : ''}${arena9.avgMarginPts} pts)`,
                 arena19x19: `${arena19.chalWins}-${arena19.incWins} (${arena19.avgMarginPts >= 0 ? '+' : ''}${arena19.avgMarginPts} pts)`,
+                titleHolderGauntlet: gauntletRes.ran ? {
+                    passed: gauntletRes.passed,
+                    score: `${gauntletRes.totalWins}-${gauntletRes.totalLosses}`,
+                    avgMarginPts: gauntletRes.avgMarginPts,
+                    holders: gauntletRes.holders
+                } : null,
                 multiScaleValDelta
             },
             trainingProvenance: {
@@ -1443,15 +1938,18 @@ async function trainAndGateArchitecture({
 
         console.log(
             `  [PROMOTED | ${metaInfo.label}] Gen ${nextGen} passed Arena Gate (${totalChalWins}-${totalIncWins}, ` +
-            `avg ${avgArenaMarginPts >= 0 ? '+' : ''}${avgArenaMarginPts} pts, valDelta=${multiScaleValDelta >= 0 ? '+' : ''}${multiScaleValDelta}) ` +
+            `avg ${avgArenaMarginPts >= 0 ? '+' : ''}${avgArenaMarginPts} pts, valDelta=${multiScaleValDelta >= 0 ? '+' : ''}${multiScaleValDelta}` +
+            `${gauntletRes.ran ? `, gauntlet=${gauntletRes.totalWins}-${gauntletRes.totalLosses} (${gauntletRes.avgMarginPts >= 0 ? '+' : ''}${gauntletRes.avgMarginPts} pts)` : ''}) ` +
             `-> saved ${savedKb} KB [checksum=${newChecksum}] & archived Gen ${curGen}.`
         );
     } else {
-        const regNote = (!decisiveArenaWin && !noSevereRegression)
-            ? ` (blocked by per-board regression guard: worst=${worstBoardValDelta.toFixed(1)})`
-            : '';
+        const regNote = incArenaPassed && gauntletRes.ran && !gauntletRes.passed
+            ? ` (blocked by Previous Title Holder Gauntlet: ${gauntletRes.reason})`
+            : ((!decisiveArenaWin && !noSevereRegression)
+                ? ` (blocked by per-board regression guard: worst=${worstBoardValDelta.toFixed(1)})`
+                : '');
         console.log(
-            `  [KEPT INCUMBENT | ${metaInfo.label}] Challenger Gen ${nextGen} did not beat Gen ${curGen} ` +
+            `  [KEPT INCUMBENT | ${metaInfo.label}] Challenger Gen ${nextGen} did not pass promotion gate vs Gen ${curGen} ` +
             `(arena=${totalChalWins}-${totalIncWins}, avg ${avgArenaMarginPts >= 0 ? '+' : ''}${avgArenaMarginPts} pts, ` +
             `valDelta=${multiScaleValDelta >= 0 ? '+' : ''}${multiScaleValDelta})${regNote}.`
         );
@@ -1484,6 +1982,13 @@ async function trainAndGateArchitecture({
         arena9x9: `${arena9.chalWins}-${arena9.incWins} (${arena9.avgMarginPts} pts)`,
         arena19x19: `${arena19.chalWins}-${arena19.incWins} (${arena19.avgMarginPts} pts)`,
         avgArenaMarginPts,
+        titleHolderGauntlet: gauntletRes.ran ? {
+            passed: gauntletRes.passed,
+            score: `${gauntletRes.totalWins}-${gauntletRes.totalLosses}`,
+            avgMarginPts: gauntletRes.avgMarginPts,
+            holders: gauntletRes.holders,
+            reason: gauntletRes.reason
+        } : null,
         multiScaleValDelta,
         cumulativeReplayGames,
         metricsByBoardSize: updatedMetrics,
@@ -1854,7 +2359,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         }
     }
 
-    // Read-only benchmark mode against Tactical Heuristic + saved neural checkpoints
+    // Read-only benchmark mode against Tactical Heuristic, saved neural checkpoints, and Previous Title Holders
     if (opts.benchmarkOnly) {
         const savedRefs = [];
         for (const refKey of ['transformer', 'gnn']) {
@@ -1869,6 +2374,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 );
             }
         }
+        const benchHofPool = new Map();
         const incMcts = qcspMctsOptsFromMeta(incCkpt.meta);
         for (let step = 1; step <= opts.gens; step++) {
             if (isStopRequested()) break;
@@ -1903,8 +2409,23 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     });
                 }
             }
+            if ((opts.hofCount ?? 4) > 0) {
+                await runTitleHolderRegressionGauntlet({
+                    device,
+                    archKey: 'qcsp',
+                    challengerEngine: incEng,
+                    challengerLabel: `QCSP Gen ${incCkpt.meta?.generation ?? 1}`,
+                    challengerMctsOpts: incMcts,
+                    incumbentCkpt: incCkpt,
+                    boards: opts.boards,
+                    opts,
+                    seed: (genSeed ^ 0x4AF0) >>> 0,
+                    cachedPool: benchHofPool
+                });
+            }
             console.log(`  [QCSP Benchmark ${step}] Finished in ${((performance.now() - tStepStart) / 1000).toFixed(1)} s.`);
         }
+        destroyTitleHolderPool(benchHofPool);
         for (const ref of savedRefs) ref.eng.destroy();
         incEng.destroy();
         if (gtpClient) await gtpClient.quit();
@@ -1915,19 +2436,11 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
     // Full QCSP-Only Parallel-Cohort Self-Play RL Training Loop
     const startCkpt = JSON.parse(JSON.stringify(incCkpt));
     const startGen = startCkpt.meta?.generation ?? 1;
-    let anchorCkpt = startCkpt;
-    if (startGen > 1 && fs.existsSync(HISTORY_DIR)) {
-        const gen1File = fs.readdirSync(HISTORY_DIR).find((f) => f.startsWith('golden_go_qcsp_v1_gen_0001_') && f.endsWith('.json'));
-        if (gen1File) {
-            try {
-                anchorCkpt = JSON.parse(fs.readFileSync(path.join(HISTORY_DIR, gen1File), 'utf8'));
-            } catch {
-                anchorCkpt = startCkpt;
-            }
-        }
-    }
-    const anchorEng = await GoTiledQCSPWebGPU.fromCheckpoint(device, anchorCkpt, null, { maxEvalChunk: 256 });
-    const anchorMctsOpts = qcspMctsOptsFromMeta(anchorCkpt.meta);
+    const hofPool = new Map();
+    const initialHolders = selectStratifiedTitleHolders(
+        discoverArchivedTitleHolders('qcsp', incCkpt),
+        opts.hofCount ?? 4
+    );
     const qcspHypervisor = opts.useHypervisor ? buildQcspHypervisor(opts.seed ^ 0x51C5, opts.hypervisorMode) : null;
     const cohortSize = qcspHypervisor ? Math.max(1, opts.qcspCohort | 0) : 1;
     const chalEngs = [];
@@ -1938,9 +2451,12 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
 
     if (qcspHypervisor) {
         const hvLabel = opts.hypervisorMode === 'csp' ? 'GoldenDLHypervisor' : 'GoldenQCSPHypervisor (Self-Tuning RL)';
+        const hofDesc = initialHolders.length > 0
+            ? `${initialHolders.length} past champions [${initialHolders.map((h) => `Gen${h.gen}`).join(', ')}]`
+            : 'none archived yet';
         console.log(
             `[QCSP Hypervisor] Active ${hvLabel} (${qcspHypervisor.axes.length} axes, cohort K=${cohortSize}, ` +
-            `anchor=Gen ${anchorCkpt.meta?.generation ?? 1} [${anchorCkpt.checksum}]): ` +
+            `titleHolderGauntlet=${hofDesc}): ` +
             `${qcspHypervisor.trialRows.length} prior trials loaded from ${QCSP_HYPERVISOR_STATE_PATH}`
         );
     }
@@ -2258,40 +2774,29 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 ))
         );
 
-        // Anti-Drift Anchor Guard: prevent cyclic rock-paper-scissors drift vs Baseline Anchor (Gen 1)
-        if (incGatePassed && anchorCkpt.checksum !== incCkpt.checksum) {
-            let aWins = 0;
-            let aLosses = 0;
-            let aMarginSum = 0;
-            let aTotal = 0;
-            for (const N of opts.boards) {
-                const aPairs = N >= 19 ? 1 : 2;
-                const arenaSims = N >= 19 ? opts.arenaSims19 : opts.arenaSims9;
-                anchorEng.setBoardSize(N);
-                bestC.engine.setBoardSize(N);
-                const aRes = await runConcurrentArenaMatchup(N, bestC.engine, anchorEng, aPairs, {
-                    labelA: `Finalist C${bestC.idx} Gen ${nextGen}`,
-                    labelB: `Anchor Gen ${anchorCkpt.meta?.generation ?? 1}`,
-                    maxSims: arenaSims,
-                    batchLeaves: opts.batchLeaves,
-                    maxPlies: N >= 19 ? 160 : 100,
-                    openingVarietyPlies: 2,
-                    mctsOptsA: bestC.chalMctsOpts,
-                    mctsOptsB: anchorMctsOpts,
-                    seed: (genSeed ^ 0xA11C ^ (N * 193)) >>> 0
-                });
-                aWins += aRes.chalWins;
-                aLosses += aRes.incWins;
-                aMarginSum += aRes.avgMarginPts * aRes.totalGames;
-                aTotal += aRes.totalGames;
-                totalArenaGamesAll += aRes.totalGames;
-            }
-            const aAvgMargin = aTotal > 0 ? +(aMarginSum / aTotal).toFixed(1) : 0;
-            bestC.anchorPassed = aWins >= aLosses && aAvgMargin >= 0;
-            bestC.anchorSummary = `${aWins}-${aLosses} (${aAvgMargin >= 0 ? '+' : ''}${aAvgMargin} pts)`;
-            if (!bestC.anchorPassed) {
+        // Anti-Cyclical Previous Title Holders Regression Gauntlet: verify Finalist beats/holds
+        // across stratified archived past champions (not just a narrow trick against Gen N).
+        let gauntletRes = { ran: false, passed: true, totalWins: 0, totalLosses: 0, totalGames: 0, avgMarginPts: 0, holders: [], summary: null, reason: 'skipped' };
+        if (incGatePassed && (opts.hofCount ?? 4) > 0) {
+            gauntletRes = await runTitleHolderRegressionGauntlet({
+                device,
+                archKey: 'qcsp',
+                challengerEngine: bestC.engine,
+                challengerLabel: `Finalist C${bestC.idx} Gen ${nextGen}`,
+                challengerMctsOpts: bestC.chalMctsOpts,
+                incumbentCkpt: incCkpt,
+                boards: opts.boards,
+                opts,
+                seed: (genSeed ^ 0xA11C) >>> 0,
+                cachedPool: hofPool
+            });
+            totalArenaGamesAll += gauntletRes.totalGames;
+            bestC.gauntletRes = gauntletRes;
+            bestC.anchorPassed = gauntletRes.passed;
+            bestC.anchorSummary = gauntletRes.summary;
+            if (gauntletRes.ran && !gauntletRes.passed) {
                 console.log(
-                    `    [Anchor Guard] Blocked cyclic drift: Finalist C${bestC.idx} scored ${bestC.anchorSummary} vs Anchor Gen ${anchorCkpt.meta?.generation ?? 1}.`
+                    `    [Title Holder Guard] Blocked cyclic/exploit promotion: Finalist C${bestC.idx} failed gauntlet (${gauntletRes.reason}).`
                 );
             }
         }
@@ -2299,7 +2804,8 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         const arenaPassed = incGatePassed && Boolean(bestC?.anchorPassed);
         const promoted = arenaPassed || Boolean(bestC && bestC.puzzles.passed && bestC.weightsChanged && opts.forcePromote);
 
-        // 6. BATCH HYPERVISOR OUTCOME UPDATE ACROSS ALL K EVALUATED CANDIDATES (UNBIASED STAGE-2 SCORE FOR FINALIST)
+        // 6. BATCH HYPERVISOR OUTCOME UPDATE ACROSS ALL K EVALUATED CANDIDATES
+        //    (Incorporates multi-era Title Holder Gauntlet signal so RL optimizes general Go strength)
         if (qcspHypervisor) {
             const hvEntries = [];
             for (const c of candidates) {
@@ -2309,14 +2815,23 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 const losses = useConfirm ? c.confirmLosses : c.screenLosses;
                 const total = useConfirm ? c.confirmTotalGames : c.screenTotalGames;
                 const avgM = useConfirm ? c.confirmAvgMarginPts : c.screenAvgMarginPts;
-                const winPct = total > 0 ? (wins * 100) / total : (c.puzzles.passed ? 50 : 0);
-                const marginBonus = Math.max(-25, Math.min(25, avgM));
-                const primaryScore = +(winPct + marginBonus * 0.5 + (c.puzzles.passed ? 10 : -40)).toFixed(2);
+                let winPct = total > 0 ? (wins * 100) / total : (c.puzzles.passed ? 50 : 0);
+                let effMargin = avgM;
+                let hofPenalty = 0;
+                const gRes = c === bestC ? gauntletRes : null;
+                if (gRes && gRes.ran && gRes.totalGames > 0) {
+                    const hofWinPct = (gRes.totalWins * 100) / gRes.totalGames;
+                    winPct = winPct * 0.6 + hofWinPct * 0.4;
+                    effMargin = avgM * 0.6 + gRes.avgMarginPts * 0.4;
+                    if (!gRes.passed) hofPenalty = -15;
+                }
+                const marginBonus = Math.max(-25, Math.min(25, effMargin));
+                const primaryScore = +(winPct + marginBonus * 0.5 + (c.puzzles.passed ? 10 : -40) + hofPenalty).toFixed(2);
                 hvEntries.push({
                     proposal: c.proposal,
                     primaryScore,
-                    secondaryScore: avgM,
-                    collapsed: !c.puzzles.passed,
+                    secondaryScore: effMargin,
+                    collapsed: !c.puzzles.passed || Boolean(gRes?.ran && gRes.severeFailures?.length > 0),
                     scaleMetric: c.trained.stats.pliesUsed,
                     telemetry: {
                         arch: 'qcsp_tiled5x5',
@@ -2326,6 +2841,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                         strategy: c.strategy,
                         promoted: promoted && c === bestC,
                         arenaScore: `${wins}-${losses}`,
+                        gauntletScore: gRes?.ran ? `${gRes.totalWins}-${gRes.totalLosses}` : null,
                         avgArenaMarginPts: avgM
                     }
                 });
@@ -2350,6 +2866,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 prevChecksum: incCkpt.checksum,
                 arenaScore: `${bestC.combWins}-${bestC.combLosses}`,
                 avgArenaMarginPts: bestC.combAvgMarginPts,
+                titleHolderGauntlet: gauntletRes.ran ? gauntletRes.summary : null,
                 activePatterns: bestC.trained.stats.totalActivePatterns,
                 newPatterns: bestC.trained.stats.newPatterns,
                 config: bestC.chalCfg
@@ -2382,7 +2899,13 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     generation: nextGen,
                     score: `${bestC.combWins}-${bestC.combLosses}`,
                     avgMarginPts: bestC.combAvgMarginPts,
-                    byBoard: bestC.combByBoard
+                    byBoard: bestC.combByBoard,
+                    titleHolderGauntlet: gauntletRes.ran ? {
+                        passed: gauntletRes.passed,
+                        score: `${gauntletRes.totalWins}-${gauntletRes.totalLosses}`,
+                        avgMarginPts: gauntletRes.avgMarginPts,
+                        holders: gauntletRes.holders
+                    } : null
                 },
                 promotionHistory: prevHistory.slice(-50)
             });
@@ -2399,13 +2922,13 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             console.log(
                 `  [PROMOTED | GPU Tiled-5x5 QCSP] Gen ${nextGen} via C${bestC.idx} (${bestC.strategy}) passed Unbiased Gate ` +
                 `(confirm=${bestC.confirmRan ? `${bestC.confirmWins}-${bestC.confirmLosses} (${bestC.confirmAvgMarginPts >= 0 ? '+' : ''}${bestC.confirmAvgMarginPts} pts)` : `${bestC.screenWins}-${bestC.screenLosses}`}` +
-                `${bestC.anchorSummary ? `, anchor=${bestC.anchorSummary}` : ''}) ` +
+                `${bestC.anchorSummary ? `, gauntlet=${bestC.anchorSummary}` : ''}) ` +
                 `-> saved ${savedKb} KB [checksum=${nextCkpt.checksum}] & mirrored to demo app.`
             );
         } else {
             const gateDetail = bestC.confirmRan
                 ? `confirm=${bestC.confirmWins}-${bestC.confirmLosses} (${bestC.confirmAvgMarginPts >= 0 ? '+' : ''}${bestC.confirmAvgMarginPts} pts)` +
-                  `${bestC.anchorSummary ? `, anchor=${bestC.anchorSummary}` : ''}`
+                  `${bestC.anchorSummary ? `, gauntlet=${bestC.anchorSummary}` : ''}`
                 : `screen=${bestC.screenWins}-${bestC.screenLosses} (${bestC.screenAvgMarginPts >= 0 ? '+' : ''}${bestC.screenAvgMarginPts} pts)`;
             console.log(
                 `  [KEPT INCUMBENT | GPU Tiled-5x5 QCSP] Best C${bestC.idx} (${bestC.strategy}) kept at Gen ${curGen} ` +
@@ -2432,6 +2955,13 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             arenaByBoard: bestC.combByBoard,
             avgArenaMarginPts: bestC.confirmRan ? bestC.confirmAvgMarginPts : bestC.screenAvgMarginPts,
             anchorSummary: bestC.anchorSummary,
+            titleHolderGauntlet: gauntletRes.ran ? {
+                passed: gauntletRes.passed,
+                score: `${gauntletRes.totalWins}-${gauntletRes.totalLosses}`,
+                avgMarginPts: gauntletRes.avgMarginPts,
+                holders: gauntletRes.holders,
+                reason: gauntletRes.reason
+            } : null,
             puzzlesPassed: bestC.puzzles.score,
             activePatterns: incCkpt.weightStats?.nonZeroWeights ?? 0,
             newPatternsSeen: bestC.trained.stats.newPatterns,
@@ -2443,7 +2973,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         console.log(`  [QCSP Era ${era}/${opts.gens}] Finished in ${eraSec} s -> logged to ${TRAINING_LOG_PATH}`);
     }
 
-    // Final Verification Anchor Matches: Active Gen vs Initial Start Gen (+ Gen 1 Archive if present)
+    // Final Verification: Active Gen vs Start Gen + Multi-Era Previous Title Holders Gauntlet Audit
     const finalGen = incCkpt.meta?.generation ?? startGen;
     const finalMctsOpts = qcspMctsOptsFromMeta(incCkpt.meta);
     console.log(`\n=== Final QCSP Verification (Start Gen ${startGen} [${startCkpt.checksum}] -> Active Gen ${finalGen} [${incCkpt.checksum}]) ===`);
@@ -2468,35 +2998,29 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             });
         }
         startEng.destroy();
+
+        if ((opts.hofCount ?? 4) > 0) {
+            console.log(`\n=== Final Multi-Era Previous Title Holders Gauntlet (Active Gen ${finalGen} [${incCkpt.checksum}]) ===`);
+            await runTitleHolderRegressionGauntlet({
+                device,
+                archKey: 'qcsp',
+                challengerEngine: incEng,
+                challengerLabel: `Final QCSP Gen ${finalGen}`,
+                challengerMctsOpts: finalMctsOpts,
+                incumbentCkpt: incCkpt,
+                boards: opts.boards,
+                opts,
+                seed: (opts.seed ^ 0xA001) >>> 0,
+                cachedPool: hofPool
+            });
+        }
     } else {
         console.log('  Active checkpoint remained at initial Gen (no promotions outperformed baseline).');
     }
 
-    // Also benchmark against persistent Baseline Anchor (Gen 1) if distinct from Start and Final
-    if (anchorCkpt.checksum !== incCkpt.checksum && anchorCkpt.checksum !== startCkpt.checksum) {
-        console.log(`\n=== Cumulative Anchor vs Baseline Gen ${anchorCkpt.meta?.generation ?? 1} (${anchorCkpt.checksum} -> Active Gen ${finalGen} [${incCkpt.checksum}]) ===`);
-        for (const N of opts.boards) {
-            incEng.setBoardSize(N);
-            anchorEng.setBoardSize(N);
-            const pairs = N >= 19 ? Math.max(2, opts.arenaPairs19) : Math.max(3, opts.arenaPairs9);
-            const arenaSims = N >= 19 ? opts.arenaSims19 : opts.arenaSims9;
-            await runConcurrentArenaMatchup(N, incEng, anchorEng, pairs, {
-                labelA: `Final QCSP Gen ${finalGen}`,
-                labelB: `Baseline QCSP Gen ${anchorCkpt.meta?.generation ?? 1}`,
-                maxSims: arenaSims,
-                batchLeaves: opts.batchLeaves,
-                maxPlies: N >= 19 ? 160 : 100,
-                openingVarietyPlies: 2,
-                mctsOptsA: finalMctsOpts,
-                mctsOptsB: anchorMctsOpts,
-                seed: (opts.seed ^ 0xA001 ^ (N * 389)) >>> 0
-            });
-        }
-    }
-
     const totalSec = ((performance.now() - tRunStart) / 1000).toFixed(1);
     for (const ce of chalEngs) ce.destroy();
-    anchorEng.destroy();
+    destroyTitleHolderPool(hofPool);
     incEng.destroy();
     if (qcspHypervisor && typeof qcspHypervisor.destroy === 'function') qcspHypervisor.destroy();
     if (gtpClient) await gtpClient.quit();
@@ -2527,7 +3051,8 @@ async function runLoop() {
         `Config: arch=${opts.arch} | gens=${opts.gens} | boards=[${opts.boards.join(',')}] | ` +
         `games(9/13/19)=${opts.games9}/${opts.games13}/${opts.games19} | ` +
         `sims(9/13/19)=${opts.sims9}/${opts.sims13}/${opts.sims19} | batchLeaves=${opts.batchLeaves} | ` +
-        `arenaPairs(9/19)=${opts.arenaPairs9}/${opts.arenaPairs19}` +
+        `arenaPairs(9/19)=${opts.arenaPairs9}/${opts.arenaPairs19} | ` +
+        `hof=${opts.hofCount}(p${opts.hofPairs9}/${opts.hofPairs19})` +
         (opts.arch === 'qcsp' ? ` | qcspCohort=${opts.qcspCohort}` : '') +
         ` | hypervisor=${opts.useHypervisor ? opts.hypervisorMode : 'off'}`
     );
@@ -2601,8 +3126,57 @@ async function runLoop() {
 
         const firstBoard = opts.boards[0];
         const incEng = await createEngineFromCheckpoint(device, archKey, ckpt, firstBoard);
-        const chalEng = await createEngineFromCheckpoint(device, archKey, ckpt, firstBoard);
-        stateByArch.set(archKey, { ckpt, incEng, chalEng, promotions: 0 });
+        const chalEng = opts.benchmarkOnly ? null : await createEngineFromCheckpoint(device, archKey, ckpt, firstBoard);
+        stateByArch.set(archKey, { ckpt, incEng, chalEng, hofPool: new Map(), promotions: 0 });
+    }
+
+    // Read-only benchmark + Previous Title Holders Regression Gauntlet audit for neural architectures
+    if (opts.benchmarkOnly) {
+        for (const archKey of activeArchs) {
+            const st = stateByArch.get(archKey);
+            const incMcts = mctsOptsFromHyperparams(st.ckpt.meta?.mctsDefaults || {});
+            const curGen = st.ckpt.meta?.generation ?? 0;
+            console.log(`\n==================== ${ARCH_FILES[archKey].label} BENCHMARK & TITLE HOLDER AUDIT (Gen ${curGen}, read-only) ====================`);
+            for (const N of opts.boards) {
+                await swapEngineForInference(st.incEng, archKey, N);
+                const arenaSims = N >= 19 ? opts.arenaSims19 : opts.arenaSims9;
+                const pairs = Math.max(1, N >= 19 ? opts.arenaPairs19 : opts.arenaPairs9);
+                await runConcurrentArenaMatchup(N, st.incEng, null, pairs, {
+                    labelA: `${ARCH_FILES[archKey].label} Gen ${curGen}`,
+                    labelB: 'Tactical Heuristic',
+                    maxSims: arenaSims,
+                    batchLeaves: opts.batchLeaves,
+                    openingVarietyPlies: 2,
+                    mctsOptsA: incMcts,
+                    mctsOptsB: { tacticalPriorBlend: 1, cPuct: 680 },
+                    seed: (opts.seed ^ 0xA101 ^ (N * 17)) >>> 0
+                });
+            }
+            if ((opts.hofCount ?? 4) > 0) {
+                const gRes = await runTitleHolderRegressionGauntlet({
+                    device,
+                    archKey,
+                    challengerEngine: st.incEng,
+                    challengerLabel: `${ARCH_FILES[archKey].label} Gen ${curGen}`,
+                    challengerMctsOpts: incMcts,
+                    incumbentCkpt: st.ckpt,
+                    boards: opts.boards,
+                    opts,
+                    seed: (opts.seed ^ 0x4AF2) >>> 0,
+                    cachedPool: st.hofPool
+                });
+                if (!gRes.ran) {
+                    console.log(`    [Title Holder Gauntlet] Skipped (${gRes.reason}) for ${ARCH_FILES[archKey].label} Gen ${curGen}.`);
+                }
+            }
+            destroyTitleHolderPool(st.hofPool);
+            st.incEng.destroy();
+        }
+        if (leagueQcspEng) leagueQcspEng.destroy();
+        if (hypervisor && typeof hypervisor.destroy === 'function') hypervisor.destroy();
+        if (gtpClient) await gtpClient.quit();
+        console.log('\n=== Read-Only Benchmark & Title Holder Audit Complete ===');
+        return;
     }
 
     for (let step = 1; step <= opts.gens; step++) {
@@ -2688,7 +3262,8 @@ async function runLoop() {
                 opts,
                 genSeed: (genSeed ^ (archKey === 'transformer' ? 0x1357 : 0x2468)) >>> 0,
                 hypervisor,
-                gtpClient
+                gtpClient,
+                hofPool: st.hofPool
             });
             st.ckpt = res.incumbentCkpt;
             if (res.promoted) st.promotions++;
@@ -2763,6 +3338,7 @@ async function runLoop() {
                 arena9x9: res.arena9x9,
                 arena19x19: res.arena19x19,
                 avgArenaMarginPts: res.avgArenaMarginPts,
+                titleHolderGauntlet: res.titleHolderGauntlet,
                 multiScaleValDelta: res.multiScaleValDelta,
                 cumulativeReplayGames: res.cumulativeReplayGames,
                 metricsByBoardSize: res.metricsByBoardSize,
@@ -2777,6 +3353,7 @@ async function runLoop() {
     }
 
     if (leagueQcspEng) leagueQcspEng.destroy();
+    if (hypervisor && typeof hypervisor.destroy === 'function') hypervisor.destroy();
     if (gtpClient) {
         await gtpClient.quit();
     }
@@ -2784,8 +3361,9 @@ async function runLoop() {
     console.log('\n=== Continuous Loop Complete ===');
     for (const archKey of activeArchs) {
         const st = stateByArch.get(archKey);
+        destroyTitleHolderPool(st.hofPool);
         st.incEng.destroy();
-        st.chalEng.destroy();
+        if (st.chalEng) st.chalEng.destroy();
         console.log(
             `  ${ARCH_FILES[archKey].label}: Active Gen ${st.ckpt.meta?.generation ?? 0} ` +
             `[checksum=${st.ckpt.checksum}] | Promotions=${st.promotions}/${opts.gens}`
