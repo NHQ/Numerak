@@ -219,8 +219,8 @@ export function evalTorusFieldAndGrad(torus, p) {
     const ang = torsionKappa * u1;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
-    const coilAmp = (0.06 * torsionKappa) / (1 + Math.abs(torsionKappa));
-    const coilFreq = 2.4;
+    const coilAmp = (0.072 * torsionKappa) / (1 + 0.55 * Math.abs(torsionKappa));
+    const coilFreq = 9.6;
     const cfAng = coilFreq * u1;
     const ccf = Math.cos(cfAng);
     const scf = Math.sin(cfAng);
@@ -348,14 +348,16 @@ export function evalOrganNodeFieldAndGrad(node, p) {
   let pTw = p;
   let ct = 1;
   let st = 0;
+  let uTw0 = uN0;
+  let uTw2 = uN2;
 
   if (omegaTwist !== 0) {
     const tw = omegaTwist * uN1;
     ct = Math.cos(tw);
     st = Math.sin(tw);
-    const uTw0 = uN0 * ct - uN2 * st;
+    uTw0 = uN0 * ct - uN2 * st;
     const uTw1 = uN1;
-    const uTw2 = uN0 * st + uN2 * ct;
+    uTw2 = uN0 * st + uN2 * ct;
     pTw = [
       nodeOrigin[0] + RN[0] * uTw0 + RN[1] * uTw1 + RN[2] * uTw2,
       nodeOrigin[1] + RN[3] * uTw0 + RN[4] * uTw1 + RN[5] * uTw2,
@@ -418,11 +420,14 @@ export function evalOrganNodeFieldAndGrad(node, p) {
   const cosCenter = Math.cos(sectorCenterRad);
   const sinCenter = Math.sin(sectorCenterRad);
 
-  const rhoN = Math.sqrt(uN0 * uN0 + uN2 * uN2 + 1e-12);
-  const wAz = rhoN * cosHalf - (uN0 * cosCenter + uN2 * sinCenter);
-  const dwAzDuN0 = (uN0 / rhoN) * cosHalf - cosCenter;
-  const dwAzDuN2 = (uN2 / rhoN) * cosHalf - sinCenter;
-  const gradWAz = rotateVecByMat3(RN, dwAzDuN0, 0, dwAzDuN2);
+  const rhoN = Math.sqrt(uTw0 * uTw0 + uTw2 * uTw2 + 1e-12);
+  const wAz = rhoN * cosHalf - (uTw0 * cosCenter + uTw2 * sinCenter);
+  const dwAzDuTw0 = (uTw0 / rhoN) * cosHalf - cosCenter;
+  const dwAzDuTw2 = (uTw2 / rhoN) * cosHalf - sinCenter;
+  const dwAzDuN0 = ct * dwAzDuTw0 + st * dwAzDuTw2;
+  const dwAzDuN1 = omegaTwist !== 0 ? omegaTwist * (-uTw2 * dwAzDuTw0 + uTw0 * dwAzDuTw2) : 0;
+  const dwAzDuN2 = -st * dwAzDuTw0 + ct * dwAzDuTw2;
+  const gradWAz = rotateVecByMat3(RN, dwAzDuN0, dwAzDuN1, dwAzDuN2);
 
   const axisU1World = [RN[1], RN[4], RN[7]];
   const negAxisU1World = [-RN[1], -RN[4], -RN[7]];
@@ -827,8 +832,10 @@ function makePeelingMeridianNode({
   parentId,
   role,
   azimuthRad,
-  yBase,
-  rAttach,
+  yBase = 0,
+  rAttach = 0,
+  baseWorldPos = null,
+  outwardPitchRad = 0,
   majorR,
   minorR,
   poloidalB,
@@ -838,26 +845,62 @@ function makePeelingMeridianNode({
   sectorHalfRad,
   taperWeight,
   collarMode,
+  chamberMode = CHAMBER_MODES.NEG_POS,
   torsionKappa = 0,
   omegaTwist = 0,
   cassiniAmp = 0,
   cassiniPhase = 0,
   cassiniModulus = 47,
   albedo,
-  rotorQuat = [0, 0, 0, 1]
+  rotorQuat = null
 }) {
   const dx = Math.cos(azimuthRad);
   const dz = Math.sin(azimuthRad);
-  const offsetDist = majorR - minorR - rAttach;
-  const centerA = [-offsetDist * dx, yBase, -offsetDist * dz];
-  const centerB = [-(offsetDist - wallThick) * dx, yBase, -(offsetDist - wallThick) * dz];
-  const nQuat = normalizeQuat(rotorQuat);
+  const pitchQuat = outwardPitchRad !== 0
+    ? quatFromAxisAngle(-dz, 0, dx, -outwardPitchRad)
+    : [0, 0, 0, 1];
+  const nQuat = rotorQuat ? normalizeQuat(quatMultiply(rotorQuat, pitchQuat)) : normalizeQuat(pitchQuat);
+  const RN = quatToMat3(nQuat);
+
+  let centerA;
+  let centerB;
+  if (baseWorldPos) {
+    const midRho = chamberMode === CHAMBER_MODES.NEG_NEG
+      ? majorR
+      : (majorR - minorR + 0.45 * wallThick);
+    const worldOff = rotateVecByMat3(RN, midRho * dx, 0, midRho * dz);
+    centerA = [
+      baseWorldPos[0] - worldOff[0],
+      baseWorldPos[1] - worldOff[1],
+      baseWorldPos[2] - worldOff[2]
+    ];
+    const shiftBWorld = chamberMode === CHAMBER_MODES.NEG_NEG
+      ? [0, 0, 0]
+      : rotateVecByMat3(RN, wallThick * dx, 0, wallThick * dz);
+    centerB = [
+      centerA[0] + shiftBWorld[0],
+      centerA[1] + shiftBWorld[1],
+      centerA[2] + shiftBWorld[2]
+    ];
+  } else {
+    const offsetDist = majorR - minorR - rAttach;
+    centerA = [-offsetDist * dx, yBase, -offsetDist * dz];
+    const shiftBWorld = rotateVecByMat3(RN, wallThick * dx, 0, wallThick * dz);
+    centerB = [
+      centerA[0] + shiftBWorld[0],
+      centerA[1] + shiftBWorld[1],
+      centerA[2] + shiftBWorld[2]
+    ];
+  }
+
+  const minorRB = chamberMode === CHAMBER_MODES.NEG_NEG ? Math.max(minorR * 4.5, 0.14) : minorR;
+  const poloidalBB = chamberMode === CHAMBER_MODES.NEG_NEG ? Math.max(poloidalB * 1.25, 0.65) : poloidalB;
 
   return {
     id,
     parentId,
     role,
-    chamberMode: CHAMBER_MODES.NEG_POS,
+    chamberMode,
     smoothTau: 0.010,
     torusA: {
       center: centerA,
@@ -874,24 +917,69 @@ function makePeelingMeridianNode({
       center: centerB,
       rotorQuat: nQuat,
       majorR,
-      minorR,
-      poloidalB,
+      minorR: minorRB,
+      poloidalB: poloidalBB,
       torsionKappa: 0,
       cassiniAmp: 0,
       cassiniPhase: 0,
       cassiniModulus
     },
+    wallThick,
     nodeOrigin: [...centerA],
     nodeQuat: [...nQuat],
     omegaTwist,
     sectorCenterRad: azimuthRad,
-    sectorHalfRad: Math.min(0.68, Math.max(0.10, sectorHalfRad)),
+    sectorHalfRad: Math.min(0.68, Math.max(0.045, sectorHalfRad)),
     spanMin,
     spanMax,
     taperWeight,
     collarMode,
     albedo: [...albedo]
   };
+}
+
+function evalMeridianSpineWorldPoint(parentNode, u1) {
+  const RN = quatToMat3(parentNode.nodeQuat ?? parentNode.torusA.rotorQuat);
+  const cA = parentNode.torusA.center;
+  const th = parentNode.sectorCenterRad ?? 0;
+  const majorR = parentNode.torusA.majorR;
+  const minorR = parentNode.torusA.minorR;
+  const polB = Math.max(1e-6, parentNode.torusA.poloidalB);
+  const wallThick = parentNode.wallThick ?? 0.036;
+  const eta = Math.min(0.95, Math.abs(u1) / polB);
+  const alpha = Math.sqrt(Math.max(0.04, 1 - eta * eta));
+  const rhoMid = parentNode.chamberMode === CHAMBER_MODES.NEG_NEG
+    ? majorR
+    : (majorR - minorR * alpha + 0.45 * wallThick);
+
+  let wx = rhoMid * Math.cos(th);
+  let wz = rhoMid * Math.sin(th);
+  const kappa = parentNode.torusA.torsionKappa ?? 0;
+  if (Math.abs(kappa) > 1e-7) {
+    const coilAmp = (0.072 * kappa) / (1 + 0.55 * Math.abs(kappa));
+    const cf = 9.6 * u1;
+    const dx = wx - coilAmp * (Math.cos(cf) - 1);
+    const dz = wz - coilAmp * Math.sin(cf);
+    const ang = kappa * u1;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    wx = dx * ca + dz * sa;
+    wz = -dx * sa + dz * ca;
+  }
+
+  let uN0 = wx;
+  let uN2 = wz;
+  const omega = parentNode.omegaTwist ?? 0;
+  if (Math.abs(omega) > 1e-7) {
+    const tw = omega * u1;
+    const ct = Math.cos(tw);
+    const st = Math.sin(tw);
+    uN0 = wx * ct + wz * st;
+    uN2 = -wx * st + wz * ct;
+  }
+
+  const wOff = rotateVecByMat3(RN, uN0, u1, uN2);
+  return [cA[0] + wOff[0], cA[1] + wOff[1], cA[2] + wOff[2]];
 }
 
 function makeCrossingBladeNode({
@@ -901,18 +989,16 @@ function makeCrossingBladeNode({
   baseWorldPos,
   azimuthRad,
   outwardPitchRad,
-  bladeHalfLen,
-  majorRA = 0.36,
-  minorRA = 0.065,
-  poloidalBA = 0.30,
-  shiftB = 0.16,
-  majorRB = 0.218,
-  minorRB = 0.065,
-  poloidalBB = 0.26,
-  tiltRad = 0.49,
-  omegaTwist = 1.05,
-  sectorHalfRad = 0.52,
-  taperWeight = 0.58,
+  bladeLen,
+  baseThick = 0.020,
+  majorRA = 0.52,
+  minorRA = 0.085,
+  majorRB = 0.28,
+  minorRB = 0.16,
+  rollRad = 0.10,
+  omegaTwist = 0.90,
+  sectorHalfRad = 0.48,
+  taperWeight = 0.06,
   collarMode = 1,
   albedo
 }) {
@@ -921,8 +1007,16 @@ function makeCrossingBladeNode({
   const nodeQuat = quatMultiply(qYaw, qPitch);
   const RN = quatToMat3(nodeQuat);
 
-  const innerR = majorRA - minorRA;
-  const localAnchor = [innerR, -bladeHalfLen * 0.85, 0];
+  const poloidalBA = bladeLen * 1.24;
+  const poloidalBB = bladeLen * 2.10;
+  const innerRA = majorRA - minorRA;
+  const innerRB = majorRB - minorRB;
+  const deltaRhoA = minorRA * (1 - Math.sqrt(Math.max(0.01, 1 - (1 / 1.24) ** 2)));
+  const deltaRhoB = minorRB * (1 - Math.sqrt(Math.max(0.01, 1 - (1 / 2.10) ** 2)));
+  const shiftB = innerRA - innerRB + baseThick;
+  const pitchB = -Math.atan2(Math.max(0.012, (deltaRhoA - deltaRhoB) - baseThick + 0.0025), bladeLen);
+
+  const localAnchor = [innerRA + 0.45 * baseThick, 0, 0];
   const worldAnchorOffset = rotateVecByMat3(RN, localAnchor[0], localAnchor[1], localAnchor[2]);
   const centerA = [
     baseWorldPos[0] - worldAnchorOffset[0],
@@ -936,7 +1030,10 @@ function makeCrossingBladeNode({
     centerA[1] + shiftWorld[1],
     centerA[2] + shiftWorld[2]
   ];
-  const qTiltLocal = quatFromAxisAngle(1, 0, 0, tiltRad);
+  const qTiltLocal = quatMultiply(
+    quatFromAxisAngle(0, 0, 1, pitchB),
+    quatFromAxisAngle(1, 0, 0, rollRad)
+  );
   const quatB = quatMultiply(nodeQuat, qTiltLocal);
 
   return {
@@ -944,7 +1041,7 @@ function makeCrossingBladeNode({
     parentId,
     role,
     chamberMode: CHAMBER_MODES.NEG_POS,
-    smoothTau: 0.010,
+    smoothTau: 0.008,
     torusA: {
       center: centerA,
       rotorQuat: nodeQuat,
@@ -971,9 +1068,9 @@ function makeCrossingBladeNode({
     nodeQuat: [...nodeQuat],
     omegaTwist,
     sectorCenterRad: 0,
-    sectorHalfRad: Math.min(0.62, Math.max(0.20, sectorHalfRad)),
-    spanMin: -bladeHalfLen,
-    spanMax: bladeHalfLen,
+    sectorHalfRad: Math.min(0.60, Math.max(0.24, sectorHalfRad)),
+    spanMin: -0.018,
+    spanMax: bladeLen,
     taperWeight,
     collarMode,
     albedo: [...albedo]
@@ -991,32 +1088,32 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   const bloomSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.PISANO_0]));
   const tendrilSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.CHEB_T5]));
 
-  const stemHeight = 0.36 + 0.94 * apicalSignal;
-  const b0 = 1.65 + 0.35 * apicalSignal;
-  const r0 = 0.24;
+  const stemHeight = 0.34 + 0.78 * apicalSignal;
+  const b0 = 1.75 + 0.25 * apicalSignal;
+  const r0 = 0.18;
 
   const nodes = [];
   const dagEdges = [];
   let nextId = 0;
 
-  const stemAlbedo = [0.22, 0.56 + 0.10 * apicalSignal, 0.24];
+  const stemAlbedo = [0.20, 0.58 + 0.10 * apicalSignal, 0.22];
   const stemNode = makePeelingMeridianNode({
     id: nextId++,
     parentId: -1,
     role: ORGAN_ROLES.STELE_STEM,
     azimuthRad: 0,
     yBase: 0.0,
-    rAttach: -0.012,
-    majorR: 0.56,
+    rAttach: -0.022,
+    majorR: 0.52,
     minorR: r0,
     poloidalB: b0,
-    wallThick: 0.052,
-    spanMin: -0.01,
+    wallThick: 0.044,
+    spanMin: -0.02,
     spanMax: stemHeight,
-    sectorHalfRad: 0.32,
-    taperWeight: 0.22,
+    sectorHalfRad: 0.068,
+    taperWeight: 0.04,
     collarMode: 1,
-    torsionKappa: 0.08 * apicalSignal,
+    torsionKappa: 0.05 * apicalSignal,
     omegaTwist: 0,
     albedo: stemAlbedo
   });
@@ -1024,82 +1121,90 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   const stemId = stemNode.id;
 
   const branchCount = peelSignal >= 0.45 ? 4 : 0;
-  const peelGamma = 0.36 + 0.14 * peelSignal;
-  const branchIds = [];
+  const peelGamma = 0.48 + 0.18 * peelSignal;
+  const branchNodes = [];
 
   for (let k = 1; k <= branchCount; k++) {
-    const az = k * GOLDEN_ANGLE_RAD + 0.35;
-    const rk = r0 * (1 + 0.18 * k);
+    const az = k * GOLDEN_ANGLE_RAD + 0.38;
+    const rk = r0 * (1.35 + 0.22 * k);
     const bk = b0 * (PHI_CONST ** (-peelGamma * k));
-    const yAttach = stemHeight * (0.18 + 0.12 * k);
-    const branchSpan = Math.min(bk * 0.78, 0.28 + 0.09 * (5 - k) * apicalSignal);
+    const yAttach = stemHeight * (0.20 + 0.145 * k);
+    const attachPos = evalMeridianSpineWorldPoint(stemNode, yAttach);
+    const branchSpan = Math.min(bk * 0.74, 0.32 + 0.07 * (5 - k) * apicalSignal);
     const bNode = makePeelingMeridianNode({
       id: nextId++,
       parentId: stemId,
       role: ORGAN_ROLES.PEELING_BRANCH,
       azimuthRad: az,
-      yBase: yAttach,
-      rAttach: 0.012,
-      majorR: rk + 0.28,
+      baseWorldPos: attachPos,
+      outwardPitchRad: 0.56 + 0.09 * k,
+      majorR: rk + 0.26,
       minorR: rk,
       poloidalB: bk,
-      wallThick: 0.036,
-      spanMin: 0.0,
+      wallThick: 0.030,
+      spanMin: -0.02,
       spanMax: branchSpan,
-      sectorHalfRad: 0.18,
-      taperWeight: 0.38,
+      sectorHalfRad: 0.056,
+      taperWeight: 0.06,
       collarMode: 1,
-      torsionKappa: 0.12,
-      omegaTwist: 0.18,
-      albedo: [0.26, 0.62, 0.26]
+      torsionKappa: 0.10 * (k % 2 === 0 ? 1 : -1),
+      omegaTwist: 0,
+      albedo: [0.24, 0.64, 0.25]
     });
     nodes.push(bNode);
     dagEdges.push([stemId, bNode.id]);
-    branchIds.push(bNode.id);
+    branchNodes.push(bNode);
   }
 
   let leafCount = 2;
   if (leafSignal >= 0.32) {
-    leafCount = bloomSignal >= 0.5 ? 4 : 5;
+    leafCount = 6;
   }
-  const omegaLeaf = 0.45 + 1.05 * leafSignal;
-  const taperLeaf = 0.48 + 0.28 * leafSignal;
+  const omegaLeaf = 0.65 + 1.15 * leafSignal;
 
   for (let m = 0; m < leafCount; m++) {
-    const az = m * GOLDEN_ANGLE_RAD + 0.85;
-    const frac = (m + 0.6) / (leafCount + 0.5);
-    const yLeaf = branchCount > 0
-      ? stemHeight * (0.20 + 0.52 * frac)
-      : stemHeight * (0.22 + 0.45 * frac);
-    const pitch = branchCount > 0 ? 0.62 + 0.12 * (m % 2) : 0.78 + 0.08 * (m % 2);
-    const halfLen = 0.18 + 0.08 * leafSignal;
-    const parentId = branchIds.length > 0 ? branchIds[m % branchIds.length] : stemId;
-    const rAttachWorld = branchIds.length > 0 ? 0.045 : 0.022;
+    const frac = (m + 0.4) / (leafCount + 0.3);
+    let parentId = stemId;
+    let leafAttachPos;
+    let az;
+    let pitch;
+
+    if (branchNodes.length > 0 && m < branchNodes.length) {
+      const bParent = branchNodes[m];
+      parentId = bParent.id;
+      const uBranch = bParent.spanMax * 0.68;
+      leafAttachPos = evalMeridianSpineWorldPoint(bParent, uBranch);
+      az = bParent.sectorCenterRad + (m % 2 === 0 ? 0.22 : -0.22);
+      pitch = 0.92 + 0.14 * (m % 2);
+    } else {
+      az = m * GOLDEN_ANGLE_RAD + 0.75;
+      const yLeaf = branchNodes.length > 0
+        ? stemHeight * (0.24 + 0.52 * frac)
+        : stemHeight * (0.18 + 0.62 * frac);
+      leafAttachPos = evalMeridianSpineWorldPoint(stemNode, yLeaf);
+      pitch = 0.88 + 0.14 * (m % 2);
+    }
+
+    const bladeLen = 0.36 + 0.20 * leafSignal - 0.02 * (m % 3);
     const leafNode = makeCrossingBladeNode({
       id: nextId++,
       parentId,
       role: ORGAN_ROLES.CROSSING_LEAF,
-      baseWorldPos: [
-        rAttachWorld * Math.cos(az),
-        yLeaf,
-        rAttachWorld * Math.sin(az)
-      ],
+      baseWorldPos: leafAttachPos,
       azimuthRad: az,
       outwardPitchRad: pitch,
-      bladeHalfLen: halfLen,
-      majorRA: 0.36,
-      minorRA: 0.065,
-      poloidalBA: Math.max(0.27, halfLen + 0.05),
-      shiftB: 0.16,
-      majorRB: 0.218,
-      minorRB: 0.065,
-      poloidalBB: Math.max(0.24, halfLen + 0.02),
-      tiltRad: 0.50 + 0.08 * leafSignal,
+      bladeLen,
+      baseThick: 0.021,
+      majorRA: 0.52,
+      minorRA: 0.085,
+      majorRB: 0.28,
+      minorRB: 0.16,
+      rollRad: 0.10 * (m % 2 === 0 ? 1 : -1),
       omegaTwist: omegaLeaf * (m % 2 === 0 ? 1 : -1),
-      sectorHalfRad: 0.52,
-      taperWeight: taperLeaf,
+      sectorHalfRad: 0.48,
+      taperWeight: 0.05,
       collarMode: 1,
-      albedo: [0.18, 0.72, 0.30]
+      albedo: [0.16 + 0.05 * (m % 2), 0.72 + 0.06 * leafSignal, 0.26]
     });
     nodes.push(leafNode);
     dagEdges.push([parentId, leafNode.id]);
@@ -1108,37 +1213,36 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   let cupAnchor = null;
   if (bloomSignal >= 0.42) {
     const petalNodes = [];
-    const yApex = stemHeight - 0.02;
+    const yApex = stemHeight - 0.015;
+    const apexWorld = evalMeridianSpineWorldPoint(stemNode, yApex);
     const petalCount = 5;
-    const cupRadius = 0.132;
+    const cupRadius = 0.020;
 
     for (let m = 0; m < petalCount; m++) {
-      const az = (m * 2 * Math.PI) / petalCount + 0.22;
+      const az = (m * 2 * Math.PI) / petalCount + 0.18;
       const pNode = makeCrossingBladeNode({
         id: nextId++,
         parentId: stemId,
         role: ORGAN_ROLES.COROLLA_PETAL,
         baseWorldPos: [
-          cupRadius * Math.cos(az),
-          yApex,
-          cupRadius * Math.sin(az)
+          apexWorld[0] + cupRadius * Math.cos(az),
+          apexWorld[1],
+          apexWorld[2] + cupRadius * Math.sin(az)
         ],
         azimuthRad: az,
-        outwardPitchRad: 0.28,
-        bladeHalfLen: 0.15,
-        majorRA: 0.32,
-        minorRA: 0.056,
-        poloidalBA: 0.21,
-        shiftB: 0.12,
-        majorRB: 0.214,
-        minorRB: 0.056,
-        poloidalBB: 0.19,
-        tiltRad: 0.44,
-        omegaTwist: 0.22,
+        outwardPitchRad: 0.62,
+        bladeLen: 0.28,
+        baseThick: 0.019,
+        majorRA: 0.52,
+        minorRA: 0.085,
+        majorRB: 0.30,
+        minorRB: 0.16,
+        rollRad: 0.08,
+        omegaTwist: 0.16 * (m % 2 === 0 ? 1 : -1),
         sectorHalfRad: 0.50,
-        taperWeight: 0.52,
+        taperWeight: 0.05,
         collarMode: 1,
-        albedo: [0.92, 0.38 + 0.18 * (m % 2), 0.64]
+        albedo: [0.95, 0.38 + 0.14 * (m % 2), 0.65]
       });
       nodes.push(pNode);
       petalNodes.push(pNode);
@@ -1146,7 +1250,7 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
     }
 
     cupAnchor = solveNegativeSpaceAnchor(petalNodes, {
-      cupCenter: [0, yApex + 0.10, 0],
+      cupCenter: [apexWorld[0], apexWorld[1] + 0.09, apexWorld[2]],
       cupAxis: [0, 1, 0],
       lambdaPerp: 14.0,
       lambdaPar: 10.0,
@@ -1156,118 +1260,116 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
     const anchorPos = cupAnchor.anchorPos;
     const anchorParent = petalNodes[0].id;
 
-    for (let s = 0; s < 2; s++) {
-      const sAz = s * Math.PI + 0.65;
+    for (let s = 0; s < 3; s++) {
+      const sAz = (s * 2 * Math.PI) / 3 + 0.55;
       const stamenNode = makePeelingMeridianNode({
         id: nextId++,
         parentId: anchorParent,
         role: ORGAN_ROLES.CHILD_STAMEN,
         azimuthRad: sAz,
-        yBase: anchorPos[1] - 0.02,
-        rAttach: 0.018,
-        majorR: 0.24,
-        minorR: 0.09,
-        poloidalB: 0.34,
-        wallThick: 0.024,
-        spanMin: 0.0,
-        spanMax: 0.19,
-        sectorHalfRad: 0.16,
-        taperWeight: 0.30,
+        baseWorldPos: [anchorPos[0], anchorPos[1] - 0.03, anchorPos[2]],
+        outwardPitchRad: 0.26,
+        chamberMode: CHAMBER_MODES.NEG_NEG,
+        majorR: 0.16,
+        minorR: 0.012,
+        poloidalB: 0.28,
+        wallThick: 0.020,
+        spanMin: -0.015,
+        spanMax: 0.17,
+        sectorHalfRad: 0.085,
+        taperWeight: 0.04,
         collarMode: 1,
-        torsionKappa: 0.25,
-        albedo: [0.96, 0.82, 0.24]
+        torsionKappa: 0.18,
+        albedo: [0.98, 0.84, 0.20]
       });
-      stamenNode.torusA.center[0] += anchorPos[0];
-      stamenNode.torusA.center[2] += anchorPos[2];
-      stamenNode.torusB.center[0] += anchorPos[0];
-      stamenNode.torusB.center[2] += anchorPos[2];
-      stamenNode.nodeOrigin = [...stamenNode.torusA.center];
       nodes.push(stamenNode);
       dagEdges.push([anchorParent, stamenNode.id]);
     }
 
     if (tendrilSignal >= 0.42) {
-      const kappaTendril = 1.05 + 0.45 * tendrilSignal;
+      const kappaTendril = 0.48 + 0.36 * tendrilSignal;
       const tendrilNode = makePeelingMeridianNode({
         id: nextId++,
         parentId: anchorParent,
         role: ORGAN_ROLES.CHILD_TENDRIL,
         azimuthRad: 0.35,
-        yBase: anchorPos[1],
-        rAttach: 0.0,
-        majorR: 0.26,
-        minorR: 0.10,
-        poloidalB: 0.48,
-        wallThick: 0.032,
+        baseWorldPos: [anchorPos[0], anchorPos[1] - 0.025, anchorPos[2]],
+        outwardPitchRad: 0.14,
+        chamberMode: CHAMBER_MODES.NEG_NEG,
+        majorR: 0.075,
+        minorR: 0.015,
+        poloidalB: 0.68,
+        wallThick: 0.024,
         spanMin: -0.02,
-        spanMax: 0.38,
-        sectorHalfRad: 0.22,
-        taperWeight: 0.35,
+        spanMax: 0.48,
+        sectorHalfRad: 0.20,
+        taperWeight: 0.04,
         collarMode: 1,
         torsionKappa: kappaTendril,
-        omegaTwist: 0.85,
-        albedo: [0.46, 0.86, 0.34]
+        omegaTwist: 10.5,
+        albedo: [0.46, 0.92, 0.32]
       });
-      tendrilNode.torusA.center[0] += anchorPos[0];
-      tendrilNode.torusA.center[2] += anchorPos[2];
-      tendrilNode.torusB.center[0] += anchorPos[0];
-      tendrilNode.torusB.center[2] += anchorPos[2];
-      tendrilNode.nodeOrigin = [...tendrilNode.torusA.center];
       nodes.push(tendrilNode);
       dagEdges.push([anchorParent, tendrilNode.id]);
     }
   }
 
-  const rootAlbedo = [0.86, 0.58, 0.24];
-  const tapDepth = 0.58 + 0.26 * rootSignal;
+  const collarBase = evalMeridianSpineWorldPoint(stemNode, 0.0);
+  const rootAlbedo = [0.88, 0.60, 0.26];
+  const tapDepth = 0.56 + 0.24 * rootSignal;
   const tapRootNode = makePeelingMeridianNode({
     id: nextId++,
     parentId: stemId,
     role: ORGAN_ROLES.LATERAL_ROOT,
-    azimuthRad: 0.2,
-    yBase: -0.02,
-    rAttach: -0.016,
-    majorR: 0.52,
-    minorR: 0.18,
-    poloidalB: 1.25,
-    wallThick: 0.056,
+    azimuthRad: 0.25,
+    baseWorldPos: [collarBase[0], -0.016, collarBase[2]],
+    outwardPitchRad: -0.06,
+    chamberMode: CHAMBER_MODES.NEG_NEG,
+    majorR: 0.26,
+    minorR: 0.020,
+    poloidalB: 1.05,
+    wallThick: 0.032,
     spanMin: -tapDepth,
-    spanMax: -0.015,
-    sectorHalfRad: 0.32,
-    taperWeight: 0.36,
+    spanMax: 0.02,
+    sectorHalfRad: 0.080,
+    taperWeight: 0.05,
     collarMode: -1,
-    torsionKappa: 0.18,
+    torsionKappa: 0.32,
+    omegaTwist: 1.4,
     cassiniAmp: 0.055,
     cassiniPhase: 0.2,
     cassiniModulus: CASSINI_MODULI[0],
-    albedo: [0.90, 0.62, 0.26]
+    albedo: [0.92, 0.64, 0.28]
   });
   nodes.push(tapRootNode);
   dagEdges.push([stemId, tapRootNode.id]);
 
-  const rootAzimuths = [-2.55, -0.45, 0.28, 2.72, 1.35];
+  const rootAzimuths = [-2.85, -0.28, 0.26, 2.88, 1.45];
   for (let rIdx = 0; rIdx < 5; rIdx++) {
     const az = rootAzimuths[rIdx];
-    const yStart = -0.06 - 0.075 * rIdx;
-    const latSpan = 0.36 + 0.16 * rootSignal;
+    const uTap = -0.07 - 0.095 * rIdx;
+    const rootAttach = evalMeridianSpineWorldPoint(tapRootNode, uTap);
+    const latSpan = 0.38 + 0.18 * rootSignal;
     const modVal = CASSINI_MODULI[rIdx];
     const rNode = makePeelingMeridianNode({
       id: nextId++,
       parentId: tapRootNode.id,
       role: ORGAN_ROLES.LATERAL_ROOT,
       azimuthRad: az,
-      yBase: yStart,
-      rAttach: 0.015,
-      majorR: 0.54,
-      minorR: 0.28,
-      poloidalB: 0.58 + 0.05 * rIdx,
-      wallThick: 0.044,
+      baseWorldPos: rootAttach,
+      outwardPitchRad: -(0.68 + 0.12 * (rIdx % 3)),
+      chamberMode: CHAMBER_MODES.NEG_NEG,
+      majorR: 0.24,
+      minorR: 0.014,
+      poloidalB: 0.68 + 0.04 * rIdx,
+      wallThick: 0.024,
       spanMin: -latSpan,
-      spanMax: -0.01,
-      sectorHalfRad: 0.22,
-      taperWeight: 0.34,
+      spanMax: 0.02,
+      sectorHalfRad: 0.065,
+      taperWeight: 0.05,
       collarMode: -1,
-      torsionKappa: 0.22 * (rIdx % 2 === 0 ? 1 : -1),
+      torsionKappa: 0.42 * (rIdx % 2 === 0 ? 1 : -1),
+      omegaTwist: 1.8 * (rIdx % 2 === 0 ? 1 : -1),
       cassiniAmp: 0.065,
       cassiniPhase: rIdx * 0.7,
       cassiniModulus: modVal,
@@ -1372,11 +1474,11 @@ export function createDefaultBotanicalCamera(opts = {}) {
   const srcEye = opts.eye ?? opts.pos ?? opts.camPos;
   const srcLook = opts.lookAt ?? opts.target;
   const srcUp = opts.upHint ?? opts.up;
-  const eye = srcEye ? [...srcEye] : (opts.closeup ? [0, 0.55, 1.85] : [0, 0.26, 3.05]);
-  const lookAt = srcLook ? [...srcLook] : (opts.closeup ? [0, 0.52, 0] : [0, 0.22, 0]);
+  const eye = srcEye ? [...srcEye] : (opts.closeup ? [0.16, 1.32, 1.42] : [0, 0.44, 3.65]);
+  const lookAt = srcLook ? [...srcLook] : (opts.closeup ? [0.02, 1.22, 0] : [0, 0.40, 0]);
   const up = srcUp ? [...srcUp] : [0, 1, 0];
-  const fovDeg = opts.fovDeg ?? 42;
-  const tMax = opts.tMax ?? 6.0;
+  const fovDeg = opts.fovDeg ?? (opts.closeup ? 38 : 44);
+  const tMax = opts.tMax ?? 6.5;
   return {
     eye,
     pos: [...eye],
@@ -1670,8 +1772,8 @@ function evalFastNodeScalar(cn, px, py, pz) {
     const ang = cn.kappaA * wyA;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
-    const coilAmp = (0.06 * cn.kappaA) / (1 + Math.abs(cn.kappaA));
-    const cf = 2.4 * wyA;
+    const coilAmp = (0.072 * cn.kappaA) / (1 + 0.55 * Math.abs(cn.kappaA));
+    const cf = 9.6 * wyA;
     wxA = uTw0 * ca - uTw2 * sa + coilAmp * (Math.cos(cf) - 1);
     wzA = uTw0 * sa + uTw2 * ca + coilAmp * Math.sin(cf);
   }
@@ -1720,8 +1822,8 @@ function evalFastNodeScalar(cn, px, py, pz) {
     fVal += cn.taperWeight * (0.035 * s2 + 0.02 * s2 * s2);
   }
 
-  const rhoN = Math.sqrt(uN0 * uN0 + uN2 * uN2 + 1e-12);
-  const wAz = rhoN * cn.cosHalf - (uN0 * cn.cosCenter + uN2 * cn.sinCenter);
+  const rhoN = Math.sqrt(uTw0 * uTw0 + uTw2 * uTw2 + 1e-12);
+  const wAz = rhoN * cn.cosHalf - (uTw0 * cn.cosCenter + uTw2 * cn.sinCenter);
   const wAx = smaxTau(cn.spanMin - uN1, uN1 - cn.spanMax, 0.015);
 
   fVal = smaxTau(smaxTau(fVal, wAz, 0.012), wAx, 0.012);

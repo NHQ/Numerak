@@ -313,8 +313,8 @@ function buildDefaultBotanicalProbePoints64() {
   // 12 stem points
   for (let m = 0; m < 12; m++) {
     const frac = m / 11;
-    const y = 0.04 + frac * 1.31;
-    const r = (m % 3) * 0.032;
+    const y = 0.04 + frac * 1.02;
+    const r = (m % 3) * 0.022;
     const ang = m * goldenAz;
     pts.push([r * Math.cos(ang), y, r * Math.sin(ang)]);
   }
@@ -322,8 +322,8 @@ function buildDefaultBotanicalProbePoints64() {
   // 14 rosette leaf points
   for (let m = 0; m < 14; m++) {
     const frac = m / 13;
-    const y = 0.10 + frac * 0.44;
-    const r = 0.11 + (m % 4) * 0.13;
+    const y = 0.12 + frac * 0.42;
+    const r = 0.10 + (m % 4) * 0.12;
     const ang = m * goldenAz;
     pts.push([r * Math.cos(ang), y, r * Math.sin(ang)]);
   }
@@ -331,8 +331,8 @@ function buildDefaultBotanicalProbePoints64() {
   // 14 peeling branch canopy points
   for (let m = 0; m < 14; m++) {
     const frac = m / 13;
-    const y = 0.56 + frac * 0.72;
-    const r = 0.16 + (m % 4) * 0.15;
+    const y = 0.36 + frac * 0.62;
+    const r = 0.14 + (m % 4) * 0.14;
     const ang = (m + 3) * goldenAz;
     pts.push([r * Math.cos(ang), y, r * Math.sin(ang)]);
   }
@@ -340,8 +340,8 @@ function buildDefaultBotanicalProbePoints64() {
   // 12 floral cup & curling tendril points
   for (let m = 0; m < 12; m++) {
     const frac = m / 11;
-    const y = 0.95 + frac * 0.61;
-    const r = m < 3 ? 0.02 * m : 0.09 + ((m - 3) % 4) * 0.095;
+    const y = 1.02 + frac * 0.54;
+    const r = m < 3 ? 0.018 * m : 0.08 + ((m - 3) % 4) * 0.085;
     const ang = (m + 7) * goldenAz;
     pts.push([r * Math.cos(ang), y, r * Math.sin(ang)]);
   }
@@ -349,8 +349,8 @@ function buildDefaultBotanicalProbePoints64() {
   // 12 subterranean taproot & Cassini lateral rootlet points
   for (let m = 0; m < 12; m++) {
     const frac = m / 11;
-    const y = -0.05 - frac * 0.83;
-    const r = m < 4 ? 0.018 * m : 0.08 + ((m - 4) % 4) * 0.11;
+    const y = -0.05 - frac * 0.68;
+    const r = m < 4 ? 0.016 * m : 0.08 + ((m - 4) % 4) * 0.11;
     const ang = (m + 5) * goldenAz;
     pts.push([r * Math.cos(ang), y, r * Math.sin(ang)]);
   }
@@ -682,7 +682,7 @@ function projectGeneratorToGloatInPlace(gen, mW1, mb1, mW2, mb2, epsWeight) {
  */
 export function trainBotanicalLatentGenerator(opts = {}) {
   const epochs = Math.max(1, opts.epochs ?? 90);
-  const lr = opts.learningRate ?? 0.11;
+  const lr = opts.learningRate ?? 0.15;
   const lambdaOcc = opts.lambdaOcc ?? 0.08;
   const lambdaEik = opts.lambdaEik ?? 5e-4;
   const epsWeight = Math.max(1e-5, opts.epsWeight ?? DEFAULT_EPS_WEIGHT);
