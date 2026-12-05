@@ -3,4 +3,8 @@ node_modules/
 data/*-ubyte
 visualizer/docs/.vitepress/cache/
 visualizer/docs/.vitepress/dist/
+out/
+tests/toroidal_engine/output/
+tests/toroidal_engine/output_v2/
+residuallayers.pdf
 

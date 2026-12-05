@@ -253,6 +253,7 @@ export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './math/GAdicHenselDixonSolver.js';
+export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
