@@ -148,11 +148,104 @@ export {
     packBidirDataset
 } from './deep_learning/GoldenBidirectionalTransformerWebGPU.js';
 export {
+    GoBoardFeaturesWebGPU,
+    GO_GPU_BOARD_WORDS,
+    GO_GPU_META_STRIDE
+} from './deep_learning/GoBoardFeaturesWebGPU.js';
+export {
+    QCSP_MAX_BOARD_N,
+    QCSP_MAX_CELLS,
+    QCSP_SHAPE_TABLE_SIZE,
+    GOLDEN_QCSP_CHECKPOINT_FORMAT,
+    DEFAULT_TILED_QCSP_CONFIG,
+    computeQcspChecksum,
+    encodeQcspShapeTableSparse,
+    decodeQcspShapeTableFromCheckpoint,
+    buildQcspCheckpoint,
+    generateGoldenAngleEndgames,
+    encode3x3Pattern16,
+    imprintGoldenAngleShapeTable,
+    trainQcspShapeTableFromGames,
+    GoTiledQCSPCPUInference,
+    GoTiledQCSPWebGPU
+} from './deep_learning/GoTiledQCSPWebGPU.js';
+export {
+    GLOG_Q12_TWO,
+    GLOG_Q12_256,
+    GLOG_Q12_4096,
+    WGSL_MWN_GLOG_ARITH,
+    glogQ12JS,
+    gexpQ12JS,
+    glogDivI32PreJS,
+    glogDivShlI32PreJS,
+    glogDivI32JS,
+    goldenExpPhi256GlogJS,
+    goldenExpPhi256PrepJS,
+    goldenExpPhi256FastJS
+} from './engine/wgsl_libs/mwn_glog_arith.js';
+export {
     GoldenDLHypervisor,
     makeStandardOptimAxes,
     makeMultiTaskLossAxes,
     makeSearchPolicyAxes
 } from './deep_learning/GoldenDLHypervisor.js';
+export {
+    GOLDEN_QCSP_SOLVER_FORMAT,
+    QCSP_GEN_MAX_AXES,
+    QCSP_GEN_MAX_CHANNELS,
+    QCSP_GEN_NUM_REGIMES,
+    QCSP_GEN_NUM_ACTIONS,
+    QCSP_GEN_HASH_SIZE,
+    QCSP_GEN_TABLE_WORDS,
+    QCSP_ACTION_STAY,
+    QCSP_ACTION_LOCAL_STEP,
+    QCSP_ACTION_LOCAL_MULTI,
+    QCSP_ACTION_CONTINUE_VEL,
+    QCSP_ACTION_REVERSE_DIR,
+    QCSP_ACTION_DRAMATIC_JUMP,
+    QCSP_ACTION_ELITE_BRANCH,
+    QCSP_ACTION_SWITCH_NET,
+    QCSP_ACTION_NAMES,
+    DEFAULT_QCSP_SOLVER_CONFIG,
+    encodePairKey24,
+    encodeSeqKey24,
+    encodeTrajectoryRegime6,
+    flipAdversarialRegime6,
+    lookupGeneralHashBiasJS,
+    upsertGeneralHashEntryJS,
+    encodeGeneralHashSparse,
+    decodeGeneralHashSparse,
+    computeGeneralQcspChecksum,
+    GoldenQCSPSolverCPU,
+    GoldenQCSPSolverWebGPU,
+    GoldenQCSPHypervisor
+} from './deep_learning/GoldenQCSPSolver.js';
+export {
+    IDEAL_FORM_GRID_SIZE,
+    IDEAL_FORM_TOKENS,
+    IDEAL_FORM_GRID_SIZE_7,
+    IDEAL_FORM_TOKENS_7,
+    MNIST_CLASS_NAMES,
+    FASHION_CLASS_NAMES,
+    buildGrid14Topology,
+    buildGrid7Topology,
+    downsample28To14Signed,
+    downsample28To7Signed,
+    downsampleForm14To7,
+    encodeImage28ToGrid14Sample,
+    encodeImage28ToGrid7Sample,
+    encodeImage28WithBottleneck14,
+    encodeImage28WithBottleneck7,
+    makeIdealFormVisionCSPAxes,
+    buildHandGeneratedDigitForms14,
+    discoverInitialIdealForms14,
+    refineIdealFormsEM,
+    measureIdealFormSeparation,
+    classifyByIdealFormDistance,
+    evaluateIdealFormRestoration,
+    renderCanvas14Lines,
+    renderFormTriptychASCII
+} from './deep_learning/GoldenIdealFormVision.js';
 export * from './engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/processes/GoldenGloatProcess.js';

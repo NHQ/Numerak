@@ -1,19 +1,19 @@
 {
   "format": "numerak-golden-go-gnn-v1",
   "version": 1,
-  "createdAt": "2026-11-29T02:41:00.278Z",
+  "createdAt": "2026-11-29T19:52:46.341Z",
   "endianness": "little",
-  "checksum": "878dcd94",
+  "checksum": "7175914b",
   "architecture": {
     "hiddenDim": 64,
     "numNodeFeatures": 32,
-    "numHops": 6,
+    "numHops": 4,
     "weightTied": true,
     "numLayers": 1,
     "dirtySlots": 8,
-    "maxWeightOrd": 12,
+    "maxWeightOrd": 10,
     "polMargin": 233,
-    "valWeight": 3,
+    "valWeight": 2,
     "totalWeights": 18819,
     "offsets": {
       "offWIn": 0,
@@ -31,14 +31,15 @@
   },
   "weightStats": {
     "totalWeights": 18819,
-    "nonZeroWeights": 8857,
-    "sparsityPct": 52.94,
-    "maxAbsWeight": 148,
-    "avgActiveFibSlots": 1.88
+    "nonZeroWeights": 8103,
+    "sparsityPct": 56.94,
+    "maxAbsWeight": 59,
+    "avgActiveFibSlots": 1.44
   },
   "meta": {
     "modelId": "numerak-golden-go-v1",
-    "displayName": "Numerak Golden GNN Go v1 (Gen 31, Pure-Integer Multi-Scale)",
+    "displayName": "Numerak Golden GNN Go v1 (Gen 0, Pure-Integer Multi-Scale)",
+    "generation": 0,
     "supportedBoardSizes": [
       5,
       7,
@@ -220,8 +221,8 @@
       "cPuct": 680,
       "batchLeaves": 4,
       "tacticalPriorBlend": 1,
-      "gnnPriorWeight": 4,
-      "gnnValueWeight": 3,
+      "gnnPriorWeight": 2,
+      "gnnValueWeight": 1,
       "adaptiveHalt": true,
       "reuseTree": true,
       "seed": 1597
@@ -270,362 +271,24 @@
     },
     "trainingProvenance": {
       "generations": [
-        "gen0_9x9_bootstrap_64g",
-        "gen1_9x9_gnn_rl_16g",
-        "gen1_13x13_gnn_rl_10g",
-        "gen1_19x19_mixed_16g",
-        "gen2_rl_9_19",
-        "gen3_rl_9_19",
-        "gen4_rl_9_19",
-        "gen5_rl_19",
-        "gen6_rl_19",
-        "gen7_rl_19",
-        "gen8_rl_19",
-        "gen9_rl_19",
-        "gen10_rl_19",
-        "gen11_rl_19",
-        "gen12_rl_19",
-        "gen13_rl_19",
-        "gen14_rl_19",
-        "gen15_rl_19",
-        "gen16_rl_19",
-        "gen17_rl_19",
-        "gen18_rl_19",
-        "gen19_rl_19",
-        "gen20_rl_19",
-        "gen21_rl_19",
-        "gen22_rl_19",
-        "gen23_rl_19",
-        "gen24_rl_19",
-        "gen25_rl_19",
-        "gen26_gnn_9_19",
-        "gen27_gnn_19",
-        "gen28_gnn_19",
-        "gen29_gnn_19",
-        "gen30_gnn_9_19",
-        "gen31_gnn_9_19"
+        "gen0_bootstrap"
       ],
       "metricsByBoardSize": {
         "9x9": {
           "numHops": 4,
-          "winAccPct": 54.78,
-          "top1Pct": 59.93,
-          "top3Pct": 77.21,
-          "top5Pct": 78.68,
-          "auxAccPct": 0,
-          "metalMsPerBoard": 0.53
-        },
-        "13x13": {
-          "numHops": 5,
-          "winAccPct": 50,
-          "top1Pct": 85.71,
-          "top3Pct": 92.86,
-          "top5Pct": 94.05,
-          "metalMsPerBoard": 1.39
-        },
-        "19x19": {
-          "numHops": 6,
-          "winAccPct": 52.78,
-          "top1Pct": 67.13,
-          "top3Pct": 84.03,
-          "top5Pct": 85.65,
-          "auxAccPct": 0,
-          "metalMsPerBoard": 3.77
+          "winAccPct": 57.72,
+          "top1Pct": 69.85,
+          "top3Pct": 90.81,
+          "top5Pct": 95.59,
+          "auxAccPct": 0
         }
-      },
-      "headToHead": {
-        "9x9_gnn1ply_vs_random": "6-0 (+47.8 pts)",
-        "9x9_mcts_vs_tight_heur": "5-1 (+5.3 pts)",
-        "9x9_mcts_vs_heur_mcts": "6-0 (+18 pts)",
-        "19x19_gnn1ply_vs_random": "2-0 (+60 pts)",
-        "19x19_mcts_vs_tight_heur": "3-1 (+26.3 pts)",
-        "19x19_mcts_vs_heur_mcts": "0-2 (-38 pts)"
       }
-    },
-    "generation": 31,
-    "cumulativeReplayGames": {
-      "9x9": 140,
-      "13x13": 0,
-      "19x19": 600
-    },
-    "lastArenaResult": {
-      "generation": 31,
-      "score": "5-1",
-      "avgMarginPts": 13.3,
-      "arena9x9": "4-0 (+9 pts)",
-      "arena19x19": "1-1 (+22 pts)",
-      "multiScaleValDelta": -4.94
     },
     "promotionHistory": [
       {
-        "generation": 2,
-        "promotedAt": "2026-11-28T08:16:03.514Z",
-        "prevChecksum": "44903fe2",
-        "arenaScore": "6-0",
-        "avgArenaMarginPts": 22.2,
-        "multiScaleValDelta": -13.07,
-        "forced": false
-      },
-      {
-        "generation": 3,
-        "promotedAt": "2026-11-28T08:29:10.704Z",
-        "prevChecksum": "3935cfd6",
-        "arenaScore": "6-2",
-        "avgArenaMarginPts": 17,
-        "multiScaleValDelta": -30.91,
-        "forced": false
-      },
-      {
-        "generation": 4,
-        "promotedAt": "2026-11-28T08:42:06.844Z",
-        "prevChecksum": "f97e2e2d",
-        "arenaScore": "4-4",
-        "avgArenaMarginPts": 6,
-        "multiScaleValDelta": -22.57,
-        "forced": false
-      },
-      {
-        "generation": 5,
-        "promotedAt": "2026-11-28T09:10:28.089Z",
-        "prevChecksum": "443ab22c",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 20.5,
-        "multiScaleValDelta": -6.04,
-        "forced": false
-      },
-      {
-        "generation": 6,
-        "promotedAt": "2026-11-28T09:16:47.212Z",
-        "prevChecksum": "bb6d62cf",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 27.5,
-        "multiScaleValDelta": -9.97,
-        "forced": false
-      },
-      {
-        "generation": 7,
-        "promotedAt": "2026-11-28T09:30:58.332Z",
-        "prevChecksum": "5681fa00",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 14.5,
-        "multiScaleValDelta": -4.93,
-        "forced": false
-      },
-      {
-        "generation": 8,
-        "promotedAt": "2026-11-28T09:46:58.222Z",
-        "prevChecksum": "00954d02",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 24.5,
-        "multiScaleValDelta": -2.4,
-        "forced": false
-      },
-      {
-        "generation": 9,
-        "promotedAt": "2026-11-28T09:52:26.754Z",
-        "prevChecksum": "8075ef88",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 8,
-        "multiScaleValDelta": -4.87,
-        "forced": false
-      },
-      {
-        "generation": 10,
-        "promotedAt": "2026-11-28T10:02:41.357Z",
-        "prevChecksum": "8b63d748",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 13,
-        "multiScaleValDelta": -1.9,
-        "forced": false
-      },
-      {
-        "generation": 11,
-        "promotedAt": "2026-11-28T10:07:57.199Z",
-        "prevChecksum": "bd7defeb",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": -7.5,
-        "multiScaleValDelta": 4.82,
-        "forced": false
-      },
-      {
-        "generation": 12,
-        "promotedAt": "2026-11-28T10:23:30.689Z",
-        "prevChecksum": "b5609698",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 18.5,
-        "multiScaleValDelta": -12.28,
-        "forced": false
-      },
-      {
-        "generation": 13,
-        "promotedAt": "2026-11-28T10:34:05.504Z",
-        "prevChecksum": "af065935",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 8,
-        "multiScaleValDelta": -7.2,
-        "forced": false
-      },
-      {
-        "generation": 14,
-        "promotedAt": "2026-11-28T10:44:50.847Z",
-        "prevChecksum": "94ef7a04",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 5,
-        "multiScaleValDelta": 0.71,
-        "forced": false
-      },
-      {
-        "generation": 15,
-        "promotedAt": "2026-11-28T10:50:08.155Z",
-        "prevChecksum": "22308143",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 59,
-        "multiScaleValDelta": -12.45,
-        "forced": false
-      },
-      {
-        "generation": 16,
-        "promotedAt": "2026-11-28T10:55:29.153Z",
-        "prevChecksum": "eb8e85df",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 39.5,
-        "multiScaleValDelta": -15.58,
-        "forced": false
-      },
-      {
-        "generation": 17,
-        "promotedAt": "2026-11-28T11:00:54.577Z",
-        "prevChecksum": "0c403edd",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 43.5,
-        "multiScaleValDelta": -7.32,
-        "forced": false
-      },
-      {
-        "generation": 18,
-        "promotedAt": "2026-11-28T11:06:19.319Z",
-        "prevChecksum": "99693f32",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 3,
-        "multiScaleValDelta": -3.94,
-        "forced": false
-      },
-      {
-        "generation": 19,
-        "promotedAt": "2026-11-28T11:11:43.961Z",
-        "prevChecksum": "e157ca1f",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": -6.5,
-        "multiScaleValDelta": 2.71,
-        "forced": false
-      },
-      {
-        "generation": 20,
-        "promotedAt": "2026-11-28T11:16:54.528Z",
-        "prevChecksum": "f6426874",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 46,
-        "multiScaleValDelta": -1.9,
-        "forced": false
-      },
-      {
-        "generation": 21,
-        "promotedAt": "2026-11-28T11:22:03.436Z",
-        "prevChecksum": "b919bdc4",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 53,
-        "multiScaleValDelta": -8.56,
-        "forced": false
-      },
-      {
-        "generation": 22,
-        "promotedAt": "2026-11-28T11:32:20.553Z",
-        "prevChecksum": "92ca89aa",
-        "arenaScore": "2-2",
-        "avgArenaMarginPts": 9,
-        "multiScaleValDelta": -6.73,
-        "forced": false
-      },
-      {
-        "generation": 23,
-        "promotedAt": "2026-11-28T11:47:19.436Z",
-        "prevChecksum": "7bd14055",
-        "arenaScore": "4-0",
-        "avgArenaMarginPts": 150.5,
-        "multiScaleValDelta": -5.78,
-        "forced": false
-      },
-      {
-        "generation": 24,
-        "promotedAt": "2026-11-28T17:06:05.180Z",
-        "prevChecksum": "9bc6192b",
-        "arenaScore": "12-0",
-        "avgArenaMarginPts": 55.5,
-        "multiScaleValDelta": -20.26,
-        "forced": false
-      },
-      {
-        "generation": 25,
-        "promotedAt": "2026-11-28T17:18:33.407Z",
-        "prevChecksum": "7557126a",
-        "arenaScore": "12-0",
-        "avgArenaMarginPts": 60,
-        "multiScaleValDelta": -7.25,
-        "forced": false
-      },
-      {
-        "generation": 26,
-        "promotedAt": "2026-11-28T21:09:01.650Z",
-        "prevChecksum": "121cbc0f",
-        "arenaScore": "4-2",
-        "avgArenaMarginPts": 5.2,
-        "multiScaleValDelta": 6.7,
-        "forced": false
-      },
-      {
-        "generation": 27,
-        "promotedAt": "2026-11-28T21:56:00.250Z",
-        "prevChecksum": "2570e987",
-        "arenaScore": "2-0",
-        "avgArenaMarginPts": 49,
-        "multiScaleValDelta": -2.03,
-        "forced": false
-      },
-      {
-        "generation": 28,
-        "promotedAt": "2026-11-28T22:05:32.909Z",
-        "prevChecksum": "4abefd33",
-        "arenaScore": "1-1",
-        "avgArenaMarginPts": 29.5,
-        "multiScaleValDelta": -0.16,
-        "forced": false
-      },
-      {
-        "generation": 29,
-        "promotedAt": "2026-11-28T22:48:14.189Z",
-        "prevChecksum": "b637ad3b",
-        "arenaScore": "2-0",
-        "avgArenaMarginPts": 89,
-        "multiScaleValDelta": -4.12,
-        "forced": false
-      },
-      {
-        "generation": 30,
-        "promotedAt": "2026-11-29T02:02:58.539Z",
-        "prevChecksum": "076b1b29",
-        "arenaScore": "4-2",
-        "avgArenaMarginPts": -12.2,
-        "multiScaleValDelta": -1.01,
-        "forced": false
-      },
-      {
-        "generation": 31,
-        "promotedAt": "2026-11-29T02:41:00.271Z",
-        "prevChecksum": "b3e56e70",
-        "arenaScore": "5-1",
-        "avgArenaMarginPts": 13.3,
-        "multiScaleValDelta": -4.94,
-        "forced": false
+        "generation": 0,
+        "promotedAt": "2026-11-29T19:52:46.336Z",
+        "reason": "initial_bootstrap"
       }
     ]
   },

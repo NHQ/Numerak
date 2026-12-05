@@ -1,10 +1,10 @@
 {
   "format": "numerak-golden-dl-hypervisor-v1",
   "version": 1,
-  "savedAt": "2026-11-29T03:02:54.668Z",
-  "seed": 2026,
+  "savedAt": "2026-11-29T23:48:00.258Z",
+  "seed": 1023421804,
   "tileIdx": 0,
-  "nextProposalId": 86,
+  "nextProposalId": 39,
   "axisNames": [
     "species",
     "gradDivHeadOrd",
@@ -25,61 +25,61 @@
       "0"
     ],
     [
-      "622",
-      "350",
-      "216",
-      "287"
+      "185",
+      "712",
+      "112",
+      "190"
     ],
     [
-      "65",
-      "63",
-      "1158",
-      "106"
+      "281",
+      "608",
+      "141",
+      "156"
     ],
     [
-      "524",
-      "437",
-      "503"
+      "343",
+      "528",
+      "363"
     ],
     [
-      "675",
-      "364",
-      "339"
+      "153",
+      "824",
+      "202"
     ],
     [
-      "1367",
-      "75",
-      "8"
+      "153",
+      "824",
+      "202"
     ],
     [
-      "1160",
-      "55",
-      "131"
+      "137",
+      "288",
+      "758"
     ],
     [
-      "449",
-      "561",
-      "482"
+      "228",
+      "773",
+      "187"
     ],
     [
-      "43",
-      "57",
-      "1254"
+      "537",
+      "288",
+      "373"
     ],
     [
-      "678",
-      "407",
-      "282"
+      "135",
+      "844",
+      "208"
     ],
     [
-      "517",
-      "448",
-      "483"
+      "270",
+      "451",
+      "500"
     ],
     [
-      "336",
-      "189",
-      "959"
+      "153",
+      "824",
+      "202"
     ]
   ],
   "axisEnabled": [
@@ -123,114 +123,114 @@
         "consensusCh": 0
       },
       {
-        "autoMuted": false,
-        "reason": "thawed:signal",
-        "dualScore": 820,
-        "outcomeSpearman": -0.513,
-        "outcomePearson": -0.451,
-        "maxCoupling": 0.299,
-        "quietStreak": 0,
-        "consensusCh": 0
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 115,
+        "outcomeSpearman": 0.072,
+        "outcomePearson": 0.003,
+        "maxCoupling": 0,
+        "quietStreak": 26,
+        "consensusCh": 1
       },
       {
         "autoMuted": true,
         "reason": "low_dual_corr",
-        "dualScore": 285,
-        "outcomeSpearman": 0.109,
+        "dualScore": 133,
+        "outcomeSpearman": 0.007,
+        "outcomePearson": -0.083,
+        "maxCoupling": 0,
+        "quietStreak": 26,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": false,
+        "reason": "thawed:signal",
+        "dualScore": 246,
+        "outcomeSpearman": 0.154,
+        "outcomePearson": 0.13,
+        "maxCoupling": 0,
+        "quietStreak": 8,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 268,
+        "outcomeSpearman": 0.015,
+        "outcomePearson": 0.053,
+        "maxCoupling": 0.28,
+        "quietStreak": 14,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 268,
+        "outcomeSpearman": 0.015,
+        "outcomePearson": 0.053,
+        "maxCoupling": 0.28,
+        "quietStreak": 14,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 293,
+        "outcomeSpearman": 0.183,
         "outcomePearson": 0.178,
         "maxCoupling": 0,
-        "quietStreak": 0,
+        "quietStreak": 31,
         "consensusCh": 2
-      },
-      {
-        "autoMuted": false,
-        "reason": null,
-        "dualScore": 981,
-        "outcomeSpearman": 0.614,
-        "outcomePearson": 0.572,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 2
-      },
-      {
-        "autoMuted": false,
-        "reason": "thawed:signal",
-        "dualScore": 890,
-        "outcomeSpearman": -0.557,
-        "outcomePearson": -0.477,
-        "maxCoupling": 0.323,
-        "quietStreak": 0,
-        "consensusCh": 0
       },
       {
         "autoMuted": true,
         "reason": "low_dual_corr",
-        "dualScore": 324,
-        "outcomeSpearman": -0.203,
-        "outcomePearson": -0.182,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 0
-      },
-      {
-        "autoMuted": false,
-        "reason": "thawed:signal",
-        "dualScore": 1004,
-        "outcomeSpearman": -0.629,
-        "outcomePearson": -0.495,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 0
-      },
-      {
-        "autoMuted": false,
-        "reason": null,
-        "dualScore": 959,
-        "outcomeSpearman": -0.601,
-        "outcomePearson": -0.569,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 1
-      },
-      {
-        "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 0,
-        "outcomeSpearman": 0,
-        "outcomePearson": 0,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 2
-      },
-      {
-        "autoMuted": false,
-        "reason": "thawed:signal",
-        "dualScore": 900,
-        "outcomeSpearman": -0.564,
-        "outcomePearson": -0.5,
-        "maxCoupling": 0.323,
-        "quietStreak": 0,
-        "consensusCh": 0
-      },
-      {
-        "autoMuted": true,
-        "reason": "low_dual_corr",
-        "dualScore": 271,
-        "outcomeSpearman": -0.038,
-        "outcomePearson": -0.075,
-        "maxCoupling": 0.283,
-        "quietStreak": 0,
+        "dualScore": 268,
+        "outcomeSpearman": 0.061,
+        "outcomePearson": 0.083,
+        "maxCoupling": 0.28,
+        "quietStreak": 14,
         "consensusCh": 1
       },
       {
         "autoMuted": false,
         "reason": "thawed:signal",
-        "dualScore": 794,
-        "outcomeSpearman": 0.497,
-        "outcomePearson": 0.312,
+        "dualScore": 314,
+        "outcomeSpearman": 0.193,
+        "outcomePearson": 0.163,
+        "maxCoupling": 0.328,
+        "quietStreak": 2,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 293,
+        "outcomeSpearman": -0.183,
+        "outcomePearson": -0.178,
         "maxCoupling": 0,
-        "quietStreak": 0,
+        "quietStreak": 31,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 313,
+        "outcomeSpearman": 0.196,
+        "outcomePearson": 0.173,
+        "maxCoupling": 0.276,
+        "quietStreak": 2,
         "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 268,
+        "outcomeSpearman": 0.015,
+        "outcomePearson": 0.053,
+        "maxCoupling": 0.28,
+        "quietStreak": 14,
+        "consensusCh": 1
       }
     ],
     [
@@ -245,157 +245,157 @@
         "consensusCh": 0
       },
       {
-        "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 460,
-        "outcomeSpearman": -0.288,
-        "outcomePearson": -0.238,
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1054,
+        "outcomeSpearman": 0.449,
+        "outcomePearson": 0.66,
         "maxCoupling": 0,
-        "quietStreak": 34,
-        "consensusCh": 2
+        "quietStreak": 0,
+        "consensusCh": 0
       },
       {
         "autoMuted": true,
         "reason": "low_dual_corr",
-        "dualScore": 423,
-        "outcomeSpearman": 0.168,
-        "outcomePearson": 0.265,
-        "maxCoupling": 0,
-        "quietStreak": 29,
-        "consensusCh": 2
-      },
-      {
-        "autoMuted": false,
-        "reason": null,
-        "dualScore": 1287,
-        "outcomeSpearman": 0.791,
-        "outcomePearson": 0.806,
-        "maxCoupling": 0.784,
-        "quietStreak": 0,
-        "consensusCh": 2
-      },
-      {
-        "autoMuted": true,
-        "reason": "low_dual_corr",
-        "dualScore": 691,
-        "outcomeSpearman": -0.433,
-        "outcomePearson": -0.334,
-        "maxCoupling": 0,
-        "quietStreak": 29,
-        "consensusCh": 1
-      },
-      {
-        "autoMuted": false,
-        "reason": null,
-        "dualScore": 1308,
-        "outcomeSpearman": 0.819,
-        "outcomePearson": 0.812,
-        "maxCoupling": 0,
-        "quietStreak": 0,
-        "consensusCh": 2
-      },
-      {
-        "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 330,
-        "outcomeSpearman": 0.207,
-        "outcomePearson": 0.031,
-        "maxCoupling": 0,
-        "quietStreak": 33,
-        "consensusCh": 1
-      },
-      {
-        "autoMuted": false,
-        "reason": null,
-        "dualScore": 743,
-        "outcomeSpearman": -0.331,
-        "outcomePearson": -0.329,
-        "maxCoupling": 0.775,
-        "quietStreak": 0,
-        "consensusCh": 1
-      },
-      {
-        "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 381,
+        "dualScore": 355,
         "outcomeSpearman": 0.222,
-        "outcomePearson": 0.239,
+        "outcomePearson": 0.024,
         "maxCoupling": 0,
-        "quietStreak": 27,
-        "consensusCh": 1
+        "quietStreak": 2,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1015,
+        "outcomeSpearman": 0.537,
+        "outcomePearson": 0.636,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
       },
       {
         "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 611,
-        "outcomeSpearman": -0.383,
-        "outcomePearson": -0.378,
+        "reason": "low_dual_corr",
+        "dualScore": 477,
+        "outcomeSpearman": -0.299,
+        "outcomePearson": -0.187,
         "maxCoupling": 0,
-        "quietStreak": 25,
-        "consensusCh": 1
-      },
-      {
-        "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 611,
-        "outcomeSpearman": 0.321,
-        "outcomePearson": 0.383,
-        "maxCoupling": 0,
-        "quietStreak": 27,
+        "quietStreak": 1,
         "consensusCh": 2
       },
       {
         "autoMuted": true,
-        "reason": "elite_consensus",
-        "dualScore": 697,
-        "outcomeSpearman": 0.364,
-        "outcomePearson": 0.436,
+        "reason": "low_dual_corr",
+        "dualScore": 477,
+        "outcomeSpearman": -0.299,
+        "outcomePearson": -0.187,
         "maxCoupling": 0,
-        "quietStreak": 27,
+        "quietStreak": 1,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 363,
+        "outcomeSpearman": 0.044,
+        "outcomePearson": 0.227,
+        "maxCoupling": 0,
+        "quietStreak": 2,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 477,
+        "outcomeSpearman": 0.299,
+        "outcomePearson": 0.187,
+        "maxCoupling": 0,
+        "quietStreak": 1,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1058,
+        "outcomeSpearman": 0.577,
+        "outcomePearson": 0.662,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 1
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 477,
+        "outcomeSpearman": -0.299,
+        "outcomePearson": -0.24,
+        "maxCoupling": 0,
+        "quietStreak": 1,
+        "consensusCh": 2
+      },
+      {
+        "autoMuted": false,
+        "reason": null,
+        "dualScore": 1015,
+        "outcomeSpearman": 0.537,
+        "outcomePearson": 0.636,
+        "maxCoupling": 0,
+        "quietStreak": 0,
+        "consensusCh": 0
+      },
+      {
+        "autoMuted": true,
+        "reason": "low_dual_corr",
+        "dualScore": 477,
+        "outcomeSpearman": -0.299,
+        "outcomePearson": -0.187,
+        "maxCoupling": 0,
+        "quietStreak": 1,
         "consensusCh": 2
       }
     ]
   ],
   "metaWords": [
     [
-      "18",
-      "18",
-      "75042"
+      "75035",
+      "10",
+      "11"
     ],
     [
-      "19",
-      "19",
-      "75044"
+      "11",
+      "75035",
+      "10"
     ],
     [
-      "18",
-      "75042",
-      "18"
+      "10",
+      "11",
+      "75035"
     ],
     [
-      "18",
-      "75043",
-      "18"
+      "12",
+      "12",
+      "75036"
     ],
     [
-      "75043",
-      "18",
-      "18"
+      "11",
+      "75036",
+      "11"
     ],
     [
-      "18",
-      "18",
-      "75043"
+      "10",
+      "75035",
+      "11"
     ],
     [
-      "18",
-      "18",
-      "75043"
+      "11",
+      "11",
+      "75036"
     ],
     [
-      "18",
-      "18",
-      "75042"
+      "10",
+      "75035",
+      "11"
     ]
   ],
   "metaAxisEnabled": [
@@ -409,14 +409,14 @@
     true
   ],
   "metaChoices": [
-    2,
-    2,
-    1,
-    1,
     0,
+    1,
     2,
     2,
-    2
+    1,
+    1,
+    2,
+    1
   ],
   "metaHistory": [
     {
@@ -446,286 +446,286 @@
     {
       "step": 2,
       "choices": [
-        0,
-        0,
-        0,
         1,
         1,
         1,
-        1,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 3,
-      "choices": [
-        1,
         2,
         1,
-        0,
-        2,
-        0,
-        0,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": 1104
-    },
-    {
-      "step": 4,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": 2138
-    },
-    {
-      "step": 5,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 6,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": 1576
-    },
-    {
-      "step": 7,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 8,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": 30
-    },
-    {
-      "step": 9,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 10,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 11,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 12,
-      "choices": [
         1,
         2,
-        1,
-        0,
-        2,
-        0,
-        0,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 13,
-      "choices": [
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
         1
       ],
       "metaFeatures": {
         "meta_pruneFraction": 25,
         "meta_rayStrength": 2,
         "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": 8093
+    },
+    {
+      "step": 3,
+      "choices": [
+        1,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -385
+    },
+    {
+      "step": 4,
+      "choices": [
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -385
+    },
+    {
+      "step": 5,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -385
+    },
+    {
+      "step": 6,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 1255
+    },
+    {
+      "step": 7,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -385
+    },
+    {
+      "step": 8,
+      "choices": [
+        0,
+        0,
+        2,
+        1,
+        2,
+        2,
+        2,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -185
+    },
+    {
+      "step": 9,
+      "choices": [
+        0,
+        0,
+        2,
+        2,
+        1,
+        1,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 10,
+      "choices": [
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        1,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -185
+    },
+    {
+      "step": 11,
+      "choices": [
+        1,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 560
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 12,
+      "choices": [
+        2,
+        0,
+        2,
+        1,
+        1,
+        1,
+        2,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
         "meta_velocityGuard": 60,
         "meta_expansionGain": 1,
         "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": -170
+    },
+    {
+      "step": 13,
+      "choices": [
+        0,
+        2,
+        0,
+        2,
+        0,
+        0,
+        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 2,
         "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 400
       },
@@ -735,70 +735,70 @@
       "step": 14,
       "choices": [
         2,
-        1,
         2,
         1,
+        2,
+        0,
+        0,
         1,
-        1,
-        1,
-        0
+        1
       ],
       "metaFeatures": {
         "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 2,
         "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
+        "meta_autoMuteThreshold": 400
       },
-      "rewardBps": -170
+      "rewardBps": 250
     },
     {
       "step": 15,
       "choices": [
         2,
         2,
+        1,
         2,
         0,
-        2,
         0,
-        0,
-        0
+        1,
+        1
       ],
       "metaFeatures": {
         "meta_pruneFraction": 35,
         "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
         "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
       },
       "rewardBps": -170
     },
     {
       "step": 16,
       "choices": [
-        1,
+        2,
+        2,
+        2,
+        2,
+        0,
         2,
         1,
-        0,
-        1,
-        1,
-        0,
         1
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
+        "meta_pruneFraction": 35,
         "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 0,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 400
       },
       "rewardBps": -170
@@ -806,71 +806,71 @@
     {
       "step": 17,
       "choices": [
-        2,
+        0,
         1,
         1,
         1,
         2,
         0,
-        1,
-        1
+        2,
+        0
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
+        "meta_pruneFraction": 20,
         "meta_rayStrength": 2,
         "meta_exploreRate": 20,
         "meta_velocityGuard": 60,
         "meta_expansionGain": 2,
         "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 240
       },
-      "rewardBps": 9168
+      "rewardBps": -170
     },
     {
       "step": 18,
       "choices": [
-        2,
         1,
-        1,
-        1,
-        2,
+        0,
         0,
         1,
-        1
+        1,
+        1,
+        1,
+        2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 10,
         "meta_velocityGuard": 60,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
         "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
+        "meta_autoMuteThreshold": 560
       },
-      "rewardBps": 556
+      "rewardBps": -170
     },
     {
       "step": 19,
       "choices": [
-        2,
         1,
-        1,
-        1,
-        2,
         0,
+        0,
+        2,
         1,
+        1,
+        2,
         1
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
         "meta_autoMuteThreshold": 400
       },
       "rewardBps": -170
@@ -880,139 +880,163 @@
       "choices": [
         2,
         1,
-        1,
-        1,
+        2,
         2,
         0,
-        1,
-        1
+        2,
+        2,
+        0
       ],
       "metaFeatures": {
         "meta_pruneFraction": 35,
         "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 240
       },
       "rewardBps": -170
     },
     {
       "step": 21,
       "choices": [
+        0,
         2,
-        1,
         1,
         1,
         2,
         0,
         1,
-        1
+        2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 3,
         "meta_exploreRate": 20,
         "meta_velocityGuard": 60,
         "meta_expansionGain": 2,
         "meta_tilePatience": 2,
         "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
+        "meta_autoMuteThreshold": 560
       },
-      "rewardBps": -170
+      "rewardBps": -370
     },
     {
       "step": 22,
       "choices": [
-        1,
-        1,
-        2,
         0,
         2,
-        0,
         1,
-        0
+        2,
+        2,
+        0,
+        0,
+        1
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
         "meta_expansionGain": 2,
         "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 400
       },
-      "rewardBps": -170
+      "rewardBps": -370
     },
     {
       "step": 23,
       "choices": [
-        1,
         2,
+        0,
         2,
         1,
         1,
         1,
         0,
-        0
+        2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 1,
         "meta_exploreRate": 35,
         "meta_velocityGuard": 60,
         "meta_expansionGain": 1,
         "meta_tilePatience": 3,
         "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
+        "meta_autoMuteThreshold": 560
       },
       "rewardBps": -170
     },
     {
       "step": 24,
       "choices": [
+        1,
+        1,
+        0,
+        2,
+        0,
         2,
         2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        1
+        0
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
         "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 400
+        "meta_autoMuteThreshold": 240
       },
-      "rewardBps": -170
+      "rewardBps": -370
     },
     {
       "step": 25,
       "choices": [
+        1,
+        1,
+        0,
+        0,
+        0,
         2,
         1,
-        1,
+        1
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 25,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
+        "meta_autoMuteThreshold": 400
+      },
+      "rewardBps": -370
+    },
+    {
+      "step": 26,
+      "choices": [
         2,
         0,
+        2,
+        1,
+        1,
         0,
         1,
         2
       ],
       "metaFeatures": {
         "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 0,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
         "meta_tilePatience": 2,
         "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 560
@@ -1020,98 +1044,74 @@
       "rewardBps": -170
     },
     {
-      "step": 26,
-      "choices": [
-        1,
-        2,
-        2,
-        0,
-        2,
-        2,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": 6258
-    },
-    {
       "step": 27,
       "choices": [
+        0,
+        2,
         1,
         2,
+        1,
+        1,
         2,
-        0,
-        2,
-        2,
-        0,
         0
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
+        "meta_pruneFraction": 20,
         "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 28,
-      "choices": [
-        1,
-        2,
-        2,
-        0,
-        2,
-        2,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 0,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
         "meta_autoMuteThreshold": 240
       },
       "rewardBps": -370
     },
     {
-      "step": 29,
+      "step": 28,
       "choices": [
         0,
+        2,
         1,
-        0,
         0,
         0,
         2,
         0,
-        1
+        0
       ],
       "metaFeatures": {
         "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 10,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
         "meta_velocityGuard": 30,
         "meta_expansionGain": 0,
         "meta_tilePatience": 5,
         "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 400
+        "meta_autoMuteThreshold": 240
+      },
+      "rewardBps": 1038
+    },
+    {
+      "step": 29,
+      "choices": [
+        0,
+        2,
+        1,
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      "metaFeatures": {
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
       },
       "rewardBps": -170
     },
@@ -1119,23 +1119,23 @@
       "step": 30,
       "choices": [
         0,
+        2,
         1,
         0,
-        1,
-        1,
-        1,
+        0,
         2,
-        1
+        0,
+        0
       ],
       "metaFeatures": {
         "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 400
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 20,
+        "meta_velocityGuard": 30,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 240
       },
       "rewardBps": -170
     },
@@ -1143,94 +1143,94 @@
       "step": 31,
       "choices": [
         1,
+        0,
         2,
-        2,
-        2,
-        2,
+        1,
         0,
         1,
-        0
+        2,
+        1
       ],
       "metaFeatures": {
         "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
+        "meta_rayStrength": 1,
         "meta_exploreRate": 35,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 0,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
+        "meta_autoMuteThreshold": 400
       },
-      "rewardBps": 3730
+      "rewardBps": -120
     },
     {
       "step": 32,
       "choices": [
+        2,
         1,
-        2,
-        2,
-        2,
-        2,
         0,
         1,
-        0
+        1,
+        0,
+        0,
+        2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 2,
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 10,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
         "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
+        "meta_freshSpawnRatio": 0,
+        "meta_autoMuteThreshold": 560
       },
       "rewardBps": -370
     },
     {
       "step": 33,
       "choices": [
-        1,
         2,
         1,
-        2,
         2,
         0,
+        2,
+        2,
         1,
-        0
+        2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 110,
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 2,
+        "meta_exploreRate": 35,
+        "meta_velocityGuard": 30,
         "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
+        "meta_tilePatience": 5,
         "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
+        "meta_autoMuteThreshold": 560
       },
-      "rewardBps": -170
+      "rewardBps": 2652
     },
     {
       "step": 34,
       "choices": [
         2,
+        1,
         2,
-        2,
+        0,
         2,
         2,
         1,
-        0,
         2
       ],
       "metaFeatures": {
         "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
+        "meta_rayStrength": 2,
         "meta_exploreRate": 35,
-        "meta_velocityGuard": 110,
+        "meta_velocityGuard": 30,
         "meta_expansionGain": 2,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 0,
+        "meta_tilePatience": 5,
+        "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 560
       },
       "rewardBps": -370
@@ -1238,444 +1238,84 @@
     {
       "step": 35,
       "choices": [
-        2,
         0,
+        1,
         2,
-        1,
-        1,
-        0,
+        2,
+        2,
+        2,
         1,
         2
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 1,
+        "meta_pruneFraction": 20,
+        "meta_rayStrength": 2,
         "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 2,
+        "meta_velocityGuard": 110,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 5,
         "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 560
       },
-      "rewardBps": -170
+      "rewardBps": -370
     },
     {
       "step": 36,
       "choices": [
         1,
-        1,
-        1,
+        2,
         0,
         0,
         2,
-        2,
+        0,
+        1,
         0
       ],
       "metaFeatures": {
         "meta_pruneFraction": 25,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
+        "meta_rayStrength": 3,
+        "meta_exploreRate": 10,
         "meta_velocityGuard": 30,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 50,
+        "meta_expansionGain": 2,
+        "meta_tilePatience": 2,
+        "meta_freshSpawnRatio": 33,
         "meta_autoMuteThreshold": 240
       },
-      "rewardBps": -370
+      "rewardBps": -170
     },
     {
       "step": 37,
       "choices": [
-        0,
-        1,
-        0,
-        0,
-        0,
         2,
+        0,
         1,
+        0,
+        0,
+        1,
+        2,
         1
       ],
       "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 10,
+        "meta_pruneFraction": 35,
+        "meta_rayStrength": 1,
+        "meta_exploreRate": 20,
         "meta_velocityGuard": 30,
         "meta_expansionGain": 0,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 33,
+        "meta_tilePatience": 3,
+        "meta_freshSpawnRatio": 50,
         "meta_autoMuteThreshold": 400
       },
-      "rewardBps": -170
+      "rewardBps": -185
     },
     {
       "step": 38,
       "choices": [
-        1,
-        0,
-        0,
-        1,
-        1,
-        0,
-        2,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 39,
-      "choices": [
-        2,
-        2,
-        1,
-        2,
-        2,
-        1,
-        0,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 40,
-      "choices": [
-        0,
-        1,
-        2,
-        0,
-        2,
-        1,
-        0,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 41,
-      "choices": [
-        0,
-        2,
-        2,
-        1,
-        0,
-        2,
-        1,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 42,
-      "choices": [
-        2,
-        0,
-        0,
-        2,
-        1,
-        0,
-        2,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 43,
-      "choices": [
-        1,
-        1,
-        1,
-        2,
-        1,
-        2,
-        2,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 44,
-      "choices": [
-        1,
-        2,
-        1,
-        0,
-        2,
-        0,
-        0,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 45,
-      "choices": [
-        2,
-        0,
-        2,
-        1,
-        0,
-        1,
-        1,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 46,
-      "choices": [
-        0,
         2,
         0,
         1,
-        0,
-        1,
-        1,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 47,
-      "choices": [
-        0,
-        1,
-        0,
-        0,
-        1,
-        2,
-        2,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 48,
-      "choices": [
-        1,
-        0,
-        1,
-        2,
-        2,
-        0,
-        0,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 49,
-      "choices": [
-        2,
-        2,
-        2,
-        0,
-        2,
-        0,
-        0,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 50,
-      "choices": [
-        1,
-        0,
-        0,
-        2,
         1,
         1,
         2,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 51,
-      "choices": [
-        0,
-        1,
-        2,
-        1,
-        0,
-        2,
-        1,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 52,
-      "choices": [
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2,
-        2
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 35,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 20,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 560
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 53,
-      "choices": [
-        2,
-        0,
-        1,
-        0,
-        2,
-        0,
         0,
         2
       ],
@@ -1683,731 +1323,159 @@
         "meta_pruneFraction": 35,
         "meta_rayStrength": 1,
         "meta_exploreRate": 20,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 2,
+        "meta_velocityGuard": 60,
+        "meta_expansionGain": 1,
+        "meta_tilePatience": 5,
         "meta_freshSpawnRatio": 0,
         "meta_autoMuteThreshold": 560
       },
-      "rewardBps": -170
-    },
-    {
-      "step": 54,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        0,
-        1,
-        1,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 55,
-      "choices": [
-        0,
-        2,
-        0,
-        2,
-        2,
-        1,
-        1,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 3,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 110,
-        "meta_expansionGain": 2,
-        "meta_tilePatience": 3,
-        "meta_freshSpawnRatio": 33,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -170
-    },
-    {
-      "step": 56,
-      "choices": [
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        1
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 20,
-        "meta_rayStrength": 1,
-        "meta_exploreRate": 10,
-        "meta_velocityGuard": 30,
-        "meta_expansionGain": 1,
-        "meta_tilePatience": 2,
-        "meta_freshSpawnRatio": 0,
-        "meta_autoMuteThreshold": 400
-      },
-      "rewardBps": -370
-    },
-    {
-      "step": 57,
-      "choices": [
-        1,
-        1,
-        2,
-        1,
-        0,
-        2,
-        2,
-        0
-      ],
-      "metaFeatures": {
-        "meta_pruneFraction": 25,
-        "meta_rayStrength": 2,
-        "meta_exploreRate": 35,
-        "meta_velocityGuard": 60,
-        "meta_expansionGain": 0,
-        "meta_tilePatience": 5,
-        "meta_freshSpawnRatio": 50,
-        "meta_autoMuteThreshold": 240
-      },
-      "rewardBps": -170
+      "rewardBps": -185
     }
   ],
   "pairRays": [
     [
-      "0:1|1:1",
-      57
-    ],
-    [
-      "0:1|2:1",
-      57
-    ],
-    [
-      "0:1|3:1",
-      60
-    ],
-    [
-      "0:1|4:0",
-      57
-    ],
-    [
-      "0:1|5:1",
-      57
-    ],
-    [
-      "0:1|6:2",
-      57
-    ],
-    [
-      "0:1|7:1",
-      64
-    ],
-    [
-      "0:1|8:0",
-      57
-    ],
-    [
-      "0:1|9:0",
-      57
-    ],
-    [
-      "0:1|10:0",
-      57
-    ],
-    [
-      "0:1|11:0",
-      57
-    ],
-    [
-      "0:0|1:1",
-      282
-    ],
-    [
-      "0:0|2:0",
-      92
-    ],
-    [
-      "0:0|3:2",
-      544
-    ],
-    [
-      "0:0|4:1",
-      452
-    ],
-    [
-      "0:0|5:2",
-      29
-    ],
-    [
-      "0:0|6:0",
-      1215
-    ],
-    [
-      "0:0|7:1",
-      483
-    ],
-    [
-      "0:0|8:2",
-      1378
-    ],
-    [
-      "0:0|9:2",
-      202
-    ],
-    [
-      "0:0|10:1",
-      427
-    ],
-    [
-      "0:0|11:1",
-      182
-    ],
-    [
-      "1:1|7:1",
-      3
-    ],
-    [
-      "0:0|1:2",
-      215
-    ],
-    [
-      "0:0|3:0",
-      385
-    ],
-    [
-      "0:0|5:0",
-      1349
-    ],
-    [
-      "0:0|6:1",
-      90
-    ],
-    [
-      "0:0|7:2",
-      385
-    ],
-    [
-      "0:0|9:1",
-      441
-    ],
-    [
-      "0:0|1:3",
-      182
-    ],
-    [
-      "0:0|2:3",
-      61
-    ],
-    [
-      "0:0|4:2",
-      191
-    ],
-    [
-      "0:0|10:2",
-      533
-    ],
-    [
-      "0:0|11:2",
-      1032
-    ],
-    [
-      "2:0|4:1",
-      2
-    ],
-    [
-      "2:0|10:1",
-      2
-    ],
-    [
-      "4:1|8:2",
-      2
-    ],
-    [
-      "4:1|10:1",
-      2
-    ],
-    [
-      "4:1|11:1",
-      2
-    ],
-    [
-      "6:0|8:2",
-      3
-    ],
-    [
-      "6:0|9:2",
-      2
-    ],
-    [
-      "8:2|10:1",
-      1
-    ],
-    [
-      "8:2|11:1",
-      2
-    ],
-    [
-      "10:1|11:1",
-      2
-    ],
-    [
-      "0:1|1:3",
-      73
+      "0:1|1:2",
+      135
     ],
     [
       "0:1|2:3",
-      45
+      135
     ],
     [
-      "0:1|3:0",
-      153
+      "0:1|3:1",
+      135
     ],
     [
-      "0:1|4:2",
-      153
+      "0:1|4:0",
+      135
     ],
     [
       "0:1|5:0",
-      186
+      135
     ],
     [
       "0:1|6:0",
-      61
+      135
     ],
     [
       "0:1|7:2",
-      84
+      135
     ],
     [
-      "0:1|8:1",
-      202
+      "0:1|8:0",
+      135
     ],
     [
-      "0:1|9:2",
-      121
+      "0:1|9:0",
+      135
     ],
     [
-      "0:1|10:2",
-      202
+      "0:1|10:1",
+      135
     ],
     [
-      "0:1|11:2",
-      202
-    ],
-    [
-      "1:3|2:3",
-      3
-    ],
-    [
-      "1:3|4:2",
-      4
-    ],
-    [
-      "1:3|9:2",
-      4
-    ],
-    [
-      "1:3|11:2",
-      4
-    ],
-    [
-      "2:3|3:0",
-      3
-    ],
-    [
-      "2:3|4:2",
-      3
-    ],
-    [
-      "2:3|5:0",
-      3
-    ],
-    [
-      "2:3|6:0",
-      3
-    ],
-    [
-      "2:3|7:2",
-      3
-    ],
-    [
-      "2:3|9:2",
-      3
-    ],
-    [
-      "2:3|10:2",
-      3
-    ],
-    [
-      "2:3|11:2",
-      3
-    ],
-    [
-      "4:2|6:0",
-      3
-    ],
-    [
-      "6:0|11:2",
-      4
-    ],
-    [
-      "0:0|2:2",
-      1222
-    ],
-    [
-      "1:3|3:0",
-      2
-    ],
-    [
-      "1:3|5:0",
-      2
-    ],
-    [
-      "1:3|6:0",
-      2
-    ],
-    [
-      "1:3|7:2",
-      2
-    ],
-    [
-      "1:3|8:2",
-      2
-    ],
-    [
-      "1:3|10:2",
-      2
-    ],
-    [
-      "2:0|11:1",
-      2
-    ],
-    [
-      "3:0|6:0",
-      2
-    ],
-    [
-      "6:0|7:2",
-      2
-    ],
-    [
-      "1:3|2:2",
-      2
-    ],
-    [
-      "3:0|9:1",
-      2
-    ],
-    [
-      "3:0|11:1",
-      2
-    ],
-    [
-      "5:0|9:1",
-      3
-    ],
-    [
-      "5:0|11:1",
-      2
-    ],
-    [
-      "6:1|9:1",
-      1
-    ],
-    [
-      "6:1|11:1",
-      2
-    ],
-    [
-      "7:2|9:1",
-      1
-    ],
-    [
-      "7:2|11:1",
-      2
-    ],
-    [
-      "8:2|9:1",
-      2
-    ],
-    [
-      "9:1|11:1",
-      2
+      "0:1|11:0",
+      135
     ],
     [
       "0:0|1:0",
-      698
+      180
     ],
     [
-      "0:0|3:1",
-      450
+      "0:0|2:3",
+      40
+    ],
+    [
+      "0:0|3:0",
+      267
     ],
     [
       "0:0|4:0",
-      734
+      40
+    ],
+    [
+      "0:0|5:0",
+      40
     ],
     [
       "0:0|6:2",
-      74
-    ],
-    [
-      "0:0|9:0",
-      734
-    ],
-    [
-      "0:0|10:0",
-      416
-    ],
-    [
-      "0:0|11:0",
-      161
-    ],
-    [
-      "3:1|6:2",
-      3
-    ],
-    [
-      "3:1|7:1",
-      3
-    ],
-    [
-      "3:1|10:0",
-      2
-    ],
-    [
-      "3:1|11:0",
-      3
-    ],
-    [
-      "4:0|6:2",
-      3
-    ],
-    [
-      "4:0|7:1",
-      2
-    ],
-    [
-      "4:0|10:0",
-      5
-    ],
-    [
-      "4:0|11:0",
-      3
-    ],
-    [
-      "6:2|7:1",
-      3
-    ],
-    [
-      "6:2|9:0",
-      3
-    ],
-    [
-      "6:2|10:0",
-      3
-    ],
-    [
-      "6:2|11:0",
-      3
-    ],
-    [
-      "7:1|8:2",
-      2
-    ],
-    [
-      "7:1|9:0",
-      2
-    ],
-    [
-      "7:1|10:0",
-      3
-    ],
-    [
-      "7:1|11:0",
-      3
-    ],
-    [
-      "9:0|10:0",
-      5
-    ],
-    [
-      "9:0|11:0",
-      3
-    ],
-    [
-      "10:0|11:0",
-      3
-    ],
-    [
-      "0:1|1:2",
-      132
-    ],
-    [
-      "0:1|2:2",
-      157
-    ],
-    [
-      "0:1|6:1",
-      144
-    ],
-    [
-      "0:1|7:0",
-      113
-    ],
-    [
-      "3:0|8:2",
-      3
-    ],
-    [
-      "4:2|7:2",
-      3
-    ],
-    [
-      "4:2|8:2",
-      3
-    ],
-    [
-      "6:1|8:2",
-      3
-    ],
-    [
-      "7:2|8:2",
-      3
-    ],
-    [
-      "8:2|9:2",
-      3
+      704
     ],
     [
       "0:0|7:0",
-      511
+      180
     ],
     [
-      "2:2|7:2",
-      2
+      "0:0|8:1",
+      267
     ],
     [
-      "3:0|7:2",
+      "0:0|9:1",
+      704
+    ],
+    [
+      "0:0|10:1",
+      356
+    ],
+    [
+      "0:0|11:0",
+      40
+    ],
+    [
+      "0:0|2:2",
+      138
+    ],
+    [
+      "0:0|4:2",
+      138
+    ],
+    [
+      "0:0|5:2",
+      138
+    ],
+    [
+      "0:0|6:1",
+      138
+    ],
+    [
+      "0:0|9:2",
+      138
+    ],
+    [
+      "0:0|10:0",
+      177
+    ],
+    [
+      "0:0|11:2",
+      138
+    ],
+    [
+      "1:0|3:0",
       3
     ],
     [
-      "5:0|7:2",
+      "1:0|7:0",
       3
     ],
     [
-      "6:1|7:2",
-      2
-    ],
-    [
-      "7:2|9:2",
+      "1:0|8:1",
       3
     ],
     [
-      "7:2|10:2",
+      "2:3|4:0",
       2
     ],
     [
-      "7:2|11:2",
+      "2:3|5:0",
       2
     ],
     [
-      "3:0|4:2",
+      "2:3|10:1",
       2
     ],
     [
-      "3:0|5:0",
+      "2:3|11:0",
       2
-    ],
-    [
-      "3:0|9:2",
-      2
-    ],
-    [
-      "3:0|10:2",
-      2
-    ],
-    [
-      "3:0|11:2",
-      2
-    ],
-    [
-      "4:2|5:0",
-      2
-    ],
-    [
-      "4:2|9:2",
-      2
-    ],
-    [
-      "4:2|10:2",
-      2
-    ],
-    [
-      "4:2|11:2",
-      2
-    ],
-    [
-      "5:0|9:2",
-      2
-    ],
-    [
-      "9:2|10:2",
-      2
-    ],
-    [
-      "9:2|11:2",
-      2
-    ],
-    [
-      "0:1|9:1",
-      84
-    ],
-    [
-      "1:2|3:0",
-      3
-    ],
-    [
-      "1:2|4:2",
-      3
-    ],
-    [
-      "1:2|5:0",
-      3
-    ],
-    [
-      "1:3|8:1",
-      3
-    ],
-    [
-      "2:2|3:0",
-      3
-    ],
-    [
-      "2:2|4:2",
-      3
-    ],
-    [
-      "2:2|9:2",
-      3
-    ],
-    [
-      "3:0|6:1",
-      3
     ],
     [
       "3:0|7:0",
@@ -2415,745 +1483,715 @@
     ],
     [
       "3:0|8:1",
-      3
-    ],
-    [
-      "4:2|6:1",
-      3
-    ],
-    [
-      "4:2|7:0",
-      3
-    ],
-    [
-      "4:2|8:1",
-      3
-    ],
-    [
-      "5:0|6:1",
-      3
-    ],
-    [
-      "5:0|8:1",
-      3
-    ],
-    [
-      "6:0|8:1",
-      3
-    ],
-    [
-      "7:2|8:1",
       2
-    ],
-    [
-      "8:1|9:2",
-      3
-    ],
-    [
-      "3:2|4:0",
-      2
-    ],
-    [
-      "3:2|5:0",
-      2
-    ],
-    [
-      "3:2|6:0",
-      2
-    ],
-    [
-      "3:2|8:2",
-      2
-    ],
-    [
-      "3:2|9:0",
-      2
-    ],
-    [
-      "3:2|10:0",
-      3
-    ],
-    [
-      "6:1|9:2",
-      3
-    ],
-    [
-      "1:1|2:2",
-      1
-    ],
-    [
-      "1:1|4:1",
-      1
-    ],
-    [
-      "1:1|5:0",
-      1
-    ],
-    [
-      "1:1|6:0",
-      1
-    ],
-    [
-      "1:1|8:2",
-      1
-    ],
-    [
-      "1:1|9:1",
-      1
-    ],
-    [
-      "1:1|11:2",
-      1
-    ],
-    [
-      "4:1|5:0",
-      1
-    ],
-    [
-      "4:1|6:0",
-      1
-    ],
-    [
-      "6:0|9:1",
-      1
-    ],
-    [
-      "0:1|3:2",
-      49
-    ],
-    [
-      "0:1|4:1",
-      52
-    ],
-    [
-      "1:2|9:2",
-      3
-    ],
-    [
-      "7:0|9:2",
-      3
-    ],
-    [
-      "2:2|10:1",
-      1
-    ],
-    [
-      "3:1|4:1",
-      1
-    ],
-    [
-      "3:1|9:1",
-      1
-    ],
-    [
-      "3:1|10:1",
-      2
-    ],
-    [
-      "5:0|10:1",
-      1
-    ],
-    [
-      "6:0|10:1",
-      1
-    ],
-    [
-      "7:1|10:1",
-      1
-    ],
-    [
-      "9:1|10:1",
-      2
-    ],
-    [
-      "10:1|11:2",
-      1
-    ],
-    [
-      "1:0|3:2",
-      2
-    ],
-    [
-      "1:0|7:1",
-      2
-    ],
-    [
-      "1:0|10:1",
-      2
-    ],
-    [
-      "3:2|7:1",
-      3
-    ],
-    [
-      "0:1|5:2",
-      19
-    ],
-    [
-      "1:0|3:0",
-      1
-    ],
-    [
-      "1:0|7:2",
-      1
-    ],
-    [
-      "3:0|4:0",
-      1
-    ],
-    [
-      "3:0|9:0",
-      1
-    ],
-    [
-      "4:0|7:2",
-      1
-    ],
-    [
-      "7:2|9:0",
-      1
-    ],
-    [
-      "1:2|7:2",
-      2
-    ],
-    [
-      "3:2|7:2",
-      3
-    ],
-    [
-      "4:1|7:2",
-      2
-    ],
-    [
-      "5:2|7:2",
-      2
-    ],
-    [
-      "1:0|10:2",
-      1
-    ],
-    [
-      "4:0|10:2",
-      1
-    ],
-    [
-      "5:0|10:2",
-      1
-    ],
-    [
-      "6:0|10:2",
-      1
-    ],
-    [
-      "8:2|10:2",
-      1
-    ],
-    [
-      "9:0|10:2",
-      1
-    ],
-    [
-      "2:2|7:1",
-      1
-    ],
-    [
-      "3:0|10:0",
-      2
-    ],
-    [
-      "4:1|7:1",
-      1
-    ],
-    [
-      "7:1|9:1",
-      1
-    ],
-    [
-      "7:1|10:2",
-      1
-    ],
-    [
-      "7:2|10:0",
-      2
-    ],
-    [
-      "7:1|11:2",
-      1
-    ],
-    [
-      "1:0|2:2",
-      2
-    ],
-    [
-      "1:0|4:0",
-      2
-    ],
-    [
-      "1:0|5:0",
-      2
-    ],
-    [
-      "1:0|6:0",
-      2
-    ],
-    [
-      "1:3|6:2",
-      3
-    ],
-    [
-      "1:0|8:2",
-      2
-    ],
-    [
-      "1:0|9:0",
-      2
-    ],
-    [
-      "1:0|10:0",
-      3
-    ],
-    [
-      "1:3|10:0",
-      3
-    ],
-    [
-      "1:0|11:2",
-      2
-    ],
-    [
-      "1:3|11:1",
-      3
-    ],
-    [
-      "2:2|4:0",
-      2
-    ],
-    [
-      "2:2|5:0",
-      2
-    ],
-    [
-      "2:2|6:0",
-      2
-    ],
-    [
-      "2:2|6:2",
-      3
-    ],
-    [
-      "2:2|8:2",
-      2
-    ],
-    [
-      "2:2|9:0",
-      2
-    ],
-    [
-      "2:2|10:0",
-      3
-    ],
-    [
-      "2:2|11:1",
-      3
-    ],
-    [
-      "3:1|5:0",
-      3
-    ],
-    [
-      "3:0|6:2",
-      3
-    ],
-    [
-      "3:1|6:0",
-      3
-    ],
-    [
-      "3:1|8:2",
-      3
     ],
     [
       "4:0|5:0",
       2
     ],
     [
-      "4:0|6:0",
+      "4:0|10:1",
+      2
+    ],
+    [
+      "4:0|11:0",
+      2
+    ],
+    [
+      "5:0|10:1",
+      2
+    ],
+    [
+      "5:0|11:0",
+      2
+    ],
+    [
+      "7:0|8:1",
+      3
+    ],
+    [
+      "10:1|11:0",
+      2
+    ],
+    [
+      "0:1|1:3",
+      138
+    ],
+    [
+      "0:1|2:1",
+      138
+    ],
+    [
+      "0:1|3:2",
+      289
+    ],
+    [
+      "0:1|4:1",
+      289
+    ],
+    [
+      "0:1|5:1",
+      289
+    ],
+    [
+      "0:1|6:2",
+      207
+    ],
+    [
+      "0:1|7:1",
+      289
+    ],
+    [
+      "0:1|8:2",
+      289
+    ],
+    [
+      "0:1|9:1",
+      289
+    ],
+    [
+      "0:1|10:2",
+      289
+    ],
+    [
+      "0:1|11:1",
+      289
+    ],
+    [
+      "0:1|1:1",
+      201
+    ],
+    [
+      "0:1|2:0",
+      219
+    ],
+    [
+      "0:1|6:1",
+      150
+    ],
+    [
+      "0:1|3:0",
+      67
+    ],
+    [
+      "0:1|4:2",
+      67
+    ],
+    [
+      "0:1|5:2",
+      67
+    ],
+    [
+      "0:1|7:0",
+      67
+    ],
+    [
+      "0:1|8:1",
+      67
+    ],
+    [
+      "0:1|9:2",
+      67
+    ],
+    [
+      "0:1|10:0",
+      67
+    ],
+    [
+      "0:1|11:2",
+      67
+    ],
+    [
+      "3:0|4:2",
+      4
+    ],
+    [
+      "3:0|5:2",
+      4
+    ],
+    [
+      "3:0|9:2",
+      4
+    ],
+    [
+      "3:0|10:0",
+      3
+    ],
+    [
+      "3:0|11:2",
+      4
+    ],
+    [
+      "4:2|5:2",
+      4
+    ],
+    [
+      "4:2|7:0",
+      4
+    ],
+    [
+      "4:2|8:1",
+      4
+    ],
+    [
+      "4:2|9:2",
+      4
+    ],
+    [
+      "4:2|10:0",
+      4
+    ],
+    [
+      "4:2|11:2",
+      4
+    ],
+    [
+      "5:2|7:0",
+      4
+    ],
+    [
+      "5:2|8:1",
+      4
+    ],
+    [
+      "5:2|9:2",
+      4
+    ],
+    [
+      "5:2|10:0",
+      4
+    ],
+    [
+      "5:2|11:2",
+      4
+    ],
+    [
+      "7:0|9:2",
+      4
+    ],
+    [
+      "7:0|10:0",
+      4
+    ],
+    [
+      "7:0|11:2",
+      4
+    ],
+    [
+      "8:1|9:2",
+      4
+    ],
+    [
+      "8:1|10:0",
+      3
+    ],
+    [
+      "8:1|11:2",
+      4
+    ],
+    [
+      "9:2|10:0",
+      4
+    ],
+    [
+      "9:2|11:2",
+      4
+    ],
+    [
+      "10:0|11:2",
+      4
+    ],
+    [
+      "0:0|1:1",
+      612
+    ],
+    [
+      "0:0|2:0",
+      93
+    ],
+    [
+      "0:0|3:2",
+      168
+    ],
+    [
+      "0:0|4:1",
+      664
+    ],
+    [
+      "0:0|5:1",
+      664
+    ],
+    [
+      "0:0|7:1",
+      612
+    ],
+    [
+      "0:0|8:2",
+      168
+    ],
+    [
+      "0:0|10:2",
+      311
+    ],
+    [
+      "0:0|11:1",
+      664
+    ],
+    [
+      "0:0|1:3",
+      52
+    ],
+    [
+      "0:0|7:2",
+      52
+    ],
+    [
+      "1:3|3:2",
+      1
+    ],
+    [
+      "1:3|4:1",
+      1
+    ],
+    [
+      "1:3|5:1",
+      1
+    ],
+    [
+      "1:3|6:2",
+      1
+    ],
+    [
+      "1:3|8:2",
+      1
+    ],
+    [
+      "1:3|9:1",
+      1
+    ],
+    [
+      "1:3|10:2",
+      1
+    ],
+    [
+      "1:3|11:1",
+      1
+    ],
+    [
+      "0:1|1:0",
+      18
+    ],
+    [
+      "1:0|4:2",
+      2
+    ],
+    [
+      "1:0|5:2",
+      2
+    ],
+    [
+      "1:0|9:2",
+      2
+    ],
+    [
+      "1:0|10:0",
+      2
+    ],
+    [
+      "1:0|11:2",
+      2
+    ],
+    [
+      "2:0|3:0",
+      2
+    ],
+    [
+      "2:0|4:2",
+      2
+    ],
+    [
+      "2:0|5:2",
+      2
+    ],
+    [
+      "2:0|7:0",
+      2
+    ],
+    [
+      "2:0|8:1",
+      2
+    ],
+    [
+      "2:0|9:2",
+      2
+    ],
+    [
+      "2:0|10:0",
+      2
+    ],
+    [
+      "2:0|11:2",
       2
     ],
     [
       "4:2|6:2",
-      3
-    ],
-    [
-      "4:0|7:0",
-      3
-    ],
-    [
-      "4:0|8:2",
       2
     ],
     [
-      "4:0|9:0",
-      2
-    ],
-    [
-      "4:2|10:0",
-      3
-    ],
-    [
-      "4:0|11:2",
-      2
-    ],
-    [
-      "4:2|11:1",
-      3
-    ],
-    [
-      "5:0|6:0",
-      2
-    ],
-    [
-      "5:0|6:2",
-      3
-    ],
-    [
-      "5:0|7:0",
-      3
-    ],
-    [
-      "5:0|8:2",
-      2
-    ],
-    [
-      "5:0|9:0",
-      2
-    ],
-    [
-      "5:0|10:0",
-      3
-    ],
-    [
-      "5:0|11:2",
-      2
-    ],
-    [
-      "6:0|7:0",
-      3
-    ],
-    [
-      "6:2|7:2",
-      3
-    ],
-    [
-      "6:2|8:2",
-      3
-    ],
-    [
-      "6:0|9:0",
+      "5:2|6:2",
       2
     ],
     [
       "6:2|9:2",
-      3
-    ],
-    [
-      "6:0|10:0",
-      3
-    ],
-    [
-      "6:2|11:1",
-      3
-    ],
-    [
-      "7:0|8:2",
-      3
-    ],
-    [
-      "7:0|9:0",
-      3
-    ],
-    [
-      "7:0|10:0",
-      3
-    ],
-    [
-      "8:2|9:0",
       2
     ],
     [
-      "8:2|10:0",
-      3
-    ],
-    [
-      "8:2|11:2",
-      2
-    ],
-    [
-      "9:2|10:0",
-      3
-    ],
-    [
-      "9:0|11:2",
-      2
-    ],
-    [
-      "9:2|11:1",
-      3
-    ],
-    [
-      "10:0|11:1",
-      3
-    ],
-    [
-      "10:0|11:2",
-      3
-    ],
-    [
-      "1:2|8:2",
+      "6:2|10:0",
       1
     ],
     [
-      "3:0|10:1",
+      "6:2|11:2",
       2
     ],
     [
-      "7:2|10:1",
+      "0:0|2:1",
+      574
+    ],
+    [
+      "0:0|3:1",
+      411
+    ],
+    [
+      "0:0|8:0",
+      411
+    ],
+    [
+      "6:2|7:0",
+      1
+    ],
+    [
+      "1:1|2:0",
+      3
+    ],
+    [
+      "2:0|3:2",
+      3
+    ],
+    [
+      "2:0|4:1",
+      3
+    ],
+    [
+      "2:0|5:1",
+      3
+    ],
+    [
+      "2:0|6:2",
+      3
+    ],
+    [
+      "2:0|7:1",
+      3
+    ],
+    [
+      "2:0|8:2",
+      3
+    ],
+    [
+      "2:0|9:1",
+      3
+    ],
+    [
+      "2:0|10:2",
+      3
+    ],
+    [
+      "2:0|11:1",
+      3
+    ],
+    [
+      "3:1|10:2",
+      2
+    ],
+    [
+      "8:0|10:2",
+      2
+    ],
+    [
+      "1:1|3:1",
+      2
+    ],
+    [
+      "1:1|8:0",
+      2
+    ],
+    [
+      "1:1|10:1",
+      2
+    ],
+    [
+      "2:1|3:1",
+      2
+    ],
+    [
+      "2:1|8:0",
+      2
+    ],
+    [
+      "2:1|10:1",
+      2
+    ],
+    [
+      "3:1|4:1",
+      2
+    ],
+    [
+      "3:1|5:1",
+      2
+    ],
+    [
+      "3:1|6:2",
+      2
+    ],
+    [
+      "3:1|7:1",
+      2
+    ],
+    [
+      "3:1|8:0",
+      2
+    ],
+    [
+      "3:1|9:1",
+      2
+    ],
+    [
+      "3:1|10:1",
+      2
+    ],
+    [
+      "3:1|11:1",
+      2
+    ],
+    [
+      "4:1|8:0",
+      2
+    ],
+    [
+      "4:1|10:1",
+      2
+    ],
+    [
+      "5:1|8:0",
+      2
+    ],
+    [
+      "5:1|10:1",
+      2
+    ],
+    [
+      "6:2|8:0",
+      2
+    ],
+    [
+      "6:2|10:1",
+      2
+    ],
+    [
+      "7:1|8:0",
+      2
+    ],
+    [
+      "7:1|10:1",
+      2
+    ],
+    [
+      "8:0|9:1",
+      2
+    ],
+    [
+      "8:0|10:1",
+      2
+    ],
+    [
+      "8:0|11:1",
+      2
+    ],
+    [
+      "9:1|10:1",
+      2
+    ],
+    [
+      "10:1|11:1",
       2
     ]
   ],
   "inducedPairKeys": [
-    "1:1|7:1",
-    "0:0|3:0",
-    "0:0|7:2",
-    "0:0|2:0",
-    "0:0|4:1",
-    "0:0|9:2",
-    "0:0|11:1",
-    "2:0|4:1",
-    "2:0|10:1",
-    "4:1|8:2",
-    "4:1|10:1",
-    "4:1|11:1",
-    "6:0|9:2",
-    "8:2|11:1",
-    "10:1|11:1",
-    "1:3|2:3",
-    "2:3|3:0",
-    "2:3|4:2",
-    "2:3|5:0",
-    "2:3|6:0",
-    "2:3|7:2",
-    "2:3|9:2",
-    "2:3|10:2",
-    "2:3|11:2",
-    "4:2|6:0",
-    "1:3|4:2",
-    "1:3|9:2",
-    "1:3|11:2",
-    "0:0|1:3",
-    "0:0|4:2",
-    "1:3|3:0",
-    "1:3|5:0",
-    "1:3|6:0",
-    "1:3|7:2",
+    "0:1|3:2",
+    "0:1|4:1",
+    "0:1|5:1",
+    "0:1|7:1",
+    "0:1|8:2",
+    "0:1|9:1",
+    "0:1|10:2",
+    "0:1|11:1",
+    "1:3|3:2",
+    "1:3|4:1",
+    "1:3|5:1",
+    "1:3|6:2",
     "1:3|8:2",
+    "1:3|9:1",
     "1:3|10:2",
-    "2:0|11:1",
-    "3:0|6:0",
-    "6:0|7:2",
-    "0:0|6:1",
-    "0:0|9:1",
-    "1:3|2:2",
-    "3:0|9:1",
-    "3:0|11:1",
-    "5:0|11:1",
-    "6:1|11:1",
-    "7:2|11:1",
-    "8:2|9:1",
-    "9:1|11:1",
-    "3:1|6:2",
-    "3:1|7:1",
-    "3:1|11:0",
-    "4:0|6:2",
-    "4:0|11:0",
-    "6:2|7:1",
-    "6:2|9:0",
-    "6:2|10:0",
-    "6:2|11:0",
-    "7:1|10:0",
-    "7:1|11:0",
-    "9:0|11:0",
-    "10:0|11:0",
-    "3:0|8:2",
-    "4:2|7:2",
-    "4:2|8:2",
-    "6:1|8:2",
-    "7:2|8:2",
-    "8:2|9:2",
-    "3:0|7:2",
-    "5:0|7:2",
-    "7:2|9:2",
+    "1:3|11:1",
+    "0:1|1:1",
+    "0:1|2:0",
+    "0:1|6:2",
     "3:0|4:2",
-    "3:0|5:0",
+    "3:0|5:2",
     "3:0|9:2",
-    "3:0|10:2",
     "3:0|11:2",
-    "4:2|5:0",
-    "4:2|9:2",
-    "4:2|10:2",
-    "4:2|11:2",
-    "5:0|9:2",
-    "9:2|10:2",
-    "9:2|11:2",
-    "0:1|1:3",
-    "0:1|3:0",
-    "0:1|4:2",
-    "0:1|5:0",
-    "0:1|6:0",
-    "0:1|9:2",
-    "1:2|3:0",
-    "1:2|4:2",
-    "1:2|5:0",
-    "1:3|8:1",
-    "2:2|3:0",
-    "2:2|4:2",
-    "2:2|9:2",
-    "3:0|6:1",
-    "3:0|7:0",
-    "3:0|8:1",
-    "4:2|6:1",
+    "4:2|5:2",
     "4:2|7:0",
     "4:2|8:1",
-    "5:0|6:1",
-    "5:0|8:1",
-    "6:0|8:1",
-    "8:1|9:2",
-    "3:2|10:0",
-    "6:1|9:2",
-    "5:0|9:1",
-    "0:0|1:1",
-    "1:1|2:2",
-    "1:1|4:1",
-    "1:1|5:0",
-    "1:1|6:0",
-    "1:1|8:2",
-    "1:1|9:1",
-    "1:1|11:2",
-    "4:1|5:0",
-    "4:1|6:0",
-    "6:0|9:1",
-    "1:2|9:2",
-    "7:0|9:2",
-    "3:1|10:1",
-    "9:1|10:1",
-    "1:0|3:0",
-    "1:0|7:2",
-    "3:0|4:0",
-    "3:0|9:0",
-    "4:0|7:2",
-    "7:2|9:0",
-    "3:2|7:2",
-    "0:0|10:2",
-    "1:0|10:2",
-    "4:0|10:2",
-    "5:0|10:2",
-    "6:0|10:2",
-    "8:2|10:2",
-    "9:0|10:2",
-    "3:0|10:0",
-    "7:2|10:0",
-    "0:0|3:1",
-    "0:0|6:2",
-    "0:0|7:0",
-    "0:0|10:0",
-    "1:3|6:2",
-    "1:0|10:0",
-    "1:3|10:0",
-    "1:3|11:1",
-    "2:2|6:2",
-    "2:2|10:0",
-    "2:2|11:1",
-    "3:1|5:0",
-    "3:0|6:2",
-    "3:1|6:0",
-    "3:1|8:2",
-    "4:2|6:2",
-    "4:0|7:0",
-    "4:0|10:0",
+    "4:2|9:2",
     "4:2|10:0",
-    "4:2|11:1",
-    "5:0|6:2",
-    "5:0|7:0",
-    "5:0|10:0",
-    "6:0|7:0",
-    "6:2|7:2",
-    "6:2|8:2",
-    "6:2|9:2",
-    "6:0|10:0",
-    "6:2|11:1",
-    "7:0|8:2",
-    "7:0|9:0",
+    "4:2|11:2",
+    "5:2|7:0",
+    "5:2|8:1",
+    "5:2|9:2",
+    "5:2|10:0",
+    "5:2|11:2",
+    "7:0|9:2",
     "7:0|10:0",
-    "8:2|10:0",
-    "9:0|10:0",
+    "7:0|11:2",
+    "8:1|9:2",
+    "8:1|11:2",
     "9:2|10:0",
-    "9:2|11:1",
-    "10:0|11:1",
+    "9:2|11:2",
     "10:0|11:2",
-    "0:0|1:2",
-    "1:2|8:2",
-    "3:0|10:1",
-    "7:2|10:1"
+    "0:1|3:0",
+    "0:1|4:2",
+    "0:1|5:2",
+    "0:1|7:0",
+    "0:1|8:1",
+    "0:1|9:2",
+    "0:1|10:0",
+    "0:1|11:2",
+    "1:0|4:2",
+    "1:0|5:2",
+    "1:0|9:2",
+    "1:0|10:0",
+    "1:0|11:2",
+    "2:0|3:0",
+    "2:0|4:2",
+    "2:0|5:2",
+    "2:0|7:0",
+    "2:0|8:1",
+    "2:0|9:2",
+    "2:0|10:0",
+    "2:0|11:2",
+    "4:2|6:2",
+    "5:2|6:2",
+    "6:2|9:2",
+    "6:2|11:2",
+    "1:0|3:0",
+    "1:0|7:0",
+    "1:0|8:1",
+    "3:0|7:0",
+    "6:2|7:0",
+    "7:0|8:1",
+    "0:0|2:0",
+    "1:1|2:0",
+    "2:0|3:2",
+    "2:0|4:1",
+    "2:0|5:1",
+    "2:0|6:2",
+    "2:0|7:1",
+    "2:0|8:2",
+    "2:0|9:1",
+    "2:0|10:2",
+    "2:0|11:1",
+    "3:1|10:2",
+    "8:0|10:2",
+    "0:0|3:1",
+    "0:0|8:0",
+    "0:0|10:1",
+    "1:1|3:1",
+    "1:1|8:0",
+    "1:1|10:1",
+    "2:1|3:1",
+    "2:1|8:0",
+    "2:1|10:1",
+    "3:1|4:1",
+    "3:1|5:1",
+    "3:1|6:2",
+    "3:1|7:1",
+    "3:1|8:0",
+    "3:1|9:1",
+    "3:1|10:1",
+    "3:1|11:1",
+    "4:1|8:0",
+    "4:1|10:1",
+    "5:1|8:0",
+    "5:1|10:1",
+    "6:2|8:0",
+    "6:2|10:1",
+    "7:1|8:0",
+    "7:1|10:1",
+    "8:0|9:1",
+    "8:0|10:1",
+    "8:0|11:1",
+    "9:1|10:1",
+    "10:1|11:1"
   ],
-  "checkpointsSeen": 55,
+  "checkpointsSeen": 36,
   "bestTrial": {
-    "id": 59,
-    "primaryScore": 230.05,
-    "secondaryScore": -2.03,
+    "id": 33,
+    "primaryScore": 220.85,
+    "secondaryScore": -8.96,
     "choices": [
+      0,
       1,
-      2,
-      2,
-      2,
-      1,
-      2,
       1,
       0,
       1,
       1,
       2,
-      2
+      1,
+      1,
+      1,
+      2,
+      1
     ],
-    "speciesIdx": 1,
+    "speciesIdx": 0,
     "config": {
-      "arch": "golden_gnn",
-      "weightTied": true,
-      "gradDivHeadOrd": 15,
-      "gradDivAttnOrd": 17,
-      "gradDivMpOrd": 17,
-      "gradDivFfnOrd": 16,
-      "gradDivInOrd": 16,
+      "arch": "bidir_dca_tf",
+      "enableDCA": true,
+      "gradDivHeadOrd": 14,
+      "gradDivAttnOrd": 16,
+      "gradDivMpOrd": 16,
+      "gradDivFfnOrd": 15,
+      "gradDivInOrd": 14,
       "stepCapHead": 3,
       "stepCapBody": 2,
       "stepCapMp": 2,
       "stepCapIn": 2,
-      "maxWeightOrd": 12,
-      "polMargin": 233,
-      "valWeight": 1,
+      "maxWeightOrd": 11,
+      "polMargin": 377,
+      "valWeight": 2,
       "auxWeight": 1,
       "cPuct": 680,
       "gnnPriorWeight": 4,
       "nnPriorWeight": 4,
-      "gnnValueWeight": 3,
-      "nnValueWeight": 3
+      "gnnValueWeight": 2,
+      "nnValueWeight": 2
     },
     "telemetry": {
-      "arch": "golden_gnn",
-      "gen": 27,
-      "promoted": true,
-      "arenaScore": "2-0",
-      "multiScaleValDelta": -2.03
+      "arch": "bidir_dca_tf",
+      "gen": 4,
+      "promoted": false,
+      "arenaScore": "4-0",
+      "multiScaleValDelta": -8.96
     }
   },
   "trialRows": [
@@ -3163,458 +2201,596 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        1,
+        0,
+        3,
+        0,
+        0,
         0,
         2,
-        1,
-        2,
         0,
         1,
-        2,
-        2,
         1,
-        1
+        1,
+        0
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 1512,
         "archId": 0,
-        "gradDivHeadOrd": 14,
-        "gradDivBodyOrd": 15,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 890,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 18,
+        "gradDivInOrd": 14,
+        "stepCap": 2,
+        "maxWeightOrd": 10,
+        "polMargin": 377,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
         "nnPriorWeight": 3,
-        "nnValueWeight": 2
+        "nnValueWeight": 1
       },
       "outcomes": {
-        "valBps": 11370,
-        "secondaryBps": 3208
+        "valBps": 15848,
+        "secondaryBps": -602
       },
       "collapsed": false,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "top1": 32.08,
-        "top3": 67.92,
-        "win": 50,
-        "aux": 72.13
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -6.02
       }
     },
     {
       "id": 2,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
-        1,
-        1,
-        1,
-        1,
         0,
-        1,
+        0,
+        3,
+        0,
+        0,
+        0,
         2,
+        0,
         1,
-        0,
-        0,
-        0,
+        1,
+        1,
         0
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 14,
-        "gradDivBodyOrd": 16,
-        "gradDivInOrd": 15,
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 18,
+        "gradDivInOrd": 14,
         "stepCap": 2,
-        "maxWeightOrd": 11,
+        "maxWeightOrd": 10,
         "polMargin": 377,
-        "valWeight": 2,
-        "auxWeight": 0,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
         "nnValueWeight": 1
       },
       "outcomes": {
-        "valBps": 9208,
-        "secondaryBps": 3019
+        "valBps": 19812,
+        "secondaryBps": 0
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 30.19,
-        "top3": 63.21,
-        "win": 50.94,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "0-0",
+        "multiScaleValDelta": 0
       }
     },
     {
       "id": 3,
       "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        2,
-        1,
-        2,
-        0,
-        0,
-        0
-      ],
-      "features": {
-        "totalSamples": 422,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 377,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 1
-      },
-      "outcomes": {
-        "valBps": 11832,
-        "secondaryBps": 3774
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "top1": 37.74,
-        "top3": 72.64,
-        "win": 50,
-        "aux": 55.89
-      }
-    },
-    {
-      "id": 4,
-      "tileIdx": 0,
       "speciesIdx": 1,
       "choices": [
         1,
+        2,
         3,
-        0,
-        0,
+        1,
         0,
         0,
         0,
         2,
         0,
         0,
-        2,
-        1
+        1,
+        0
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 3008,
         "archId": 1,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 15,
-        "gradDivInOrd": 14,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 18,
+        "gradDivInOrd": 15,
         "stepCap": 2,
         "maxWeightOrd": 10,
         "polMargin": 144,
         "valWeight": 3,
         "auxWeight": 0,
         "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 2
+        "nnPriorWeight": 3,
+        "nnValueWeight": 1
       },
       "outcomes": {
-        "valBps": 12811,
-        "secondaryBps": 5094
+        "valBps": 17568,
+        "secondaryBps": -2522
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
         "arch": "golden_gnn",
-        "top1": 50.94,
-        "top3": 81.13,
-        "win": 57.55,
-        "aux": 0
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "4-2",
+        "multiScaleValDelta": -25.22
+      }
+    },
+    {
+      "id": 4,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        0,
+        2,
+        0,
+        2,
+        2,
+        1,
+        0,
+        1,
+        2,
+        0,
+        2
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 17,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 12,
+        "polMargin": 233,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 17491,
+        "secondaryBps": -1540
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -15.4
       }
     },
     {
       "id": 5,
       "tileIdx": 0,
-      "speciesIdx": 0,
+      "speciesIdx": 1,
       "choices": [
-        0,
+        1,
         3,
-        2,
-        0,
-        2,
-        0,
         1,
         2,
+        1,
+        1,
+        2,
+        1,
         2,
         1,
         2,
         1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 0,
+        "totalSamples": 3008,
+        "archId": 1,
         "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 2,
         "cPuct": 680,
         "nnPriorWeight": 4,
         "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 11827,
-        "secondaryBps": 3868
+        "valBps": 20193,
+        "secondaryBps": -1378
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
-        "arch": "bidir_dca_tf",
-        "top1": 38.68,
-        "top3": 71.7,
-        "win": 50,
-        "aux": 52.71
+        "arch": "golden_gnn",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "6-0",
+        "multiScaleValDelta": -13.78
       }
     },
     {
       "id": 6,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
-        1,
-        2,
-        2,
         0,
         1,
         0,
+        2,
+        1,
         1,
         2,
         1,
         2,
+        1,
         2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 16,
         "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 890,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 13509,
-        "secondaryBps": 5377
+        "valBps": 20357,
+        "secondaryBps": -1262
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 53.77,
-        "top3": 83.02,
-        "win": 62.26,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "6-0",
+        "multiScaleValDelta": -12.62
       }
     },
     {
       "id": 7,
       "tileIdx": 0,
-      "speciesIdx": 0,
+      "speciesIdx": 1,
       "choices": [
+        1,
+        1,
         0,
         2,
-        0,
-        0,
         1,
-        0,
+        1,
+        1,
         1,
         2,
+        1,
         2,
-        1,
-        1,
         1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 0,
-        "gradDivHeadOrd": 15,
+        "totalSamples": 3008,
+        "archId": 1,
+        "gradDivHeadOrd": 14,
         "gradDivBodyOrd": 15,
-        "gradDivInOrd": 14,
+        "gradDivInOrd": 16,
         "stepCap": 3,
-        "maxWeightOrd": 10,
+        "maxWeightOrd": 11,
         "polMargin": 233,
-        "valWeight": 3,
+        "valWeight": 2,
         "auxWeight": 2,
         "cPuct": 680,
-        "nnPriorWeight": 3,
+        "nnPriorWeight": 4,
         "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 11273,
-        "secondaryBps": 3113
+        "valBps": 18280,
+        "secondaryBps": -1087
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
-        "arch": "bidir_dca_tf",
-        "top1": 31.13,
-        "top3": 68.87,
-        "win": 50,
-        "aux": 71.3
+        "arch": "golden_gnn",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -10.87
       }
     },
     {
       "id": 8,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
-        1,
-        2,
-        0,
-        0,
-        2,
         0,
         1,
+        0,
         2,
+        1,
+        1,
         2,
+        1,
         2,
+        1,
         2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
         "gradDivBodyOrd": 15,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 2,
-        "cPuct": 890,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 13509,
-        "secondaryBps": 5660
+        "valBps": 17352,
+        "secondaryBps": 292
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 56.6,
-        "top3": 83.02,
-        "win": 56.6,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": 2.92
       }
     },
     {
       "id": 9,
       "tileIdx": 0,
-      "speciesIdx": 0,
+      "speciesIdx": 1,
       "choices": [
-        0,
-        3,
-        3,
-        0,
-        2,
+        1,
+        1,
         0,
         0,
         2,
         2,
         2,
+        0,
+        1,
         2,
+        0,
         2
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 0,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 18,
+        "totalSamples": 3008,
+        "archId": 1,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 15,
         "gradDivInOrd": 14,
         "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
+        "maxWeightOrd": 12,
+        "polMargin": 377,
+        "valWeight": 1,
+        "auxWeight": 1,
         "cPuct": 890,
-        "nnPriorWeight": 4,
+        "nnPriorWeight": 2,
         "nnValueWeight": 3
       },
       "outcomes": {
-        "valBps": 10949,
-        "secondaryBps": 3208
+        "valBps": 17212,
+        "secondaryBps": -31
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "bidir_dca_tf",
-        "top1": 32.08,
-        "top3": 66.04,
-        "win": 50,
-        "aux": 58.32
+        "arch": "golden_gnn",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "1-5",
+        "multiScaleValDelta": -0.31
       }
     },
     {
       "id": 10,
       "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        0,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 17940,
+        "secondaryBps": -232
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -2.32
+      }
+    },
+    {
+      "id": 11,
+      "tileIdx": 0,
       "speciesIdx": 1,
       "choices": [
         1,
-        3,
-        3,
-        0,
-        2,
+        1,
         0,
         0,
         2,
+        2,
+        2,
+        0,
         1,
         2,
-        2,
+        0,
         2
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 3008,
         "archId": 1,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 18,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 15,
         "gradDivInOrd": 14,
         "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 377,
+        "valWeight": 1,
         "auxWeight": 1,
         "cPuct": 890,
-        "nnPriorWeight": 4,
+        "nnPriorWeight": 2,
         "nnValueWeight": 3
       },
       "outcomes": {
-        "valBps": 11472,
-        "secondaryBps": 3868
+        "valBps": 18457,
+        "secondaryBps": -475
       },
       "collapsed": false,
       "telemetry": {
         "arch": "golden_gnn",
-        "top1": 38.68,
-        "top3": 74.53,
-        "win": 64.15,
-        "aux": 0
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -4.75
+      }
+    },
+    {
+      "id": 12,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        3,
+        0,
+        2,
+        1,
+        1,
+        2,
+        2,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 16,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 3,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 16672,
+        "secondaryBps": -821
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": -8.21
+      }
+    },
+    {
+      "id": 13,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        0,
+        0,
+        0,
+        2,
+        2,
+        2,
+        0,
+        1,
+        2,
+        0,
+        2
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 1,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 12,
+        "polMargin": 377,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 18050,
+        "secondaryBps": 564
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "1-5",
+        "multiScaleValDelta": 5.64
       }
     },
     {
@@ -3623,90 +2799,320 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        3,
+        1,
+        1,
         2,
-        0,
+        1,
+        1,
         2,
-        0,
-        0,
+        1,
         2,
+        1,
         2,
-        2,
-        2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 3008,
         "archId": 0,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 2,
-        "cPuct": 890,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 11526,
-        "secondaryBps": 3585
+        "valBps": 20420,
+        "secondaryBps": -194
       },
       "collapsed": false,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "top1": 35.85,
-        "top3": 70.75,
-        "win": 50,
-        "aux": 55.74
+        "gen": 1,
+        "promoted": true,
+        "arenaScore": "4-2",
+        "multiScaleValDelta": -1.94
+      }
+    },
+    {
+      "id": 15,
+      "tileIdx": 0,
+      "speciesIdx": 1,
+      "choices": [
+        1,
+        0,
+        0,
+        0,
+        2,
+        2,
+        2,
+        0,
+        1,
+        2,
+        0,
+        2
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 1,
+        "gradDivHeadOrd": 13,
+        "gradDivBodyOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCap": 4,
+        "maxWeightOrd": 12,
+        "polMargin": 377,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 3
+      },
+      "outcomes": {
+        "valBps": 17521,
+        "secondaryBps": -96
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "golden_gnn",
+        "gen": 1,
+        "promoted": false,
+        "arenaScore": "1-5",
+        "multiScaleValDelta": -0.96
+      }
+    },
+    {
+      "id": 16,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        2,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 19869,
+        "secondaryBps": -1286
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 2,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": -12.86
+      }
+    },
+    {
+      "id": 17,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        2,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 3008,
+        "archId": 0,
+        "gradDivHeadOrd": 15,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 18899,
+        "secondaryBps": 41
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 2,
+        "promoted": true,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": 0.41
+      }
+    },
+    {
+      "id": 18,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 19091,
+        "secondaryBps": -1116
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -11.16
+      }
+    },
+    {
+      "id": 19,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 1512,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 19161,
+        "secondaryBps": -1257
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "1-1",
+        "multiScaleValDelta": -12.57
       }
     },
     {
       "id": 20,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
+        0,
         1,
-        3,
-        2,
-        0,
-        2,
-        0,
-        0,
-        2,
+        1,
+        1,
+        1,
         1,
         2,
-        2,
-        2
+        1,
+        0,
+        1,
+        1,
+        1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 890,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "totalSamples": 4632,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 12076,
-        "secondaryBps": 4340
+        "valBps": 19613,
+        "secondaryBps": -1429
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 43.4,
-        "top3": 75.47,
-        "win": 64.15,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -14.29
       }
     },
     {
@@ -3715,90 +3121,412 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        0,
+        1,
+        1,
+        1,
+        1,
+        1,
         2,
         1,
         0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        2,
-        2
+        1,
+        1,
+        1
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 3888,
         "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
         "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 12214,
-        "secondaryBps": 3868
+        "valBps": 19909,
+        "secondaryBps": -2835
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "top1": 38.68,
-        "top3": 74.53,
-        "win": 50,
-        "aux": 63.63
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "5-1",
+        "multiScaleValDelta": -28.35
       }
     },
     {
       "id": 22,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
-        1,
-        2,
-        2,
-        0,
-        2,
         0,
         1,
-        2,
+        1,
+        1,
+        1,
         1,
         2,
-        2,
-        2
+        1,
+        0,
+        1,
+        1,
+        1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 890,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "totalSamples": 3888,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 13396,
-        "secondaryBps": 5377
+        "valBps": 16983,
+        "secondaryBps": -2711
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "2-4",
+        "multiScaleValDelta": -27.11
+      }
+    },
+    {
+      "id": 23,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 3888,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 18683,
+        "secondaryBps": -968
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 53.77,
-        "top3": 77.36,
-        "win": 64.15,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "3-3",
+        "multiScaleValDelta": -9.68
+      }
+    },
+    {
+      "id": 24,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 3,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 17680,
+        "secondaryBps": -2456
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -24.56
+      }
+    },
+    {
+      "id": 25,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 17551,
+        "secondaryBps": -2014
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -20.14
+      }
+    },
+    {
+      "id": 26,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 15,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 17890,
+        "secondaryBps": -1117
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "0-4",
+        "multiScaleValDelta": -11.17
+      }
+    },
+    {
+      "id": 27,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 18729,
+        "secondaryBps": -2243
+      },
+      "collapsed": true,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -22.43
+      }
+    },
+    {
+      "id": 28,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 20849,
+        "secondaryBps": -453
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 3,
+        "promoted": true,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -4.53
+      }
+    },
+    {
+      "id": 29,
+      "tileIdx": 0,
+      "speciesIdx": 0,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "features": {
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
+        "nnValueWeight": 2
+      },
+      "outcomes": {
+        "valBps": 19781,
+        "secondaryBps": -1123
+      },
+      "collapsed": false,
+      "telemetry": {
+        "arch": "bidir_dca_tf",
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -11.23
       }
     },
     {
@@ -3807,90 +3535,90 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        0,
+        1,
+        1,
         2,
         1,
-        0,
-        0,
-        0,
-        0,
+        1,
         2,
+        1,
+        1,
+        1,
         0,
-        2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 422,
+        "totalSamples": 2376,
         "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 12214,
-        "secondaryBps": 3868
+        "valBps": 18739,
+        "secondaryBps": -1612
       },
       "collapsed": false,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "top1": 38.68,
-        "top3": 74.53,
-        "win": 50,
-        "aux": 63.63
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -16.12
       }
     },
     {
       "id": 31,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
-        1,
-        3,
-        2,
-        0,
-        2,
         0,
         1,
-        2,
+        1,
+        0,
+        1,
         1,
         2,
-        2,
-        2
+        1,
+        1,
+        1,
+        0,
+        1
       ],
       "features": {
-        "totalSamples": 422,
-        "archId": 1,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
         "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 1,
-        "cPuct": 890,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "cPuct": 680,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 12509,
-        "secondaryBps": 4811
+        "valBps": 20774,
+        "secondaryBps": -1505
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 48.11,
-        "top3": 73.58,
-        "win": 63.21,
-        "aux": 0
+        "arch": "bidir_dca_tf",
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "4-0",
+        "multiScaleValDelta": -15.05
       }
     },
     {
@@ -3899,44 +3627,44 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        0,
-        2,
+        1,
         1,
         0,
-        0,
-        0,
-        0,
+        1,
+        1,
         2,
+        1,
+        1,
+        1,
         0,
-        2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 1248,
+        "totalSamples": 2376,
         "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "nnPriorWeight": 2,
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 18003,
-        "secondaryBps": 444
+        "valBps": 17469,
+        "secondaryBps": -3283
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "gen": 2,
-        "promoted": true,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": 4.44
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -32.83
       }
     },
     {
@@ -3945,90 +3673,90 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        0,
-        2,
+        1,
         1,
         0,
-        0,
-        0,
-        0,
+        1,
+        1,
         2,
-        0,
+        1,
+        1,
+        1,
         2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 1348,
+        "totalSamples": 2376,
         "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 18191,
-        "secondaryBps": -445
+        "valBps": 22085,
+        "secondaryBps": -896
       },
       "collapsed": false,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "gen": 3,
+        "gen": 4,
         "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -4.45
+        "arenaScore": "4-0",
+        "multiScaleValDelta": -8.96
       }
     },
     {
       "id": 34,
       "tileIdx": 0,
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "choices": [
+        0,
         1,
-        2,
-        2,
-        0,
-        2,
-        0,
         1,
         0,
         1,
+        1,
         2,
+        1,
+        1,
+        1,
         2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 1348,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
+        "totalSamples": 2376,
+        "archId": 0,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
         "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 1,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 1,
-        "cPuct": 890,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 15214,
-        "secondaryBps": 1629
+        "valBps": 16898,
+        "secondaryBps": -2171
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 26,
+        "arch": "bidir_dca_tf",
+        "gen": 4,
         "promoted": false,
-        "arenaScore": "0-2",
-        "multiScaleValDelta": 16.29
+        "arenaScore": "0-4",
+        "multiScaleValDelta": -21.71
       }
     },
     {
@@ -4037,2803 +3765,1239 @@
       "speciesIdx": 0,
       "choices": [
         0,
-        0,
-        2,
+        1,
         1,
         0,
-        0,
-        0,
-        0,
+        1,
+        1,
         2,
-        0,
+        1,
+        1,
+        1,
         2,
-        2
+        1
       ],
       "features": {
-        "totalSamples": 432,
+        "totalSamples": 2376,
         "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 14,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 13193,
-        "secondaryBps": 4722
+        "valBps": 20161,
+        "secondaryBps": -2208
       },
-      "collapsed": false,
+      "collapsed": true,
       "telemetry": {
         "arch": "bidir_dca_tf",
-        "top1": 47.22,
-        "top3": 75,
-        "win": 50,
-        "aux": 61.05
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -22.08
       }
     },
     {
       "id": 36,
       "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        0,
-        2,
-        0,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 432,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 12000,
-        "secondaryBps": 4815
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 48.15,
-        "top3": 80.56,
-        "win": 50,
-        "aux": 0
-      }
-    },
-    {
-      "id": 44,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 432,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 13193,
-        "secondaryBps": 4722
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "top1": 47.22,
-        "top3": 75,
-        "win": 50,
-        "aux": 61.05
-      }
-    },
-    {
-      "id": 51,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        0,
-        2,
-        0,
-        1,
-        0,
-        1,
-        2,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 432,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 890,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 12000,
-        "secondaryBps": 4815
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "top1": 48.15,
-        "top3": 80.56,
-        "win": 50,
-        "aux": 0
-      }
-    },
-    {
-      "id": 52,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2936,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 17543,
-        "secondaryBps": 153
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 2,
-        "promoted": false,
-        "arenaScore": "2-4",
-        "multiScaleValDelta": 1.53
-      }
-    },
-    {
-      "id": 53,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        0,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2936,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 17130,
-        "secondaryBps": -230
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 26,
-        "promoted": false,
-        "arenaScore": "2-4",
-        "multiScaleValDelta": -2.3
-      }
-    },
-    {
-      "id": 54,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2948,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 21230,
-        "secondaryBps": 2807
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 2,
-        "promoted": true,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": 28.07
-      }
-    },
-    {
-      "id": 55,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        0,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2948,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 15962,
-        "secondaryBps": -275
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 26,
-        "promoted": false,
-        "arenaScore": "1-5",
-        "multiScaleValDelta": -2.75
-      }
-    },
-    {
-      "id": 56,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2960,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18031,
-        "secondaryBps": -3536
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": -35.36
-      }
-    },
-    {
-      "id": 57,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2960,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18935,
-        "secondaryBps": 670
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 26,
-        "promoted": true,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": 6.7
-      }
-    },
-    {
-      "id": 58,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        0,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 20488,
-        "secondaryBps": -838
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -8.38
-      }
-    },
-    {
-      "id": 59,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 23005,
-        "secondaryBps": -203
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 27,
-        "promoted": true,
-        "arenaScore": "2-0",
-        "multiScaleValDelta": -2.03
-      }
-    },
-    {
-      "id": 60,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        0,
-        0
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 1
-      },
-      "outcomes": {
-        "valBps": 21016,
-        "secondaryBps": -2603
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -26.03
-      }
-    },
-    {
-      "id": 61,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 21927,
-        "secondaryBps": -16
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 28,
-        "promoted": true,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -0.16
-      }
-    },
-    {
-      "id": 62,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        2,
-        2,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        0,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 0,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 22126,
-        "secondaryBps": -3003
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "2-0",
-        "multiScaleValDelta": -30.03
-      }
-    },
-    {
-      "id": 63,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 19079,
-        "secondaryBps": 299
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 29,
-        "promoted": false,
-        "arenaScore": "0-2",
-        "multiScaleValDelta": 2.99
-      }
-    },
-    {
-      "id": 64,
-      "tileIdx": 0,
       "speciesIdx": 0,
       "choices": [
         0,
         1,
-        2,
-        2,
-        1,
-        0,
-        0,
         1,
         2,
         1,
+        1,
         2,
-        2
+        1,
+        1,
+        1,
+        2,
+        1
       ],
       "features": {
-        "totalSamples": 1512,
+        "totalSamples": 2376,
         "archId": 0,
         "gradDivHeadOrd": 14,
-        "gradDivBodyOrd": 17,
+        "gradDivBodyOrd": 16,
         "gradDivInOrd": 16,
         "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
         "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 19525,
-        "secondaryBps": -2602
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -26.02
-      }
-    },
-    {
-      "id": 65,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
         "auxWeight": 1,
         "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 20160,
-        "secondaryBps": -66
+        "valBps": 19060,
+        "secondaryBps": -640
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 29,
+        "arch": "bidir_dca_tf",
+        "gen": 4,
         "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -0.66
+        "arenaScore": "0-4",
+        "multiScaleValDelta": -6.4
       }
     },
     {
-      "id": 66,
+      "id": 37,
       "tileIdx": 0,
       "speciesIdx": 0,
       "choices": [
         0,
         1,
-        2,
-        1,
-        1,
-        0,
-        0,
         1,
         2,
         1,
         1,
-        2
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
       ],
       "features": {
-        "totalSamples": 1512,
+        "totalSamples": 2376,
         "archId": 0,
         "gradDivHeadOrd": 14,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 680,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 22021,
-        "secondaryBps": -3346
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "2-0",
-        "multiScaleValDelta": -33.46
-      }
-    },
-    {
-      "id": 67,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
+        "gradDivBodyOrd": 16,
         "gradDivInOrd": 16,
         "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 22704,
-        "secondaryBps": -412
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 29,
-        "promoted": true,
-        "arenaScore": "2-0",
-        "multiScaleValDelta": -4.12
-      }
-    },
-    {
-      "id": 68,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        1,
-        0,
-        0,
-        1,
-        2,
-        1,
-        1,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 680,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 20456,
-        "secondaryBps": -2620
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "1-1",
-        "multiScaleValDelta": -26.2
-      }
-    },
-    {
-      "id": 69,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 1512,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 19006,
-        "secondaryBps": -329
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 30,
-        "promoted": false,
-        "arenaScore": "0-2",
-        "multiScaleValDelta": -3.29
-      }
-    },
-    {
-      "id": 70,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        0,
-        1,
-        2,
-        0,
-        1,
-        2
-      ],
-      "features": {
-        "totalSamples": 2962,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 19296,
-        "secondaryBps": -666
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "6-0",
-        "multiScaleValDelta": -6.66
-      }
-    },
-    {
-      "id": 71,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2962,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18225,
-        "secondaryBps": -480
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 30,
-        "promoted": false,
-        "arenaScore": "2-4",
-        "multiScaleValDelta": -4.8
-      }
-    },
-    {
-      "id": 72,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        0,
-        1,
-        2,
-        0,
-        1,
-        2
-      ],
-      "features": {
-        "totalSamples": 2964,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 13277,
-        "secondaryBps": -1987
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "0-6",
-        "multiScaleValDelta": -19.87
-      }
-    },
-    {
-      "id": 73,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2964,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 20114,
-        "secondaryBps": -101
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 30,
-        "promoted": true,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": -1.01
-      }
-    },
-    {
-      "id": 74,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2966,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 13140,
-        "secondaryBps": -1897
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "0-6",
-        "multiScaleValDelta": -18.97
-      }
-    },
-    {
-      "id": 75,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2966,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18795,
-        "secondaryBps": -833
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 31,
-        "promoted": false,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": -8.33
-      }
-    },
-    {
-      "id": 76,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        1,
-        2
-      ],
-      "features": {
-        "totalSamples": 2968,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 14357,
-        "secondaryBps": -1223
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "1-5",
-        "multiScaleValDelta": -12.23
-      }
-    },
-    {
-      "id": 77,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2968,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 16,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18546,
-        "secondaryBps": -938
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 31,
-        "promoted": false,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": -9.38
-      }
-    },
-    {
-      "id": 78,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        2
-      ],
-      "features": {
-        "totalSamples": 2970,
-        "archId": 0,
-        "gradDivHeadOrd": 13,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 14807,
-        "secondaryBps": -2890
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "3-3",
-        "multiScaleValDelta": -28.9
-      }
-    },
-    {
-      "id": 79,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2970,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 16581,
-        "secondaryBps": -848
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 31,
-        "promoted": false,
-        "arenaScore": "1-5",
-        "multiScaleValDelta": -8.48
-      }
-    },
-    {
-      "id": 80,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        3,
-        2,
-        0,
-        2,
-        0,
-        2,
-        2,
-        2,
-        2,
-        0,
-        1
-      ],
-      "features": {
-        "totalSamples": 2972,
-        "archId": 0,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
+        "maxWeightOrd": 11,
         "polMargin": 377,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 890,
-        "nnPriorWeight": 2,
-        "nnValueWeight": 2
-      },
-      "outcomes": {
-        "valBps": 10897,
-        "secondaryBps": -5835
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "2-4",
-        "multiScaleValDelta": -58.35
-      }
-    },
-    {
-      "id": 81,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2972,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
+        "valWeight": 2,
         "auxWeight": 1,
         "cPuct": 680,
         "nnPriorWeight": 4,
-        "nnValueWeight": 3
+        "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 19970,
-        "secondaryBps": -494
+        "valBps": 19926,
+        "secondaryBps": -1484
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 31,
-        "promoted": true,
-        "arenaScore": "5-1",
-        "multiScaleValDelta": -4.94
+        "arch": "bidir_dca_tf",
+        "gen": 4,
+        "promoted": false,
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -14.84
       }
     },
     {
-      "id": 82,
+      "id": 38,
       "tileIdx": 0,
       "speciesIdx": 0,
       "choices": [
         0,
-        3,
+        1,
+        1,
         2,
-        0,
+        1,
+        1,
         2,
-        0,
+        1,
         2,
+        1,
         2,
-        2,
-        2,
-        0,
         1
       ],
       "features": {
-        "totalSamples": 2974,
+        "totalSamples": 2376,
         "archId": 0,
-        "gradDivHeadOrd": 16,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
+        "gradDivHeadOrd": 14,
+        "gradDivBodyOrd": 16,
+        "gradDivInOrd": 16,
+        "stepCap": 3,
+        "maxWeightOrd": 11,
         "polMargin": 377,
-        "valWeight": 3,
+        "valWeight": 2,
         "auxWeight": 2,
-        "cPuct": 890,
-        "nnPriorWeight": 2,
+        "cPuct": 680,
+        "nnPriorWeight": 4,
         "nnValueWeight": 2
       },
       "outcomes": {
-        "valBps": 9760,
-        "secondaryBps": -7629
-      },
-      "collapsed": true,
-      "telemetry": {
-        "arch": "bidir_dca_tf",
-        "gen": 3,
-        "promoted": false,
-        "arenaScore": "2-4",
-        "multiScaleValDelta": -76.29
-      }
-    },
-    {
-      "id": 83,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2974,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 17795,
-        "secondaryBps": -579
+        "valBps": 20068,
+        "secondaryBps": -1194
       },
       "collapsed": false,
       "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 32,
-        "promoted": false,
-        "arenaScore": "3-3",
-        "multiScaleValDelta": -5.79
-      }
-    },
-    {
-      "id": 84,
-      "tileIdx": 0,
-      "speciesIdx": 0,
-      "choices": [
-        0,
-        2,
-        2,
-        0,
-        2,
-        0,
-        1,
-        2,
-        2,
-        2,
-        1,
-        1
-      ],
-      "features": {
-        "totalSamples": 2976,
-        "archId": 0,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 14,
-        "stepCap": 4,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 890,
-        "nnPriorWeight": 3,
-        "nnValueWeight": 2
-      },
-      "outcomes": {
-        "valBps": 9986,
-        "secondaryBps": -5691
-      },
-      "collapsed": true,
-      "telemetry": {
         "arch": "bidir_dca_tf",
-        "gen": 3,
+        "gen": 4,
         "promoted": false,
-        "arenaScore": "0-6",
-        "multiScaleValDelta": -56.91
-      }
-    },
-    {
-      "id": 85,
-      "tileIdx": 0,
-      "speciesIdx": 1,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "features": {
-        "totalSamples": 2976,
-        "archId": 1,
-        "gradDivHeadOrd": 15,
-        "gradDivBodyOrd": 17,
-        "gradDivInOrd": 15,
-        "stepCap": 3,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "nnPriorWeight": 4,
-        "nnValueWeight": 3
-      },
-      "outcomes": {
-        "valBps": 18810,
-        "secondaryBps": -1079
-      },
-      "collapsed": false,
-      "telemetry": {
-        "arch": "golden_gnn",
-        "gen": 32,
-        "promoted": false,
-        "arenaScore": "4-2",
-        "multiScaleValDelta": -10.79
+        "arenaScore": "2-2",
+        "multiScaleValDelta": -11.94
       }
     }
   ],
   "cohortBuffer": [
     {
-      "id": 62,
-      "choices": [
-        0,
-        2,
-        2,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        0,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 1,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 2,
-        "nnPriorWeight": 2,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 221.26,
-      "bestValAcc": 221.26,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 63,
+      "id": 15,
       "choices": [
         1,
+        0,
+        0,
+        0,
         2,
         2,
         2,
-        1,
-        2,
-        1,
         0,
         1,
-        1,
         2,
+        0,
         2
       ],
       "speciesIdx": 1,
       "config": {
         "arch": "golden_gnn",
         "weightTied": true,
+        "gradDivHeadOrd": 13,
+        "gradDivAttnOrd": 15,
+        "gradDivMpOrd": 15,
+        "gradDivFfnOrd": 14,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 3,
+        "stepCapMp": 3,
+        "stepCapIn": 3,
+        "maxWeightOrd": 12,
+        "polMargin": 377,
+        "valWeight": 1,
+        "auxWeight": 1,
+        "cPuct": 890,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 3,
+        "nnValueWeight": 3
+      },
+      "valAcc": 175.21,
+      "bestValAcc": 175.21,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 16,
+      "choices": [
+        0,
+        2,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
         "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
         "gradDivInOrd": 16,
         "stepCapHead": 3,
         "stepCapBody": 2,
         "stepCapMp": 2,
         "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
         "cPuct": 680,
         "gnnPriorWeight": 4,
         "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
       },
-      "valAcc": 190.79,
-      "bestValAcc": 190.79,
+      "valAcc": 198.69,
+      "bestValAcc": 198.69,
       "alive": true,
       "collapsed": false
     },
     {
-      "id": 64,
+      "id": 17,
+      "choices": [
+        0,
+        2,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 15,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 188.99,
+      "bestValAcc": 188.99,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 18,
       "choices": [
         0,
         1,
-        2,
+        1,
+        1,
+        1,
+        1,
         2,
         1,
         0,
-        0,
         1,
-        2,
         1,
-        2,
-        2
+        1
       ],
       "speciesIdx": 0,
       "config": {
         "arch": "bidir_dca_tf",
         "enableDCA": true,
         "gradDivHeadOrd": 14,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
         "stepCapHead": 3,
         "stepCapBody": 2,
         "stepCapMp": 2,
         "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
         "valWeight": 2,
-        "auxWeight": 2,
+        "auxWeight": 0,
         "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
       },
-      "valAcc": 195.25,
-      "bestValAcc": 195.25,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 65,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 201.6,
-      "bestValAcc": 201.6,
+      "valAcc": 190.91,
+      "bestValAcc": 190.91,
       "alive": true,
       "collapsed": false
     },
     {
-      "id": 66,
+      "id": 19,
       "choices": [
         0,
         1,
+        1,
+        1,
+        1,
+        1,
         2,
         1,
-        1,
-        0,
         0,
         1,
-        2,
         1,
-        1,
-        2
+        1
       ],
       "speciesIdx": 0,
       "config": {
         "arch": "bidir_dca_tf",
         "enableDCA": true,
         "gradDivHeadOrd": 14,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
         "gradDivInOrd": 15,
         "stepCapHead": 3,
         "stepCapBody": 2,
         "stepCapMp": 2,
         "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 680,
-        "gnnPriorWeight": 3,
-        "nnPriorWeight": 3,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 220.21,
-      "bestValAcc": 220.21,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 67,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        0,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 1,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 227.04,
-      "bestValAcc": 227.04,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 68,
-      "choices": [
-        0,
-        0,
-        2,
-        1,
-        1,
-        0,
-        0,
-        1,
-        2,
-        1,
-        1,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 15,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 680,
-        "gnnPriorWeight": 3,
-        "nnPriorWeight": 3,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 204.56,
-      "bestValAcc": 204.56,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 69,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 190.06,
-      "bestValAcc": 190.06,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 70,
-      "choices": [
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        0,
-        1,
-        2,
-        0,
-        1,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 3,
-        "nnPriorWeight": 3,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 192.96,
-      "bestValAcc": 192.96,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 71,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 182.25,
-      "bestValAcc": 182.25,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 72,
-      "choices": [
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        0,
-        1,
-        2,
-        0,
-        1,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 2,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 3,
-        "nnPriorWeight": 3,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 132.77,
-      "bestValAcc": 132.77,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 73,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 2,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 201.14,
-      "bestValAcc": 201.14,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 74,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        2,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 131.4,
-      "bestValAcc": 131.4,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 75,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 187.95,
-      "bestValAcc": 187.95,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 76,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        1,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 3,
-        "nnPriorWeight": 3,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 143.57,
-      "bestValAcc": 143.57,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 77,
-      "choices": [
-        1,
-        2,
-        2,
-        2,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 16,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 185.46,
-      "bestValAcc": 185.46,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 78,
-      "choices": [
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        2,
-        2,
-        0,
-        0,
-        2
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 13,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 2,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 10,
-        "polMargin": 144,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 520,
-        "gnnPriorWeight": 2,
-        "nnPriorWeight": 2,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 148.07,
-      "bestValAcc": 148.07,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 79,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 15,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 165.81,
-      "bestValAcc": 165.81,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 80,
-      "choices": [
-        0,
-        3,
-        2,
-        0,
-        2,
-        0,
-        2,
-        2,
-        2,
-        2,
-        0,
-        1
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 16,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 3,
-        "stepCapBody": 3,
-        "stepCapMp": 3,
-        "stepCapIn": 3,
-        "maxWeightOrd": 10,
+        "maxWeightOrd": 11,
         "polMargin": 377,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 890,
-        "gnnPriorWeight": 2,
-        "nnPriorWeight": 2,
-        "gnnValueWeight": 2,
-        "nnValueWeight": 2
-      },
-      "valAcc": 108.97,
-      "bestValAcc": 108.97,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 81,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 15,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
+        "valWeight": 2,
+        "auxWeight": 0,
         "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 199.7,
-      "bestValAcc": 199.7,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 82,
-      "choices": [
-        0,
-        3,
-        2,
-        0,
-        2,
-        0,
-        2,
-        2,
-        2,
-        2,
-        0,
-        1
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 16,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 3,
-        "stepCapBody": 3,
-        "stepCapMp": 3,
-        "stepCapIn": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 377,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 890,
-        "gnnPriorWeight": 2,
-        "nnPriorWeight": 2,
-        "gnnValueWeight": 2,
-        "nnValueWeight": 2
-      },
-      "valAcc": 97.6,
-      "bestValAcc": 97.6,
-      "alive": false,
-      "collapsed": true
-    },
-    {
-      "id": 83,
-      "choices": [
-        1,
-        2,
-        2,
-        1,
-        1,
-        2,
-        1,
-        2,
-        1,
-        1,
-        2,
-        2
-      ],
-      "speciesIdx": 1,
-      "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 15,
-        "stepCapHead": 3,
-        "stepCapBody": 2,
-        "stepCapMp": 2,
-        "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 1,
-        "cPuct": 680,
-        "gnnPriorWeight": 4,
-        "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
-      },
-      "valAcc": 177.95,
-      "bestValAcc": 177.95,
-      "alive": true,
-      "collapsed": false
-    },
-    {
-      "id": 84,
-      "choices": [
-        0,
-        2,
-        2,
-        0,
-        2,
-        0,
-        1,
-        2,
-        2,
-        2,
-        1,
-        1
-      ],
-      "speciesIdx": 0,
-      "config": {
-        "arch": "bidir_dca_tf",
-        "enableDCA": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
-        "gradDivInOrd": 14,
-        "stepCapHead": 3,
-        "stepCapBody": 3,
-        "stepCapMp": 3,
-        "stepCapIn": 3,
-        "maxWeightOrd": 10,
-        "polMargin": 233,
-        "valWeight": 3,
-        "auxWeight": 2,
-        "cPuct": 890,
         "gnnPriorWeight": 3,
         "nnPriorWeight": 3,
         "gnnValueWeight": 2,
         "nnValueWeight": 2
       },
-      "valAcc": 99.86,
-      "bestValAcc": 99.86,
-      "alive": false,
-      "collapsed": true
+      "valAcc": 191.61,
+      "bestValAcc": 191.61,
+      "alive": true,
+      "collapsed": false
     },
     {
-      "id": 85,
+      "id": 20,
       "choices": [
-        1,
-        2,
-        2,
+        0,
         1,
         1,
-        2,
         1,
-        2,
         1,
         1,
         2,
-        2
+        1,
+        0,
+        1,
+        1,
+        1
       ],
-      "speciesIdx": 1,
+      "speciesIdx": 0,
       "config": {
-        "arch": "golden_gnn",
-        "weightTied": true,
-        "gradDivHeadOrd": 15,
-        "gradDivAttnOrd": 17,
-        "gradDivMpOrd": 17,
-        "gradDivFfnOrd": 16,
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
         "gradDivInOrd": 15,
         "stepCapHead": 3,
         "stepCapBody": 2,
         "stepCapMp": 2,
         "stepCapIn": 2,
-        "maxWeightOrd": 12,
-        "polMargin": 233,
-        "valWeight": 3,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 196.13,
+      "bestValAcc": 196.13,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 21,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 199.09,
+      "bestValAcc": 199.09,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 22,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 169.83,
+      "bestValAcc": 169.83,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 23,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 186.83,
+      "bestValAcc": 186.83,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 24,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 3,
+        "nnPriorWeight": 3,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 176.8,
+      "bestValAcc": 176.8,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 25,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 175.51,
+      "bestValAcc": 175.51,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 26,
+      "choices": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        0,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 15,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 0,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 178.9,
+      "bestValAcc": 178.9,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 27,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 187.29,
+      "bestValAcc": 187.29,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 28,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 208.49,
+      "bestValAcc": 208.49,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 29,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
         "auxWeight": 1,
         "cPuct": 680,
         "gnnPriorWeight": 4,
         "nnPriorWeight": 4,
-        "gnnValueWeight": 3,
-        "nnValueWeight": 3
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
       },
-      "valAcc": 188.1,
-      "bestValAcc": 188.1,
+      "valAcc": 197.81,
+      "bestValAcc": 197.81,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 30,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 187.39,
+      "bestValAcc": 187.39,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 31,
+      "choices": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 207.74,
+      "bestValAcc": 207.74,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 32,
+      "choices": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 2,
+        "nnPriorWeight": 2,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 174.69,
+      "bestValAcc": 174.69,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 33,
+      "choices": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 220.85,
+      "bestValAcc": 220.85,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 34,
+      "choices": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 168.98,
+      "bestValAcc": 168.98,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 35,
+      "choices": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 14,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 201.61,
+      "bestValAcc": 201.61,
+      "alive": false,
+      "collapsed": true
+    },
+    {
+      "id": 36,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 190.6,
+      "bestValAcc": 190.6,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 37,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 1,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 199.26,
+      "bestValAcc": 199.26,
+      "alive": true,
+      "collapsed": false
+    },
+    {
+      "id": 38,
+      "choices": [
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1
+      ],
+      "speciesIdx": 0,
+      "config": {
+        "arch": "bidir_dca_tf",
+        "enableDCA": true,
+        "gradDivHeadOrd": 14,
+        "gradDivAttnOrd": 16,
+        "gradDivMpOrd": 16,
+        "gradDivFfnOrd": 15,
+        "gradDivInOrd": 16,
+        "stepCapHead": 3,
+        "stepCapBody": 2,
+        "stepCapMp": 2,
+        "stepCapIn": 2,
+        "maxWeightOrd": 11,
+        "polMargin": 377,
+        "valWeight": 2,
+        "auxWeight": 2,
+        "cPuct": 680,
+        "gnnPriorWeight": 4,
+        "nnPriorWeight": 4,
+        "gnnValueWeight": 2,
+        "nnValueWeight": 2
+      },
+      "valAcc": 200.68,
+      "bestValAcc": 200.68,
       "alive": true,
       "collapsed": false
     }

@@ -393,68 +393,220 @@ fn gnn_pool(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id)
 `;
 
 // PASS 3: Message-Passing Hop Forward (cur_hop in 0..num_hops-1 -> writes h[cur_hop+1])
+// Coalesced 32-node x 64-channel register-blocked pure-integer GEMM (32x weight reuse, hoisted W_glob*mg)
 const WGSL_GNN_FWD_HOP = /* wgsl */ `
 ${WGSL_GNN_COMMON}
 
-var<workgroup> wg_h: array<i32, 64>;
-var<workgroup> wg_m0: array<i32, 64>;
-var<workgroup> wg_m1: array<i32, 64>;
 var<workgroup> wg_mg: array<i32, 64>;
+var<workgroup> wg_glob: array<i32, 64>;
+var<workgroup> wg_h: array<i32, 512>;   // 32 nodes x 16 k-tile
+var<workgroup> wg_m0: array<i32, 512>;  // 32 nodes x 16 k-tile
+var<workgroup> wg_m1: array<i32, 512>;  // 32 nodes x 16 k-tile
+var<workgroup> wg_w: array<i32, 1024>;  // 64 out-ch x 16 k-tile
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(16, 16)
 fn gnn_fwd_hop(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
   let s = wid.x;
-  let u = wid.y;
-  let d = lid.x;
-  if (s >= P.batch_size || u >= P.N) { return; }
+  let u_base = wid.y * 32u;
+  let lx = lid.x; // 0..15
+  let ly = lid.y; // 0..15
+  let tid = ly * 16u + lx;
+  if (s >= P.batch_size || u_base >= P.N) { return; }
 
   let hop0 = P.cur_hop;
-  if (d < P.D) {
-    wg_h[d] = act_buf[h_idx(hop0, s, u, d)];
-    wg_mg[d] = act_buf[P.off_pool + s * (2u * P.D) + d];
+  let D = P.D;
+  let wb = hop_w_base(hop0);
+  let dd = D * D;
 
-    let e0_off_base = topo[0];
-    let e0_dst_base = topo[1];
-    let e0_s = topo[e0_off_base + u];
-    let e0_e = topo[e0_off_base + u + 1u];
-    var s0: i32 = 0;
-    for (var e: u32 = e0_s; e < e0_e; e++) {
-      s0 += act_buf[h_idx(hop0, s, topo[e0_dst_base + e], d)];
-    }
-    wg_m0[d] = s0 >> 1u;
-
-    let e1_off_base = topo[2];
-    let e1_dst_base = topo[3];
-    let e1_s = topo[e1_off_base + u];
-    let e1_e = topo[e1_off_base + u + 1u];
-    var s1: i32 = 0;
-    for (var e: u32 = e1_s; e < e1_e; e++) {
-      s1 += act_buf[h_idx(hop0, s, topo[e1_dst_base + e], d)];
-    }
-    wg_m1[d] = s1 >> 1u;
+  // 1. Load mg[s, 0..D-1] and compute W_glob * mg ONCE for all 32 nodes in this tile
+  if (tid < D) {
+    wg_mg[tid] = act_buf[P.off_pool + s * (2u * D) + tid];
   }
-
   workgroupBarrier();
 
-  if (d < P.D) {
-    let wb = hop_w_base(hop0);
-    let dd = P.D * P.D;
-    let w_self_row = wb + d * P.D;
-    let w_e0_row   = wb + dd + d * P.D;
-    let w_e1_row   = wb + 2u * dd + d * P.D;
-    let w_glob_row = wb + 3u * dd + d * P.D;
-    let b_idx      = wb + 4u * dd + d;
-
-    var acc: i32 = 0;
-    for (var k: u32 = 0u; k < P.D; k++) {
-      acc += w_val[w_self_row + k] * wg_h[k];
-      acc += w_val[w_e0_row + k] * wg_m0[k];
-      acc += w_val[w_e1_row + k] * wg_m1[k];
-      acc += w_val[w_glob_row + k] * wg_mg[k];
+  if (tid < D) {
+    let w_glob_row = wb + 3u * dd + tid * D;
+    var g_acc: i32 = 0;
+    for (var k: u32 = 0u; k < D; k++) {
+      g_acc += w_val[w_glob_row + k] * wg_mg[k];
     }
-    let delta = (acc >> 8u) + w_val[b_idx];
-    act_buf[dpre_idx(hop0, s, u, d)] = delta;
-    act_buf[h_idx(hop0 + 1u, s, u, d)] = clamp(wg_h[d] + clamp(delta, -256, 256), 0, 512);
+    wg_glob[tid] = g_acc;
+  }
+  workgroupBarrier();
+
+  let d0 = lx;
+  let d1 = lx + 16u;
+  let d2 = lx + 32u;
+  let d3 = lx + 48u;
+  var a00: i32 = wg_glob[d0];
+  var a01: i32 = wg_glob[d1];
+  var a02: i32 = wg_glob[d2];
+  var a03: i32 = wg_glob[d3];
+  var a10: i32 = a00;
+  var a11: i32 = a01;
+  var a12: i32 = a02;
+  var a13: i32 = a03;
+
+  let e0_off_base = topo[0];
+  let e0_dst_base = topo[1];
+  let e1_off_base = topo[2];
+  let e1_dst_base = topo[3];
+
+  let u_a = u_base + ly;
+  let u_b = u_base + ly + 16u;
+  let valid_a = u_a < P.N;
+  let valid_b = u_b < P.N;
+
+  let e0_sa = select(0u, topo[e0_off_base + u_a], valid_a);
+  let e0_ea = select(0u, topo[e0_off_base + u_a + 1u], valid_a);
+  let e1_sa = select(0u, topo[e1_off_base + u_a], valid_a);
+  let e1_ea = select(0u, topo[e1_off_base + u_a + 1u], valid_a);
+
+  let e0_sb = select(0u, topo[e0_off_base + u_b], valid_b);
+  let e0_eb = select(0u, topo[e0_off_base + u_b + 1u], valid_b);
+  let e1_sb = select(0u, topo[e1_off_base + u_b], valid_b);
+  let e1_eb = select(0u, topo[e1_off_base + u_b + 1u], valid_b);
+
+  let row_a = ly * 16u;
+  let row_b = (ly + 16u) * 16u;
+  let wr0 = d0 * 16u;
+  let wr1 = d1 * 16u;
+  let wr2 = d2 * 16u;
+  let wr3 = d3 * 16u;
+
+  for (var k0: u32 = 0u; k0 < D; k0 += 16u) {
+    let kk = k0 + lx;
+    // Coalesced gather of h, m0, m1 for 32 nodes x 16 channels (adjacent lx read consecutive kk)
+    if (valid_a) {
+      wg_h[row_a + lx] = act_buf[h_idx(hop0, s, u_a, kk)];
+      var s0a: i32 = 0;
+      for (var e: u32 = e0_sa; e < e0_ea; e++) {
+        s0a += act_buf[h_idx(hop0, s, topo[e0_dst_base + e], kk)];
+      }
+      wg_m0[row_a + lx] = s0a >> 1u;
+      var s1a: i32 = 0;
+      for (var e: u32 = e1_sa; e < e1_ea; e++) {
+        s1a += act_buf[h_idx(hop0, s, topo[e1_dst_base + e], kk)];
+      }
+      wg_m1[row_a + lx] = s1a >> 1u;
+    } else {
+      wg_h[row_a + lx] = 0;
+      wg_m0[row_a + lx] = 0;
+      wg_m1[row_a + lx] = 0;
+    }
+
+    if (valid_b) {
+      wg_h[row_b + lx] = act_buf[h_idx(hop0, s, u_b, kk)];
+      var s0b: i32 = 0;
+      for (var e: u32 = e0_sb; e < e0_eb; e++) {
+        s0b += act_buf[h_idx(hop0, s, topo[e0_dst_base + e], kk)];
+      }
+      wg_m0[row_b + lx] = s0b >> 1u;
+      var s1b: i32 = 0;
+      for (var e: u32 = e1_sb; e < e1_eb; e++) {
+        s1b += act_buf[h_idx(hop0, s, topo[e1_dst_base + e], kk)];
+      }
+      wg_m1[row_b + lx] = s1b >> 1u;
+    } else {
+      wg_h[row_b + lx] = 0;
+      wg_m0[row_b + lx] = 0;
+      wg_m1[row_b + lx] = 0;
+    }
+
+    // Sub-tile 1: W_self * h
+    let ws_base = wb + kk;
+    wg_w[ly * 16u + lx] = w_val[ws_base + ly * D];
+    wg_w[(ly + 16u) * 16u + lx] = w_val[ws_base + (ly + 16u) * D];
+    wg_w[(ly + 32u) * 16u + lx] = w_val[ws_base + (ly + 32u) * D];
+    wg_w[(ly + 48u) * 16u + lx] = w_val[ws_base + (ly + 48u) * D];
+    workgroupBarrier();
+
+    for (var k: u32 = 0u; k < 16u; k++) {
+      let xa = wg_h[row_a + k];
+      let xb = wg_h[row_b + k];
+      let w0 = wg_w[wr0 + k];
+      let w1 = wg_w[wr1 + k];
+      let w2 = wg_w[wr2 + k];
+      let w3 = wg_w[wr3 + k];
+      a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+      a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+    }
+    workgroupBarrier();
+
+    // Sub-tile 2: W_e0 * m0
+    let we0_base = wb + dd + kk;
+    wg_w[ly * 16u + lx] = w_val[we0_base + ly * D];
+    wg_w[(ly + 16u) * 16u + lx] = w_val[we0_base + (ly + 16u) * D];
+    wg_w[(ly + 32u) * 16u + lx] = w_val[we0_base + (ly + 32u) * D];
+    wg_w[(ly + 48u) * 16u + lx] = w_val[we0_base + (ly + 48u) * D];
+    workgroupBarrier();
+
+    for (var k: u32 = 0u; k < 16u; k++) {
+      let xa = wg_m0[row_a + k];
+      let xb = wg_m0[row_b + k];
+      let w0 = wg_w[wr0 + k];
+      let w1 = wg_w[wr1 + k];
+      let w2 = wg_w[wr2 + k];
+      let w3 = wg_w[wr3 + k];
+      a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+      a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+    }
+    workgroupBarrier();
+
+    // Sub-tile 3: W_e1 * m1
+    let we1_base = wb + 2u * dd + kk;
+    wg_w[ly * 16u + lx] = w_val[we1_base + ly * D];
+    wg_w[(ly + 16u) * 16u + lx] = w_val[we1_base + (ly + 16u) * D];
+    wg_w[(ly + 32u) * 16u + lx] = w_val[we1_base + (ly + 32u) * D];
+    wg_w[(ly + 48u) * 16u + lx] = w_val[we1_base + (ly + 48u) * D];
+    workgroupBarrier();
+
+    for (var k: u32 = 0u; k < 16u; k++) {
+      let xa = wg_m1[row_a + k];
+      let xb = wg_m1[row_b + k];
+      let w0 = wg_w[wr0 + k];
+      let w1 = wg_w[wr1 + k];
+      let w2 = wg_w[wr2 + k];
+      let w3 = wg_w[wr3 + k];
+      a00 += w0 * xa; a01 += w1 * xa; a02 += w2 * xa; a03 += w3 * xa;
+      a10 += w0 * xb; a11 += w1 * xb; a12 += w2 * xb; a13 += w3 * xb;
+    }
+    workgroupBarrier();
+  }
+
+  let b_base = wb + 4u * dd;
+  let b0 = w_val[b_base + d0];
+  let b1 = w_val[b_base + d1];
+  let b2 = w_val[b_base + d2];
+  let b3 = w_val[b_base + d3];
+
+  if (valid_a) {
+    let dl0 = (a00 >> 8u) + b0;
+    let dl1 = (a01 >> 8u) + b1;
+    let dl2 = (a02 >> 8u) + b2;
+    let dl3 = (a03 >> 8u) + b3;
+    act_buf[dpre_idx(hop0, s, u_a, d0)] = dl0;
+    act_buf[dpre_idx(hop0, s, u_a, d1)] = dl1;
+    act_buf[dpre_idx(hop0, s, u_a, d2)] = dl2;
+    act_buf[dpre_idx(hop0, s, u_a, d3)] = dl3;
+    act_buf[h_idx(hop0 + 1u, s, u_a, d0)] = clamp(act_buf[h_idx(hop0, s, u_a, d0)] + clamp(dl0, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_a, d1)] = clamp(act_buf[h_idx(hop0, s, u_a, d1)] + clamp(dl1, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_a, d2)] = clamp(act_buf[h_idx(hop0, s, u_a, d2)] + clamp(dl2, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_a, d3)] = clamp(act_buf[h_idx(hop0, s, u_a, d3)] + clamp(dl3, -256, 256), 0, 512);
+  }
+  if (valid_b) {
+    let dl0 = (a10 >> 8u) + b0;
+    let dl1 = (a11 >> 8u) + b1;
+    let dl2 = (a12 >> 8u) + b2;
+    let dl3 = (a13 >> 8u) + b3;
+    act_buf[dpre_idx(hop0, s, u_b, d0)] = dl0;
+    act_buf[dpre_idx(hop0, s, u_b, d1)] = dl1;
+    act_buf[dpre_idx(hop0, s, u_b, d2)] = dl2;
+    act_buf[dpre_idx(hop0, s, u_b, d3)] = dl3;
+    act_buf[h_idx(hop0 + 1u, s, u_b, d0)] = clamp(act_buf[h_idx(hop0, s, u_b, d0)] + clamp(dl0, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_b, d1)] = clamp(act_buf[h_idx(hop0, s, u_b, d1)] + clamp(dl1, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_b, d2)] = clamp(act_buf[h_idx(hop0, s, u_b, d2)] + clamp(dl2, -256, 256), 0, 512);
+    act_buf[h_idx(hop0 + 1u, s, u_b, d3)] = clamp(act_buf[h_idx(hop0, s, u_b, d3)] + clamp(dl3, -256, 256), 0, 512);
   }
 }
 `;
@@ -464,6 +616,7 @@ const WGSL_GNN_HEAD_LOSS = /* wgsl */ `
 ${WGSL_GNN_COMMON}
 
 var<workgroup> wg_red: array<i32, 64>;
+var<workgroup> wg_wpol: array<i32, 64>;
 var<workgroup> wg_pol: array<i32, 384>;
 var<workgroup> wg_gpol: array<i32, 384>;
 var<workgroup> wg_gval: i32;
@@ -475,25 +628,25 @@ fn gnn_head_loss(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
   if (s >= P.batch_size) { return; }
 
   let T = P.num_hops;
-  let p_base = P.off_pool + s * (2u * P.D);
+  let D = P.D;
+  let p_base = P.off_pool + s * (2u * D);
   let mg_d = act_buf[p_base + d];
-  let mx_d = act_buf[p_base + P.D + d];
+  let mx_d = act_buf[p_base + D + d];
+  wg_wpol[d] = w_val[P.off_w_pol + d];
+  workgroupBarrier();
 
-  // 1. Per-node policy logits for u = 0..N-1
-  for (var u: u32 = 0u; u < P.N; u++) {
-    let hv = act_buf[h_idx(T, s, u, d)];
-    wg_red[d] = w_val[P.off_w_pol + d] * hv;
-    workgroupBarrier();
-    for (var st: u32 = 32u; st > 0u; st >>= 1u) {
-      if (d < st) { wg_red[d] += wg_red[d + st]; }
-      workgroupBarrier();
+  // 1. Per-node policy logits in parallel over u (eliminates 361 x 7 serial barriers)
+  let b_pol = w_val[P.off_b_pol];
+  let pol_s = off_pol_logits() + s * (P.N + 1u);
+  for (var u: u32 = d; u < P.N; u += 64u) {
+    let hu_base = h_idx(T, s, u, 0u);
+    var acc: i32 = 0;
+    for (var k: u32 = 0u; k < D; k++) {
+      acc += wg_wpol[k] * act_buf[hu_base + k];
     }
-    if (d == 0u) {
-      let logit = (wg_red[0] >> 7u) + w_val[P.off_b_pol];
-      wg_pol[u] = logit;
-      act_buf[off_pol_logits() + s * (P.N + 1u) + u] = logit;
-    }
-    workgroupBarrier();
+    let logit = (acc >> 7u) + b_pol;
+    wg_pol[u] = logit;
+    act_buf[pol_s + u] = logit;
   }
 
   // 2. Global Pass logit (action N)
@@ -506,7 +659,7 @@ fn gnn_head_loss(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
   if (d == 0u) {
     let pass_l = (wg_red[0] >> 7u) + w_val[P.off_b_pass];
     wg_pol[P.N] = pass_l;
-    act_buf[off_pol_logits() + s * (P.N + 1u) + P.N] = pass_l;
+    act_buf[pol_s + P.N] = pass_l;
   }
   workgroupBarrier();
 
@@ -1017,10 +1170,12 @@ export class GoldenGraphWebGPUEngine {
     }
 
     _computeActLayout(N, D, numHops, B, maxEvalChunkOverride = null) {
-        // Keep activation storage buffer safely under 96 MB even on 19x19 (N = 361, 6-8 hops)
+        // Scale activation storage buffer dynamically with WebGPU device limits (up to 1 GiB)
+        const maxBinding = this.device?.limits?.maxStorageBufferBindingSize || (128 * 1024 * 1024);
+        const actCapBytes = Math.min(Math.floor(maxBinding * 0.65), 1024 * 1024 * 1024);
         const wordsPerSample = ((4 * numHops + 2) * N * D) + 2 * (N + 1) + 3 * D + 2;
-        const maxSafeChunk = Math.max(B, Math.floor((90 * 1024 * 1024) / (wordsPerSample * 4)));
-        const defaultTarget = N > 120 ? 32 : 256;
+        const maxSafeChunk = Math.max(B, Math.floor(actCapBytes / (wordsPerSample * 4)));
+        const defaultTarget = N > 120 ? 128 : 256;
         const evalChunk = Math.max(B, Math.min(maxSafeChunk, maxEvalChunkOverride ?? defaultTarget));
 
         const maxB = evalChunk;
@@ -1330,12 +1485,13 @@ export class GoldenGraphWebGPUEngine {
             pass.setPipeline(p.fwdEnc);
             pass.dispatchWorkgroups(curB, L.N);
 
+            const nodeTiles = Math.ceil(L.N / 32);
             for (let t = 0; t < L.numHops; t++) {
                 pass.setBindGroup(0, b.bgTrain, [slotFwdPool[t] * PARAMS_SLOT_BYTES]);
                 pass.setPipeline(p.pool);
                 pass.dispatchWorkgroups(curB);
                 pass.setPipeline(p.fwdHop);
-                pass.dispatchWorkgroups(curB, L.N);
+                pass.dispatchWorkgroups(curB, nodeTiles);
             }
 
             pass.setBindGroup(0, b.bgTrain, [slotFinalPool * PARAMS_SLOT_BYTES]);
@@ -1460,20 +1616,15 @@ export class GoldenGraphWebGPUEngine {
 
         const polLogitsFlat = new Int32Array(totalSamples * A);
         const valPreds = new Int32Array(totalSamples);
-        const needPolBytes = Math.max(16, chunkMax * A * 4);
-        const needValBytes = Math.max(16, chunkMax * 4);
-        if (!b.readPolBuf || b.readPolBuf.size < needPolBytes) {
+        const needReadBytes = Math.max(16, chunkMax * (A + 1) * 4);
+        if (!b.readPolBuf || b.readPolBuf.size < needReadBytes) {
             if (b.readPolBuf?.destroy) b.readPolBuf.destroy();
-            b.readPolBuf = dev.createBuffer({ size: needPolBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            b.readPolBuf = dev.createBuffer({ size: needReadBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         }
-        if (!b.readValBuf || b.readValBuf.size < needValBytes) {
-            if (b.readValBuf?.destroy) b.readValBuf.destroy();
-            b.readValBuf = dev.createBuffer({ size: needValBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        }
-        const readPol = b.readPolBuf;
-        const readVal = b.readValBuf;
+        const readAll = b.readPolBuf;
         if (!this._evalRingHost) this._evalRingHost = new Uint32Array((32 * PARAMS_SLOT_BYTES) / 4);
         const ringHost = this._evalRingHost;
+        const nodeTiles = Math.ceil(L.N / 32);
 
         const t0 = performance.now();
         for (let start = 0; start < totalSamples; start += chunkMax) {
@@ -1502,7 +1653,7 @@ export class GoldenGraphWebGPUEngine {
                 pass.setPipeline(p.pool);
                 pass.dispatchWorkgroups(curB);
                 pass.setPipeline(p.fwdHop);
-                pass.dispatchWorkgroups(curB, L.N);
+                pass.dispatchWorkgroups(curB, nodeTiles);
             }
             pass.setBindGroup(0, bg, [slotFinal * PARAMS_SLOT_BYTES]);
             pass.setPipeline(p.pool);
@@ -1512,16 +1663,16 @@ export class GoldenGraphWebGPUEngine {
             pass.end();
 
             const polOffBytes = L.offRest * 4;
-            const valOffBytes = (L.offRest + curB * A) * 4;
-            enc.copyBufferToBuffer(b.actBuf, polOffBytes, readPol, 0, curB * A * 4);
-            enc.copyBufferToBuffer(b.actBuf, valOffBytes, readVal, 0, curB * 4);
+            const totalCopyBytes = curB * (A + 1) * 4;
+            enc.copyBufferToBuffer(b.actBuf, polOffBytes, readAll, 0, totalCopyBytes);
             dev.queue.submit([enc.finish()]);
 
-            await Promise.all([readPol.mapAsync(GPUMapMode.READ), readVal.mapAsync(GPUMapMode.READ)]);
-            polLogitsFlat.set(new Int32Array(readPol.getMappedRange(0, curB * A * 4)), start * A);
-            valPreds.set(new Int32Array(readVal.getMappedRange(0, curB * 4)), start);
-            readPol.unmap();
-            readVal.unmap();
+            await readAll.mapAsync(GPUMapMode.READ, 0, totalCopyBytes);
+            const mapped = new Int32Array(readAll.getMappedRange(0, totalCopyBytes));
+            const polLen = curB * A;
+            polLogitsFlat.set(mapped.subarray(0, polLen), start * A);
+            valPreds.set(mapped.subarray(polLen, polLen + curB), start);
+            readAll.unmap();
         }
         const inferMs = performance.now() - t0;
         return { polLogitsFlat, valPreds, inferMs };
