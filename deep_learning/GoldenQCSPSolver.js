@@ -46,7 +46,9 @@
 import { GoldenIntRNG } from './GoldenCSP.js';
 
 export const GOLDEN_QCSP_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-v1';
+export const GOLDEN_QCSP_EXT_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-ext64-v1';
 
+// Compact 32-axis x 32-channel layout (2.26 MB VRAM, 1-word Tier-3 packed [key24<<8 | bias8])
 export const QCSP_GEN_MAX_AXES = 32;
 export const QCSP_GEN_MAX_CHANNELS = 32;
 export const QCSP_GEN_NUM_REGIMES = 64;
@@ -59,11 +61,26 @@ export const QCSP_GEN_SIZE_ACT_REGIME = QCSP_GEN_NUM_REGIMES * QCSP_GEN_NUM_ACTI
 export const QCSP_GEN_OFF_CH_REGIME = QCSP_GEN_OFF_ACT_REGIME + QCSP_GEN_SIZE_ACT_REGIME; // 1536
 export const QCSP_GEN_SIZE_CH_REGIME = QCSP_GEN_NUM_REGIMES * QCSP_GEN_SIZE_MARGINAL; // 65536
 export const QCSP_GEN_OFF_HASH = QCSP_GEN_OFF_CH_REGIME + QCSP_GEN_SIZE_CH_REGIME; // 67072
-export const QCSP_GEN_HASH_SIZE = 524288; // 2^19 exact-key collision-free slots (2.0 MB)
+export const QCSP_GEN_HASH_SIZE = 524288; // 2^19 exact-key collision-free slots
 export const QCSP_GEN_HASH_MASK = QCSP_GEN_HASH_SIZE - 1; // 524287
 export const QCSP_GEN_TABLE_WORDS = QCSP_GEN_OFF_HASH + QCSP_GEN_HASH_SIZE; // 591360 (~2.26 MB)
-
 export const QCSP_GEN_CAND_WORDS = 40; // [act, domA, domC, visits, dist, spIdx, altRec, flags, ch[0..31]]
+
+// Extended 64-axis x 64-channel layout (5.02 MB VRAM, 2-word Tier-3 [key32, bias_epoch32] slots)
+export const QCSP_GEN_EXT_MAX_AXES = 64;
+export const QCSP_GEN_EXT_MAX_CHANNELS = 64;
+export const QCSP_GEN_EXT_OFF_MARGINAL = 0; // 64 * 64 = 4096 words
+export const QCSP_GEN_EXT_SIZE_MARGINAL = QCSP_GEN_EXT_MAX_AXES * QCSP_GEN_EXT_MAX_CHANNELS;
+export const QCSP_GEN_EXT_OFF_ACT_REGIME = QCSP_GEN_EXT_OFF_MARGINAL + QCSP_GEN_EXT_SIZE_MARGINAL; // 4096
+export const QCSP_GEN_EXT_SIZE_ACT_REGIME = QCSP_GEN_NUM_REGIMES * QCSP_GEN_NUM_ACTIONS; // 512
+export const QCSP_GEN_EXT_OFF_CH_REGIME = QCSP_GEN_EXT_OFF_ACT_REGIME + QCSP_GEN_EXT_SIZE_ACT_REGIME; // 4608
+export const QCSP_GEN_EXT_SIZE_CH_REGIME = QCSP_GEN_NUM_REGIMES * QCSP_GEN_EXT_SIZE_MARGINAL; // 262144
+export const QCSP_GEN_EXT_OFF_HASH = QCSP_GEN_EXT_OFF_CH_REGIME + QCSP_GEN_EXT_SIZE_CH_REGIME; // 266752
+export const QCSP_GEN_EXT_HASH_WORDS = QCSP_GEN_HASH_SIZE * 2; // 1048576 words (524288 x 2-word slots)
+export const QCSP_GEN_EXT_TABLE_WORDS = QCSP_GEN_EXT_OFF_HASH + QCSP_GEN_EXT_HASH_WORDS; // 1315328 (~5.02 MB)
+export const QCSP_GEN_EXT_CAND_WORDS = 72; // [8 header words + ch[0..63]]
+
+export const QCSP_UNIFORM_WORDS = 84; // 20 scalar words (80 B) + 64 axis_meta words (256 B) = 336 B
 
 export const QCSP_ACTION_STAY = 0;
 export const QCSP_ACTION_LOCAL_STEP = 1;
@@ -94,9 +111,12 @@ export const DEFAULT_QCSP_SOLVER_CONFIG = {
     wAction: 16,         // Regime-conditioned action-class weight (/4)
     wPair: 10,           // Exact-key pairwise + transition residual weight (/4)
     wRecourse: 10,       // 2-ply adversarial regime-shift recourse weight (/16)
+    wShear: 0,           // Spatial coordinate-shear Lyapunov recourse weight (/8; >0 penalizes cliffs)
     wExplore: 14,        // Pure-integer novelty exploration gain (/16)
     maxPairAxes: 12,     // Max axes checked for O(P^2) pairwise coupling per candidate
+    maxShearAxes: 64,    // Max movable axes checked for O(P) spatial coordinate shear
     maxBatchCandidates: 256,
+    extendedCapacity: false, // Auto-enabled whenever axes.length > 32 or channels > 32
     traceGammaNum: 12,   // Discount factor 12/16 = 0.75 across 4-step TD(lambda) trace
     baseBlendNum: 4,     // Base EMA plasticity 4/16
     maxBlendNum: 10,     // Surprise-gated max EMA plasticity 10/16 on regime shifts
@@ -104,12 +124,84 @@ export const DEFAULT_QCSP_SOLVER_CONFIG = {
     seed: 1597
 };
 
+export function getQcspLayoutSpec(extended = false) {
+    if (extended) {
+        return {
+            extended: true,
+            maxAxes: QCSP_GEN_EXT_MAX_AXES,
+            maxChannels: QCSP_GEN_EXT_MAX_CHANNELS,
+            axisMask: 63,
+            chMask: 63,
+            offMarginal: QCSP_GEN_EXT_OFF_MARGINAL,
+            sizeMarginal: QCSP_GEN_EXT_SIZE_MARGINAL,
+            offActRegime: QCSP_GEN_EXT_OFF_ACT_REGIME,
+            sizeActRegime: QCSP_GEN_EXT_SIZE_ACT_REGIME,
+            offChRegime: QCSP_GEN_EXT_OFF_CH_REGIME,
+            sizeChRegime: QCSP_GEN_EXT_SIZE_CH_REGIME,
+            offHash: QCSP_GEN_EXT_OFF_HASH,
+            tableWords: QCSP_GEN_EXT_TABLE_WORDS,
+            candWords: QCSP_GEN_EXT_CAND_WORDS
+        };
+    }
+    return {
+        extended: false,
+        maxAxes: QCSP_GEN_MAX_AXES,
+        maxChannels: QCSP_GEN_MAX_CHANNELS,
+        axisMask: 31,
+        chMask: 31,
+        offMarginal: QCSP_GEN_OFF_MARGINAL,
+        sizeMarginal: QCSP_GEN_SIZE_MARGINAL,
+        offActRegime: QCSP_GEN_OFF_ACT_REGIME,
+        sizeActRegime: QCSP_GEN_SIZE_ACT_REGIME,
+        offChRegime: QCSP_GEN_OFF_CH_REGIME,
+        sizeChRegime: QCSP_GEN_SIZE_CH_REGIME,
+        offHash: QCSP_GEN_OFF_HASH,
+        tableWords: QCSP_GEN_TABLE_WORDS,
+        candWords: QCSP_GEN_CAND_WORDS
+    };
+}
+
+export function isPeriodicAxisSpec(ax) {
+    if (!ax) return false;
+    if (ax.periodic === true) return true;
+    const t = String(ax.topology || '').toLowerCase();
+    return t === 'periodic' || t === 'toroidal' || t === 's1' || t === 'cyclic';
+}
+
+/**
+ * Packs per-axis topology & channel-count descriptors (`64` u32 words) for GPU/CPU parity:
+ *   bits 0..6 : channelCount (1..64)
+ *   bit  8    : isPeriodic (1 = S1 cyclic wrap, 0 = linear box clamp)
+ *   bit  9    : isMovable  (1 = subject to spatial coordinate-shear perturbation)
+ */
+export function packAxisMetaWords(axes, numAxes = null, fixedSpeciesIdx = null, maxChFallback = 32) {
+    const meta = new Uint32Array(QCSP_GEN_EXT_MAX_AXES);
+    if (Array.isArray(axes) && axes.length > 0) {
+        const P = Math.min(axes.length, QCSP_GEN_EXT_MAX_AXES);
+        for (let a = 0; a < P; a++) {
+            const ax = axes[a];
+            const chCnt = Math.max(1, Math.min(64, ax?.channels?.length || maxChFallback));
+            const per = isPeriodicAxisSpec(ax) ? 1 : 0;
+            const locked = (a === 0 && fixedSpeciesIdx !== null && fixedSpeciesIdx >= 0) || chCnt <= 1 || ax?.locked === true;
+            const mov = locked ? 0 : 1;
+            meta[a] = ((chCnt & 127) | (per << 8) | (mov << 9)) >>> 0;
+        }
+    } else {
+        const P = Math.max(0, Math.min(QCSP_GEN_EXT_MAX_AXES, numAxes | 0));
+        const defC = Math.max(1, Math.min(64, maxChFallback | 0));
+        for (let a = 0; a < P; a++) {
+            meta[a] = ((defC & 127) | (1 << 9)) >>> 0;
+        }
+    }
+    return meta;
+}
+
 // ---------------------------------------------------------------------------
-// 1. Pure-Integer Exact 24-Bit Key Encoders & Collision-Free Hash Helpers
+// 1. Pure-Integer Exact 24-Bit & 32-Bit Key Encoders & Collision-Free Hash Helpers
 // ---------------------------------------------------------------------------
 
 /**
- * Encodes a canonical 2-axis interaction key (bit 23 = 0):
+ * Encodes a canonical 2-axis interaction key for compact32 layout (bit 23 = 0):
  *   bit 0     : 1 (always non-zero key)
  *   bits 1..5 : a1 (0..31, a1 < a2)
  *   bits 6..10: c1 (0..31)
@@ -131,7 +223,7 @@ export function encodePairKey24(a1, c1, a2, c2, trend2) {
 }
 
 /**
- * Encodes a trajectory action-transition key (bit 23 = 1):
+ * Encodes a trajectory action-transition key for compact32 layout (bit 23 = 1):
  *   bit 0     : 1
  *   bits 1..5 : domCh (0..31)
  *   bits 6..10: domAxis (0..31)
@@ -152,7 +244,50 @@ export function encodeSeqKey24(regime6, prevAct, curAct, domAxis, domCh) {
 }
 
 /**
- * Bit-exact 4-probe golden-hash lookup in Tier 3 (`QCSP_GEN_HASH_SIZE` = 524,288 slots).
+ * Encodes a canonical 2-axis interaction key for extended64 layout (bit 30 = 0):
+ *   bit 0      : 1 (non-zero guard)
+ *   bits 1..6  : a1 (0..63, a1 < a2)
+ *   bits 7..12 : c1 (0..63)
+ *   bits 13..18: a2 (0..63)
+ *   bits 19..24: c2 (0..63)
+ *   bits 25..26: trend2 (0..3)
+ *   bit 30     : 0 (pair tag)
+ */
+export function encodePairKey32(a1, c1, a2, c2, trend2) {
+    let p1 = a1 & 63;
+    let v1 = c1 & 63;
+    let p2 = a2 & 63;
+    let v2 = c2 & 63;
+    if (p1 > p2) {
+        const tp = p1; p1 = p2; p2 = tp;
+        const tv = v1; v1 = v2; v2 = tv;
+    }
+    return (1 | (p1 << 1) | (v1 << 7) | (p2 << 13) | (v2 << 19) | ((trend2 & 3) << 25)) >>> 0;
+}
+
+/**
+ * Encodes a trajectory action-transition key for extended64 layout (bit 30 = 1):
+ *   bit 0      : 1
+ *   bits 1..6  : domCh (0..63)
+ *   bits 7..12 : domAxis (0..63)
+ *   bits 13..15: curAct (0..7)
+ *   bits 16..18: prevAct (0..7)
+ *   bits 19..24: regime6 (0..63)
+ *   bit 30     : 1 (transition tag, 0x40000001)
+ */
+export function encodeSeqKey32(regime6, prevAct, curAct, domAxis, domCh) {
+    return (
+        0x40000001 |
+        ((domCh & 63) << 1) |
+        ((domAxis & 63) << 7) |
+        ((curAct & 7) << 13) |
+        ((prevAct & 7) << 16) |
+        ((regime6 & 63) << 19)
+    ) >>> 0;
+}
+
+/**
+ * Bit-exact 4-probe golden-hash lookup in Tier 3 (`QCSP_GEN_HASH_SIZE` = 524,288 slots, compact32).
  */
 export function lookupGeneralHashBiasJS(table, key24) {
     if (key24 === 0 || !table || table.length < QCSP_GEN_TABLE_WORDS) return 0;
@@ -168,8 +303,9 @@ export function lookupGeneralHashBiasJS(table, key24) {
 }
 
 /**
- * Inserts or updates a single `(key24, bias)` entry inside the 4-probe hash table.
- * Returns `true` if inserted/updated, `false` if all 4 probe slots were occupied by other keys.
+ * Inserts or updates a single `(key24, bias)` entry inside the 4-probe compact32 hash table,
+ * with R-C1 neutral tombstone (`bias == 0`, low byte `128`) reclamation so probe chains never break
+ * and dead slots are recycled cleanly without key drops.
  */
 export function upsertGeneralHashEntryJS(table, key24, bias) {
     const k = key24 >>> 0;
@@ -177,22 +313,92 @@ export function upsertGeneralHashEntryJS(table, key24, bias) {
     if (k === 0) return false;
     const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
     const packed = b === 0 ? 0 : ((((k & 0xFFFFFF) << 8) | ((b + 128) & 255)) | 0);
+    let firstTombIdx = -1;
     for (let pr = 0; pr < 4; pr++) {
         const idx = QCSP_GEN_OFF_HASH + ((h0 + pr) & QCSP_GEN_HASH_MASK);
         const cur = table[idx] >>> 0;
         if (cur === 0) {
-            if (b !== 0) table[idx] = packed;
+            if (b !== 0) {
+                const targetIdx = firstTombIdx !== -1 ? firstTombIdx : idx;
+                table[targetIdx] = packed;
+            }
             return true;
         }
         if ((cur >>> 8) === k) {
             if (b !== 0) {
                 table[idx] = packed;
             } else {
-                // Keep key slot alive with neutral bias (128) to avoid breaking probe chains
                 table[idx] = (((k & 0xFFFFFF) << 8) | 128) | 0;
             }
             return true;
         }
+        if ((cur & 255) === 128 && firstTombIdx === -1) {
+            firstTombIdx = idx;
+        }
+    }
+    if (firstTombIdx !== -1) {
+        if (b !== 0) table[firstTombIdx] = packed;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Bit-exact 4-probe golden-hash lookup in extended64 Tier 3 (`524,288` x 2-word `[key32, meta32]` slots).
+ */
+export function lookupExtendedHashBiasJS(table, key32) {
+    const k = key32 >>> 0;
+    if (k === 0 || !table || table.length < QCSP_GEN_EXT_TABLE_WORDS) return 0;
+    const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    for (let pr = 0; pr < 4; pr++) {
+        const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
+        const kEnt = table[idx] >>> 0;
+        if (kEnt === 0) break;
+        if (kEnt === k) {
+            return ((table[idx + 1] >>> 0) & 255) - 128;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Inserts or updates a `(key32, bias)` entry in extended64 2-word Tier-3 hash with R-C1 epoch-tagged
+ * tombstone recycling (`meta = ((epoch & 0xFFFF) << 8) | ((bias + 128) & 255)`).
+ */
+export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1) {
+    const k = key32 >>> 0;
+    const b = Math.max(-48, Math.min(48, bias | 0));
+    if (k === 0) return false;
+    const ep = (epoch & 0xFFFF) >>> 0;
+    const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
+    let firstTombIdx = -1;
+    for (let pr = 0; pr < 4; pr++) {
+        const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
+        const curK = table[idx] >>> 0;
+        if (curK === 0) {
+            if (b !== 0) {
+                const tIdx = firstTombIdx !== -1 ? firstTombIdx : idx;
+                table[tIdx] = k | 0;
+                table[tIdx + 1] = metaWord;
+            }
+            return true;
+        }
+        if (curK === k) {
+            table[idx + 1] = b !== 0 ? metaWord : ((((ep << 8) | 128) >>> 0) | 0);
+            return true;
+        }
+        const curMeta = table[idx + 1] >>> 0;
+        if ((curMeta & 255) === 128 && firstTombIdx === -1) {
+            firstTombIdx = idx;
+        }
+    }
+    if (firstTombIdx !== -1) {
+        if (b !== 0) {
+            table[firstTombIdx] = k | 0;
+            table[firstTombIdx + 1] = metaWord;
+        }
+        return true;
     }
     return false;
 }
@@ -239,7 +445,47 @@ export function decodeGeneralHashSparse(table, entries) {
     return { inserted, dropped };
 }
 
+export function encodeExtendedHashSparse(table) {
+    const entries = [];
+    if (!table || table.length < QCSP_GEN_EXT_TABLE_WORDS) return entries;
+    let startSlot = 0;
+    for (let s = 0; s < QCSP_GEN_HASH_SIZE; s++) {
+        if ((table[QCSP_GEN_EXT_OFF_HASH + (s << 1)] >>> 0) === 0) {
+            startSlot = s;
+            break;
+        }
+    }
+    for (let step = 0; step < QCSP_GEN_HASH_SIZE; step++) {
+        const s = (startSlot + step) & QCSP_GEN_HASH_MASK;
+        const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
+        const key = table[idx] >>> 0;
+        if (key !== 0) {
+            const bias = ((table[idx + 1] >>> 0) & 255) - 128;
+            if (bias !== 0) entries.push(key, bias);
+        }
+    }
+    return entries;
+}
+
+export function decodeExtendedHashSparse(table, entries, epoch = 1) {
+    table.fill(0, QCSP_GEN_EXT_OFF_HASH, QCSP_GEN_EXT_TABLE_WORDS);
+    if (!Array.isArray(entries)) return { inserted: 0, dropped: 0 };
+    let inserted = 0;
+    let dropped = 0;
+    for (let i = 0; i + 1 < entries.length; i += 2) {
+        const key = entries[i] >>> 0;
+        const bias = entries[i + 1] | 0;
+        if (key === 0 || bias === 0) continue;
+        if (upsertExtendedHashEntryJS(table, key, bias, epoch)) inserted++;
+        else dropped++;
+    }
+    return { inserted, dropped };
+}
+
 export function computeGeneralQcspChecksum(table) {
+    if (table && table.length === QCSP_GEN_EXT_TABLE_WORDS) {
+        return computeExtendedQcspChecksum(table);
+    }
     let h = 2166136261 >>> 0;
     const mix = (v) => {
         h ^= (v & 0xFF);
@@ -262,6 +508,39 @@ export function computeGeneralQcspChecksum(table) {
     }
     dia.sort((a, b) => (a >>> 8) - (b >>> 8));
     for (let i = 0; i < dia.length; i++) mix(dia[i]);
+    return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeExtendedQcspChecksum(table) {
+    let h = 2166136261 >>> 0;
+    const mix = (v) => {
+        h ^= (v & 0xFF);
+        h = Math.imul(h, 16777619) >>> 0;
+        h ^= ((v >>> 8) & 0xFF);
+        h = Math.imul(h, 16777619) >>> 0;
+        h ^= ((v >>> 16) & 0xFF);
+        h = Math.imul(h, 16777619) >>> 0;
+        h ^= ((v >>> 24) & 0xFF);
+        h = Math.imul(h, 16777619) >>> 0;
+    };
+    for (let i = 0; i < QCSP_GEN_EXT_OFF_HASH; i++) {
+        const v = table[i] | 0;
+        if (v !== 0) { mix(i); mix(v); }
+    }
+    const pairs = [];
+    for (let s = 0; s < QCSP_GEN_HASH_SIZE; s++) {
+        const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
+        const key = table[idx] >>> 0;
+        const bByte = (table[idx + 1] >>> 0) & 255;
+        if (key !== 0 && bByte !== 128) {
+            pairs.push({ key, bByte });
+        }
+    }
+    pairs.sort((a, b) => a.key - b.key);
+    for (let i = 0; i < pairs.length; i++) {
+        mix(pairs[i].key);
+        mix(pairs[i].bByte);
+    }
     return (h >>> 0).toString(16).padStart(8, '0');
 }
 
@@ -291,10 +570,61 @@ export function flipAdversarialRegime6(regime6) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Pure-Integer WGSL Compute Kernel (`qcsp_general_eval`)
+// 2. Pure-Integer WGSL Compute Kernel Builder (`qcsp_general_eval`)
+//    Supports both compact32 (32x32, 1-word hash) and extended64 (64x64, 2-word hash),
+//    periodic S1 axis topology, and 1-step spatial coordinate-shear Lyapunov recourse.
 // ---------------------------------------------------------------------------
 
-const WGSL_GENERAL_QCSP = /* wgsl */ `
+function buildGeneralQcspWGSL(extended = false) {
+    const L = getQcspLayoutSpec(extended);
+    const encodePairFn = extended
+        ? `fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
+    return 1u | ((a1 & 63u) << 1u) | ((c1 & 63u) << 7u)
+         | ((a2 & 63u) << 13u) | ((c2 & 63u) << 19u) | ((trend2 & 3u) << 25u);
+}`
+        : `fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
+    return 1u | ((a1 & 31u) << 1u) | ((c1 & 31u) << 6u)
+         | ((a2 & 31u) << 11u) | ((c2 & 31u) << 16u) | ((trend2 & 3u) << 21u);
+}`;
+
+    const encodeSeqFn = extended
+        ? `fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
+    return 0x40000001u | ((dom_ch & 63u) << 1u) | ((dom_axis & 63u) << 7u)
+         | ((cur_act & 7u) << 13u) | ((prev_act & 7u) << 16u) | ((regime6 & 63u) << 19u);
+}`
+        : `fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
+    return 0x800001u | ((dom_ch & 31u) << 1u) | ((dom_axis & 31u) << 6u)
+         | ((cur_act & 7u) << 11u) | ((prev_act & 7u) << 14u) | ((regime6 & 63u) << 17u);
+}`;
+
+    const lookupFn = extended
+        ? `fn lookup_hash_bias(key: u32) -> i32 {
+    if (key == 0u) { return 0; }
+    let h0: u32 = ((key * 2654435761u) >> 13u) & HASH_MASK;
+    for (var pr: u32 = 0u; pr < 4u; pr++) {
+        let idx = OFF_HASH + (((h0 + pr) & HASH_MASK) << 1u);
+        let k_ent = bitcast<u32>(qcsp_tbl[idx]);
+        if (k_ent == 0u) { break; }
+        if (k_ent == key) {
+            return i32(bitcast<u32>(qcsp_tbl[idx + 1u]) & 255u) - 128;
+        }
+    }
+    return 0;
+}`
+        : `fn lookup_hash_bias(key: u32) -> i32 {
+    if (key == 0u) { return 0; }
+    let h0: u32 = ((key * 2654435761u) >> 13u) & HASH_MASK;
+    for (var pr: u32 = 0u; pr < 4u; pr++) {
+        let ent = bitcast<u32>(qcsp_tbl[OFF_HASH + ((h0 + pr) & HASH_MASK)]);
+        if (ent == 0u) { break; }
+        if ((ent >> 8u) == key) {
+            return i32(ent & 255u) - 128;
+        }
+    }
+    return 0;
+}`;
+
+    return /* wgsl */ `
 struct GenQcspParams {
     num_cands: u32,
     num_axes: u32,
@@ -311,7 +641,12 @@ struct GenQcspParams {
     stay_ref_val: i32,
     inv_axes_q8: i32,
     inv_pairs_q8: i32,
+    w_shear: i32,
+    shear_axes_lim: u32,
+    _pad0: u32,
+    _pad1: u32,
     _pad2: u32,
+    axis_meta: array<vec4<u32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> P: GenQcspParams;
@@ -319,13 +654,16 @@ struct GenQcspParams {
 @group(0) @binding(2) var<storage, read> qcsp_tbl: array<i32>;
 @group(0) @binding(3) var<storage, read_write> out_buf: array<i32>;
 
-const MAX_AXES: u32 = 32u;
-const MAX_CH: u32 = 32u;
-const CAND_WORDS: u32 = 40u;
-const OFF_MARGINAL: u32 = 0u;
-const OFF_ACT_REGIME: u32 = 1024u;
-const OFF_CH_REGIME: u32 = 1536u;
-const OFF_HASH: u32 = 67072u;
+const MAX_AXES: u32 = ${L.maxAxes}u;
+const MAX_CH: u32 = ${L.maxChannels}u;
+const AXIS_MASK: u32 = ${L.axisMask}u;
+const CH_MASK: u32 = ${L.chMask}u;
+const REG_STRIDE: u32 = ${L.sizeMarginal}u;
+const CAND_WORDS: u32 = ${L.candWords}u;
+const OFF_MARGINAL: u32 = ${L.offMarginal}u;
+const OFF_ACT_REGIME: u32 = ${L.offActRegime}u;
+const OFF_CH_REGIME: u32 = ${L.offChRegime}u;
+const OFF_HASH: u32 = ${L.offHash}u;
 const HASH_MASK: u32 = 524287u;
 
 fn novelty_lut(v: u32) -> i32 {
@@ -350,28 +688,21 @@ fn novelty_lut(v: u32) -> i32 {
     }
 }
 
-fn encode_pair_key24(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
-    return 1u | ((a1 & 31u) << 1u) | ((c1 & 31u) << 6u)
-         | ((a2 & 31u) << 11u) | ((c2 & 31u) << 16u) | ((trend2 & 3u) << 21u);
-}
-
-fn encode_seq_key24(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
-    return 0x800001u | ((dom_ch & 31u) << 1u) | ((dom_axis & 31u) << 6u)
-         | ((cur_act & 7u) << 11u) | ((prev_act & 7u) << 14u) | ((regime6 & 63u) << 17u);
-}
-
-fn lookup_hash_bias(key24: u32) -> i32 {
-    if (key24 == 0u) { return 0; }
-    let h0: u32 = ((key24 * 2654435761u) >> 13u) & HASH_MASK;
-    for (var pr: u32 = 0u; pr < 4u; pr++) {
-        let ent = bitcast<u32>(qcsp_tbl[OFF_HASH + ((h0 + pr) & HASH_MASK)]);
-        if (ent == 0u) { break; }
-        if ((ent >> 8u) == key24) {
-            return i32(ent & 255u) - 128;
-        }
+fn get_axis_meta(a: u32) -> u32 {
+    let v = P.axis_meta[a >> 2u];
+    switch (a & 3u) {
+        case 0u: { return v.x; }
+        case 1u: { return v.y; }
+        case 2u: { return v.z; }
+        default: { return v.w; }
     }
-    return 0;
 }
+
+${encodePairFn}
+
+${encodeSeqFn}
+
+${lookupFn}
 
 @compute @workgroup_size(64)
 fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -380,8 +711,8 @@ fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let cbase = b * CAND_WORDS;
     let act_cls = cand_buf[cbase + 0u] & 7u;
-    let dom_axis = cand_buf[cbase + 1u] & 31u;
-    let dom_ch = cand_buf[cbase + 2u] & 31u;
+    let dom_axis = cand_buf[cbase + 1u] & AXIS_MASK;
+    let dom_ch = cand_buf[cbase + 2u] & CH_MASK;
     let visits = cand_buf[cbase + 3u];
     let num_axes = min(P.num_axes, MAX_AXES);
     let cur_reg = P.cur_regime & 63u;
@@ -393,11 +724,11 @@ fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum_marg: i32 = 0;
     var sum_reg: i32 = 0;
     var sum_adv_reg: i32 = 0;
-    let reg_off = OFF_CH_REGIME + cur_reg * 1024u;
-    let adv_off = OFF_CH_REGIME + adv_reg * 1024u;
+    let reg_off = OFF_CH_REGIME + cur_reg * REG_STRIDE;
+    let adv_off = OFF_CH_REGIME + adv_reg * REG_STRIDE;
 
     for (var a: u32 = 0u; a < num_axes; a++) {
-        let ch = cand_buf[cbase + 8u + a] & 31u;
+        let ch = cand_buf[cbase + 8u + a] & CH_MASK;
         let idx = a * MAX_CH + ch;
         sum_marg += qcsp_tbl[OFF_MARGINAL + idx];
         sum_reg += qcsp_tbl[reg_off + idx];
@@ -406,20 +737,20 @@ fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Tier 2 Action-Class Residual + Tier 3 Sequence Transition Hash
     let act_b = qcsp_tbl[OFF_ACT_REGIME + cur_reg * 8u + act_cls];
-    let seq_key = encode_seq_key24(cur_reg, P.prev_action & 7u, act_cls, dom_axis, dom_ch);
+    let seq_key = encode_seq_key(cur_reg, P.prev_action & 7u, act_cls, dom_axis, dom_ch);
     let seq_b = lookup_hash_bias(seq_key);
 
-    // Tier 3 Exact-Key Pairwise Axis-Channel Interactions (capped at pair_axes_lim)
+    // Tier 3 Exact-Key Pairwise Axis-Channel Interactions (capped at pair_axes_lim, canonical a1 < a2)
     let p_lim = min(num_axes, P.pair_axes_lim);
     var sum_pair: i32 = 0;
     var sum_adv_pair: i32 = 0;
     for (var a1: u32 = 0u; a1 < p_lim; a1++) {
-        let c1 = cand_buf[cbase + 8u + a1] & 31u;
+        let c1 = cand_buf[cbase + 8u + a1] & CH_MASK;
         for (var a2: u32 = a1 + 1u; a2 < p_lim; a2++) {
-            let c2 = cand_buf[cbase + 8u + a2] & 31u;
-            let pk = encode_pair_key24(a1, c1, a2, c2, cur_trend);
+            let c2 = cand_buf[cbase + 8u + a2] & CH_MASK;
+            let pk = encode_pair_key(a1, c1, a2, c2, cur_trend);
             sum_pair += lookup_hash_bias(pk);
-            let apk = encode_pair_key24(a1, c1, a2, c2, adv_trend);
+            let apk = encode_pair_key(a1, c1, a2, c2, adv_trend);
             sum_adv_pair += lookup_hash_bias(apk);
         }
     }
@@ -431,26 +762,87 @@ fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
     let avg_pair = (sum_pair * P.inv_pairs_q8) >> 8u;
     let avg_adv_pair = (sum_adv_pair * P.inv_pairs_q8) >> 8u;
 
-    // Immediate predicted return (pure i32, scale-invariant across 1..32 axes)
+    // Immediate predicted return (pure i32, scale-invariant across 1..64 axes)
     let v_play_now = ((avg_marg * P.w_marginal) >> 2u)
                    + ((avg_reg * P.w_regime) >> 2u)
                    + ((act_b * P.w_action) >> 2u)
                    + (((avg_pair * 2 + seq_b) * P.w_pair) >> 3u);
 
-    // Ply 1 + Ply 2 Adversarial Regime-Shift Recourse Lookahead:
-    // If the environment flips into adv_reg next step, what is the best 1-step follow-up action?
+    // Ply 2a: Adversarial Regime-Shift Recourse Lookahead
     let v_adv_base = ((avg_marg * P.w_marginal) >> 2u)
                    + ((avg_adv_reg * P.w_regime) >> 2u)
                    + ((avg_adv_pair * P.w_pair) >> 2u);
     var best_rec_act_val: i32 = -1000000;
     for (var ra: u32 = 0u; ra < 8u; ra++) {
         let r_act_b = qcsp_tbl[OFF_ACT_REGIME + adv_reg * 8u + ra];
-        let r_seq_k = encode_seq_key24(adv_reg, act_cls, ra, dom_axis, dom_ch);
+        let r_seq_k = encode_seq_key(adv_reg, act_cls, ra, dom_axis, dom_ch);
         let r_seq_b = lookup_hash_bias(r_seq_k);
         let rv = ((r_act_b * P.w_action) >> 2u) + ((r_seq_b * P.w_pair) >> 1u);
         if (rv > best_rec_act_val) { best_rec_act_val = rv; }
     }
-    let v_recourse = ((v_adv_base + best_rec_act_val) >> 1u);
+
+    // Ply 2b: Spatial Coordinate-Shear Lyapunov Recourse (when P.w_shear > 0)
+    // Evaluates worst-case +/-1 perturbation across linear or periodic S1 axes
+    var shear_pen: i32 = 0;
+    if (P.w_shear > 0 && P.shear_axes_lim > 0u) {
+        let s_lim = min(num_axes, P.shear_axes_lim);
+        var worst_dv: i32 = 0;
+        for (var a: u32 = 0u; a < s_lim; a++) {
+            let ax_meta = get_axis_meta(a);
+            let ch_cnt = ax_meta & 127u;
+            let is_per = (ax_meta >> 8u) & 1u;
+            let is_mov = (ax_meta >> 9u) & 1u;
+            if (is_mov == 0u || ch_cnt <= 1u) { continue; }
+
+            let ch = cand_buf[cbase + 8u + a] & CH_MASK;
+            var c_minus: u32 = 0u;
+            var c_plus: u32 = 0u;
+            if (is_per == 1u) {
+                c_minus = select(ch - 1u, ch_cnt - 1u, ch == 0u);
+                c_plus = select(ch + 1u, 0u, ch + 1u >= ch_cnt);
+            } else {
+                c_minus = select(0u, ch - 1u, ch > 0u);
+                c_plus = select(ch + 1u, ch_cnt - 1u, ch + 1u >= ch_cnt);
+            }
+
+            let base_idx = a * MAX_CH + ch;
+            let base_m = qcsp_tbl[OFF_MARGINAL + base_idx];
+            let base_r = qcsp_tbl[reg_off + base_idx];
+
+            for (var dir: u32 = 0u; dir < 2u; dir++) {
+                let cn = select(c_minus, c_plus, dir == 1u);
+                if (cn == ch) { continue; }
+                if (dir == 1u && cn == c_minus) { continue; }
+
+                let nbr_idx = a * MAX_CH + cn;
+                let dmarg = qcsp_tbl[OFF_MARGINAL + nbr_idx] - base_m;
+                let dreg = qcsp_tbl[reg_off + nbr_idx] - base_r;
+                var dpair: i32 = 0;
+                if (a < p_lim) {
+                    for (var q: u32 = 0u; q < p_lim; q++) {
+                        if (q == a) { continue; }
+                        let cq = cand_buf[cbase + 8u + q] & CH_MASK;
+                        let lo_a = select(q, a, a < q);
+                        let lo_cb = select(cq, ch, a < q);
+                        let lo_cn = select(cq, cn, a < q);
+                        let hi_a = select(a, q, a < q);
+                        let hi_cb = select(ch, cq, a < q);
+                        let hi_cn = select(cn, cq, a < q);
+                        let pk_nbr = encode_pair_key(lo_a, lo_cn, hi_a, hi_cn, cur_trend);
+                        let pk_bas = encode_pair_key(lo_a, lo_cb, hi_a, hi_cb, cur_trend);
+                        dpair += lookup_hash_bias(pk_nbr) - lookup_hash_bias(pk_bas);
+                    }
+                }
+                let dv = ((((dmarg * P.inv_axes_q8) >> 8u) * P.w_marginal) >> 2u)
+                       + ((((dreg * P.inv_axes_q8) >> 8u) * P.w_regime) >> 2u)
+                       + ((((dpair * P.inv_pairs_q8) >> 8u) * P.w_pair) >> 2u);
+                if (dv < worst_dv) { worst_dv = dv; }
+            }
+        }
+        shear_pen = (worst_dv * P.w_shear) >> 3u;
+    }
+
+    let v_recourse = ((v_adv_base + best_rec_act_val) >> 1u) + shear_pen;
 
     // Conway/QCSP local swing relative to staying put + pure-integer LUT novelty exploration
     let swing = (v_play_now - P.stay_ref_val) + ((v_recourse * P.w_recourse) >> 4u);
@@ -464,29 +856,34 @@ fn qcsp_general_eval(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_buf[ob + 3u] = nov;
 }
 `;
+}
+
+const WGSL_GENERAL_QCSP = buildGeneralQcspWGSL(false);
+const WGSL_EXTENDED_QCSP = buildGeneralQcspWGSL(true);
 
 // ---------------------------------------------------------------------------
 // 3. Bit-Exact CPU Reference Mirror (`GoldenQCSPSolverCPU`)
 // ---------------------------------------------------------------------------
 
-export function packGeneralCandidates(candidates, numAxes) {
+export function packGeneralCandidates(candidates, numAxes, { extended = false } = {}) {
+    const L = getQcspLayoutSpec(extended);
     const B = candidates.length;
-    const out = new Uint32Array(B * QCSP_GEN_CAND_WORDS);
-    const P = Math.min(numAxes | 0, QCSP_GEN_MAX_AXES);
+    const out = new Uint32Array(B * L.candWords);
+    const P = Math.min(numAxes | 0, L.maxAxes);
     for (let b = 0; b < B; b++) {
         const c = candidates[b];
-        const base = b * QCSP_GEN_CAND_WORDS;
+        const base = b * L.candWords;
         out[base + 0] = (c.actionClass ?? 0) & 7;
-        out[base + 1] = (c.domAxis ?? 0) & 31;
-        out[base + 2] = (c.domCh ?? 0) & 31;
+        out[base + 1] = (c.domAxis ?? 0) & L.axisMask;
+        out[base + 2] = (c.domCh ?? 0) & L.chMask;
         out[base + 3] = Math.max(0, c.visits | 0) >>> 0;
         out[base + 4] = Math.max(0, c.dist ?? 0) >>> 0;
-        out[base + 5] = (c.choices?.[0] ?? 0) & 31;
+        out[base + 5] = (c.choices?.[0] ?? 0) & L.chMask;
         out[base + 6] = (c.altRecourseAct ?? 0) & 7;
         out[base + 7] = 0;
         const chs = c.choices || [];
         for (let a = 0; a < P; a++) {
-            out[base + 8 + a] = (chs[a] ?? 0) & 31;
+            out[base + 8 + a] = (chs[a] ?? 0) & L.chMask;
         }
     }
     return out;
@@ -495,15 +892,20 @@ export function packGeneralCandidates(candidates, numAxes) {
 export class GoldenQCSPSolverCPU {
     constructor(config = {}, table = null) {
         this.config = { ...DEFAULT_QCSP_SOLVER_CONFIG, ...config };
-        this.table = new Int32Array(QCSP_GEN_TABLE_WORDS);
+        this.extended = Boolean(
+            this.config.extendedCapacity ||
+            (table && table.length === QCSP_GEN_EXT_TABLE_WORDS)
+        );
+        this.layout = getQcspLayoutSpec(this.extended);
+        this.table = new Int32Array(this.layout.tableWords);
         if (table && table.length > 0) {
-            this.table.set(table.subarray(0, Math.min(table.length, QCSP_GEN_TABLE_WORDS)), 0);
+            this.table.set(table.subarray(0, Math.min(table.length, this.layout.tableWords)), 0);
         }
     }
 
     updateTable(table, configOverride = {}) {
         if (table && table.length > 0) {
-            this.table.set(table.subarray(0, Math.min(table.length, QCSP_GEN_TABLE_WORDS)), 0);
+            this.table.set(table.subarray(0, Math.min(table.length, this.layout.tableWords)), 0);
         }
         Object.assign(this.config, configOverride);
     }
@@ -513,7 +915,9 @@ export class GoldenQCSPSolverCPU {
         curRegime = 0,
         prevAction = 0,
         stayRefVal = 0,
-        wExploreOverride = null
+        wExploreOverride = null,
+        wShearOverride = null,
+        axisMetaWords = null
     }) {
         const t0 = performance.now();
         const B = candidates.length;
@@ -523,9 +927,10 @@ export class GoldenQCSPSolverCPU {
         const novVals = new Int32Array(B);
         if (B === 0) return { scores, immVals, recVals, novVals, inferMs: 0 };
 
+        const L = this.layout;
         const tbl = this.table;
         const cfg = this.config;
-        const P = Math.min(numAxes | 0, QCSP_GEN_MAX_AXES);
+        const P = Math.min(numAxes | 0, L.maxAxes);
         const pLim = Math.min(P, cfg.maxPairAxes | 0);
         const invAxesQ8 = Math.max(1, Math.round(256 / Math.max(1, P))) | 0;
         const pairCount = (pLim * (pLim - 1)) >> 1;
@@ -541,15 +946,24 @@ export class GoldenQCSPSolverCPU {
         const wPair = cfg.wPair | 0;
         const wRec = cfg.wRecourse | 0;
         const wExp = (wExploreOverride ?? cfg.wExplore) | 0;
+        const wShear = (wShearOverride ?? cfg.wShear ?? 0) | 0;
+        const sLim = Math.min(P, Math.max(0, cfg.maxShearAxes ?? L.maxAxes));
         const stayRef = stayRefVal | 0;
-        const regOff = QCSP_GEN_OFF_CH_REGIME + curReg * 1024;
-        const advOff = QCSP_GEN_OFF_CH_REGIME + advReg * 1024;
+        const regOff = L.offChRegime + curReg * L.sizeMarginal;
+        const advOff = L.offChRegime + advReg * L.sizeMarginal;
+        const metaArr = axisMetaWords instanceof Uint32Array && axisMetaWords.length >= L.maxAxes
+            ? axisMetaWords
+            : packAxisMetaWords(null, P, null, L.maxChannels);
+
+        const encPair = L.extended ? encodePairKey32 : encodePairKey24;
+        const encSeq = L.extended ? encodeSeqKey32 : encodeSeqKey24;
+        const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
 
         for (let b = 0; b < B; b++) {
             const c = candidates[b];
             const actCls = (c.actionClass ?? 0) & 7;
-            const domAxis = (c.domAxis ?? 0) & 31;
-            const domCh = (c.domCh ?? 0) & 31;
+            const domAxis = (c.domAxis ?? 0) & L.axisMask;
+            const domCh = (c.domCh ?? 0) & L.chMask;
             const visits = Math.max(0, c.visits | 0);
             const chs = c.choices || [];
 
@@ -557,25 +971,25 @@ export class GoldenQCSPSolverCPU {
             let sumReg = 0;
             let sumAdvReg = 0;
             for (let a = 0; a < P; a++) {
-                const ch = (chs[a] ?? 0) & 31;
-                const idx = a * QCSP_GEN_MAX_CHANNELS + ch;
-                sumMarg = (sumMarg + tbl[QCSP_GEN_OFF_MARGINAL + idx]) | 0;
+                const ch = (chs[a] ?? 0) & L.chMask;
+                const idx = a * L.maxChannels + ch;
+                sumMarg = (sumMarg + tbl[L.offMarginal + idx]) | 0;
                 sumReg = (sumReg + tbl[regOff + idx]) | 0;
                 sumAdvReg = (sumAdvReg + tbl[advOff + idx]) | 0;
             }
 
-            const actB = tbl[QCSP_GEN_OFF_ACT_REGIME + curReg * 8 + actCls] | 0;
-            const seqK = encodeSeqKey24(curReg, prevAct, actCls, domAxis, domCh);
-            const seqB = lookupGeneralHashBiasJS(tbl, seqK);
+            const actB = tbl[L.offActRegime + curReg * 8 + actCls] | 0;
+            const seqK = encSeq(curReg, prevAct, actCls, domAxis, domCh);
+            const seqB = lookHash(tbl, seqK);
 
             let sumPair = 0;
             let sumAdvPair = 0;
             for (let a1 = 0; a1 < pLim; a1++) {
-                const c1 = (chs[a1] ?? 0) & 31;
+                const c1 = (chs[a1] ?? 0) & L.chMask;
                 for (let a2 = a1 + 1; a2 < pLim; a2++) {
-                    const c2 = (chs[a2] ?? 0) & 31;
-                    sumPair = (sumPair + lookupGeneralHashBiasJS(tbl, encodePairKey24(a1, c1, a2, c2, curTrend))) | 0;
-                    sumAdvPair = (sumAdvPair + lookupGeneralHashBiasJS(tbl, encodePairKey24(a1, c1, a2, c2, advTrend))) | 0;
+                    const c2 = (chs[a2] ?? 0) & L.chMask;
+                    sumPair = (sumPair + lookHash(tbl, encPair(a1, c1, a2, c2, curTrend))) | 0;
+                    sumAdvPair = (sumAdvPair + lookHash(tbl, encPair(a1, c1, a2, c2, advTrend))) | 0;
                 }
             }
 
@@ -599,12 +1013,73 @@ export class GoldenQCSPSolverCPU {
             ) | 0;
             let bestRecAct = -1000000;
             for (let ra = 0; ra < 8; ra++) {
-                const rActB = tbl[QCSP_GEN_OFF_ACT_REGIME + advReg * 8 + ra] | 0;
-                const rSeqB = lookupGeneralHashBiasJS(tbl, encodeSeqKey24(advReg, actCls, ra, domAxis, domCh));
+                const rActB = tbl[L.offActRegime + advReg * 8 + ra] | 0;
+                const rSeqB = lookHash(tbl, encSeq(advReg, actCls, ra, domAxis, domCh));
                 const rv = ((Math.imul(rActB, wAct) >> 2) + (Math.imul(rSeqB, wPair) >> 1)) | 0;
                 if (rv > bestRecAct) bestRecAct = rv;
             }
-            const vRecourse = (vAdvBase + bestRecAct) >> 1;
+
+            let shearPen = 0;
+            if (wShear > 0 && sLim > 0) {
+                let worstDv = 0;
+                for (let a = 0; a < sLim; a++) {
+                    const meta = metaArr[a] >>> 0;
+                    const chCnt = meta & 127;
+                    const isPer = (meta >>> 8) & 1;
+                    const isMov = (meta >>> 9) & 1;
+                    if (isMov === 0 || chCnt <= 1) continue;
+
+                    const ch = (chs[a] ?? 0) & L.chMask;
+                    let cMinus = 0;
+                    let cPlus = 0;
+                    if (isPer === 1) {
+                        cMinus = ch === 0 ? (chCnt - 1) : (ch - 1);
+                        cPlus = (ch + 1 >= chCnt) ? 0 : (ch + 1);
+                    } else {
+                        cMinus = ch > 0 ? (ch - 1) : 0;
+                        cPlus = (ch + 1 >= chCnt) ? (chCnt - 1) : (ch + 1);
+                    }
+
+                    const baseIdx = a * L.maxChannels + ch;
+                    const baseM = tbl[L.offMarginal + baseIdx] | 0;
+                    const baseR = tbl[regOff + baseIdx] | 0;
+
+                    for (let dir = 0; dir < 2; dir++) {
+                        const cn = dir === 1 ? cPlus : cMinus;
+                        if (cn === ch) continue;
+                        if (dir === 1 && cn === cMinus) continue;
+
+                        const nbrIdx = a * L.maxChannels + cn;
+                        const dmarg = ((tbl[L.offMarginal + nbrIdx] | 0) - baseM) | 0;
+                        const dreg = ((tbl[regOff + nbrIdx] | 0) - baseR) | 0;
+                        let dpair = 0;
+                        if (a < pLim) {
+                            for (let q = 0; q < pLim; q++) {
+                                if (q === a) continue;
+                                const cq = (chs[q] ?? 0) & L.chMask;
+                                const loA = a < q ? a : q;
+                                const loCb = a < q ? ch : cq;
+                                const loCn = a < q ? cn : cq;
+                                const hiA = a < q ? q : a;
+                                const hiCb = a < q ? cq : ch;
+                                const hiCn = a < q ? cq : cn;
+                                const bNbr = lookHash(tbl, encPair(loA, loCn, hiA, hiCn, curTrend));
+                                const bBas = lookHash(tbl, encPair(loA, loCb, hiA, hiCb, curTrend));
+                                dpair = (dpair + bNbr - bBas) | 0;
+                            }
+                        }
+                        const dv = (
+                            (Math.imul(Math.imul(dmarg, invAxesQ8) >> 8, wMarg) >> 2) +
+                            (Math.imul(Math.imul(dreg, invAxesQ8) >> 8, wReg) >> 2) +
+                            (Math.imul(Math.imul(dpair, invPairsQ8) >> 8, wPair) >> 2)
+                        ) | 0;
+                        if (dv < worstDv) worstDv = dv;
+                    }
+                }
+                shearPen = Math.imul(worstDv, wShear) >> 3;
+            }
+
+            const vRecourse = (((vAdvBase + bestRecAct) >> 1) + shearPen) | 0;
 
             const swing = ((vPlayNow - stayRef) + (Math.imul(vRecourse, wRec) >> 4)) | 0;
             const lutV = visits < 16 ? NOVELTY_LUT[visits] : 6;
@@ -635,12 +1110,17 @@ export class GoldenQCSPSolverWebGPU {
     constructor(device, config = {}, table = null, { shareTable = false } = {}) {
         this.device = device;
         this.config = { ...DEFAULT_QCSP_SOLVER_CONFIG, ...config };
-        if (shareTable && table instanceof Int32Array && table.length === QCSP_GEN_TABLE_WORDS) {
+        this.extended = Boolean(
+            this.config.extendedCapacity ||
+            (table && table.length === QCSP_GEN_EXT_TABLE_WORDS)
+        );
+        this.layout = getQcspLayoutSpec(this.extended);
+        if (shareTable && table instanceof Int32Array && table.length === this.layout.tableWords) {
             this.table = table;
         } else {
-            this.table = new Int32Array(QCSP_GEN_TABLE_WORDS);
+            this.table = new Int32Array(this.layout.tableWords);
             if (table && table.length > 0) {
-                this.table.set(table.subarray(0, Math.min(table.length, QCSP_GEN_TABLE_WORDS)), 0);
+                this.table.set(table.subarray(0, Math.min(table.length, this.layout.tableWords)), 0);
             }
         }
         this._pipeline = null;
@@ -654,7 +1134,8 @@ export class GoldenQCSPSolverWebGPU {
     async initPipelines() {
         if (this._pipeline) return;
         const dev = this.device;
-        const mod = dev.createShaderModule({ code: WGSL_GENERAL_QCSP });
+        const wgslCode = this.extended ? WGSL_EXTENDED_QCSP : WGSL_GENERAL_QCSP;
+        const mod = dev.createShaderModule({ code: wgslCode });
         const bgl = dev.createBindGroupLayout({
             entries: [
                 { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -689,8 +1170,8 @@ export class GoldenQCSPSolverWebGPU {
         }
         const capB = Math.max(64, reqB | 0);
         const mk = (bytes, usage) => dev.createBuffer({ size: Math.max(16, (bytes + 15) & ~15), usage });
-        const paramsBuf = mk(64, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-        const candBuf = mk(capB * QCSP_GEN_CAND_WORDS * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+        const paramsBuf = mk(QCSP_UNIFORM_WORDS * 4, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+        const candBuf = mk(capB * this.layout.candWords * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
         const outBuf = mk(capB * 4 * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
         const readBuf = mk(capB * 4 * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
         const bg = dev.createBindGroup({
@@ -708,7 +1189,7 @@ export class GoldenQCSPSolverWebGPU {
 
     updateTable(table, configOverride = {}) {
         if (table && table.length > 0) {
-            this.table.set(table.subarray(0, Math.min(table.length, QCSP_GEN_TABLE_WORDS)), 0);
+            this.table.set(table.subarray(0, Math.min(table.length, this.layout.tableWords)), 0);
             this._tableDirty = true;
         }
         Object.assign(this.config, configOverride);
@@ -723,7 +1204,9 @@ export class GoldenQCSPSolverWebGPU {
         curRegime = 0,
         prevAction = 0,
         stayRefVal = 0,
-        wExploreOverride = null
+        wExploreOverride = null,
+        wShearOverride = null,
+        axisMetaWords = null
     }) {
         const B = candidates.length;
         if (B === 0) {
@@ -739,6 +1222,7 @@ export class GoldenQCSPSolverWebGPU {
         const t0 = performance.now();
         this._ensureCapacity(B);
 
+        const L = this.layout;
         const dev = this.device;
         const b = this._buffers;
         if (this._tableDirty) {
@@ -746,15 +1230,21 @@ export class GoldenQCSPSolverWebGPU {
             this._tableDirty = false;
         }
 
-        const packed = packGeneralCandidates(candidates, numAxes);
-        const P = Math.min(numAxes | 0, QCSP_GEN_MAX_AXES);
+        const packed = packGeneralCandidates(candidates, numAxes, { extended: this.extended });
+        const P = Math.min(numAxes | 0, L.maxAxes);
         const pLim = Math.min(P, this.config.maxPairAxes | 0);
         const invAxesQ8 = Math.max(1, Math.round(256 / Math.max(1, P))) | 0;
         const pairCount = (pLim * (pLim - 1)) >> 1;
         const invPairsQ8 = pairCount > 0 ? (Math.max(1, Math.round(256 / pairCount)) | 0) : 0;
         const curReg = curRegime & 63;
         const advReg = flipAdversarialRegime6(curReg);
-        const paramsI32 = new Int32Array(16);
+        const wShear = (wShearOverride ?? this.config.wShear ?? 0) | 0;
+        const sLim = Math.min(P, Math.max(0, this.config.maxShearAxes ?? L.maxAxes));
+        const metaArr = axisMetaWords instanceof Uint32Array && axisMetaWords.length >= L.maxAxes
+            ? axisMetaWords
+            : packAxisMetaWords(null, P, null, L.maxChannels);
+
+        const paramsI32 = new Int32Array(QCSP_UNIFORM_WORDS);
         const paramsU32 = new Uint32Array(paramsI32.buffer);
         paramsU32[0] = B >>> 0;
         paramsU32[1] = P >>> 0;
@@ -771,7 +1261,12 @@ export class GoldenQCSPSolverWebGPU {
         paramsI32[12] = stayRefVal | 0;
         paramsI32[13] = invAxesQ8;
         paramsI32[14] = invPairsQ8;
-        paramsU32[15] = 0;
+        paramsI32[15] = wShear;
+        paramsU32[16] = sLim >>> 0;
+        paramsU32[17] = 0;
+        paramsU32[18] = 0;
+        paramsU32[19] = 0;
+        paramsU32.set(metaArr.subarray(0, QCSP_GEN_EXT_MAX_AXES), 20);
 
         dev.queue.writeBuffer(b.paramsBuf, 0, paramsU32);
         dev.queue.writeBuffer(b.candBuf, 0, packed);
@@ -804,7 +1299,7 @@ export class GoldenQCSPSolverWebGPU {
     }
 
     createCPUMirror() {
-        return new GoldenQCSPSolverCPU({ ...this.config }, this.table);
+        return new GoldenQCSPSolverCPU({ ...this.config, extendedCapacity: this.extended }, this.table);
     }
 
     destroy() {
@@ -846,18 +1341,39 @@ export class GoldenQCSPHypervisor {
         if (!Array.isArray(axes) || axes.length === 0) {
             throw new Error('GoldenQCSPHypervisor requires a non-empty axes array');
         }
-        if (axes.length > QCSP_GEN_MAX_AXES) {
-            throw new Error(`GoldenQCSPHypervisor supports at most ${QCSP_GEN_MAX_AXES} axes, got ${axes.length}`);
+        if (axes.length > QCSP_GEN_EXT_MAX_AXES) {
+            throw new Error(`GoldenQCSPHypervisor supports at most ${QCSP_GEN_EXT_MAX_AXES} axes, got ${axes.length}`);
         }
+        for (let i = 0; i < axes.length; i++) {
+            const cLen = axes[i]?.channels?.length || 0;
+            if (cLen < 1 || cLen > QCSP_GEN_EXT_MAX_CHANNELS) {
+                throw new Error(`Axis ${axes[i]?.name || i} channel count must be in 1..${QCSP_GEN_EXT_MAX_CHANNELS}, got ${cLen}`);
+            }
+        }
+
+        const autoExtended = Boolean(
+            solverConfig?.extendedCapacity ||
+            axes.length > QCSP_GEN_MAX_AXES ||
+            axes.some((ax) => ax.channels.length > QCSP_GEN_MAX_CHANNELS)
+        );
+        this.extended = autoExtended;
+        this.layout = getQcspLayoutSpec(this.extended);
+
         this.axes = axes.map((ax, idx) => ({
             ...ax,
+            topology: isPeriodicAxisSpec(ax) ? 'periodic' : 'linear',
             band: ax.band || (idx === 0 && (ax.name === 'species' || ax.role === 'network') ? 'fixed' : 'sampled'),
             role: ax.role || (idx === 0 && ax.name === 'species' ? 'network' : 'param')
         }));
         this.baseConfig = { ...baseConfig };
         this.seed = seed >>> 0;
         this.rng = new GoldenIntRNG(this.seed);
-        this.solverConfig = { ...DEFAULT_QCSP_SOLVER_CONFIG, ...solverConfig, seed: this.seed };
+        this.solverConfig = {
+            ...DEFAULT_QCSP_SOLVER_CONFIG,
+            ...solverConfig,
+            extendedCapacity: this.extended,
+            seed: this.seed
+        };
 
         // Bit-exact CPU solver (used for sync drop-in calls) + optional GPU solver for async/high-B sweeps
         this.cpuSolver = new GoldenQCSPSolverCPU(this.solverConfig);
@@ -869,7 +1385,8 @@ export class GoldenQCSPHypervisor {
         // Trajectory & RL state (100% online numeric, zero prescribed domain conclusions)
         this.trialRows = [];
         this.bestTrial = null;
-        this.eliteBank = []; // Top distinct elite basins [{ choices, primaryScore, speciesIdx, id }]
+        this.eliteBank = []; // Top distinct verified elite basins [{ choices, primaryScore, speciesIdx, id, nicheSignature }]
+        this.floraBank = new Map(); // R-C3: Niche-signature-stratified verified attractors (keyed by nicheSignature)
         this.weightBanks = new Map(); // Optional named weight/network banks tracked in tandem
         this._nextProposalId = 1;
         this._curChoices = this.axes.map((ax) => Math.floor(ax.channels.length / 2));
@@ -891,9 +1408,11 @@ export class GoldenQCSPHypervisor {
         this._surpriseEma = 8; // In [-64..64] reward units
         this._negSurpriseEma = 0; // Downward TD surprise only (collapse/shift vs positive breakthrough)
         this._stepCount = 0;
+        this._hashEpoch = 1; // R-C1 monotonic epoch for Tier-3 tombstone recycling
         this._trace = []; // Ring of recent transitions for multi-step TD(lambda) credit assignment
-        this._visitCounts = new Map(); // Exact assignment visit counts (decayed on regime shifts)
-        this._chVisits = new Int32Array(QCSP_GEN_SIZE_MARGINAL);
+        this._visitCounts = new Map(); // Exact assignment visit counts
+        this._tabooCounts = new Set(); // R-C2 collapsed trap keys retaining minimum visit floor >= 1 on forgetting
+        this._chVisits = new Int32Array(this.layout.sizeMarginal);
         this._actCounts = new Int32Array(QCSP_GEN_NUM_ACTIONS);
         this._activeHashSlots = new Set(); // O(active) slot tracker for fast forgetting & telemetry
 
@@ -933,6 +1452,10 @@ export class GoldenQCSPHypervisor {
             if (ch && ch.patch) Object.assign(cfg, ch.patch);
         }
         return cfg;
+    }
+
+    getStratifiedFlora() {
+        return [...this.floraBank.values()].sort((a, b) => b.primaryScore - a.primaryScore);
     }
 
     /**
@@ -989,13 +1512,54 @@ export class GoldenQCSPHypervisor {
         return bestId;
     }
 
+    _axisMetaFor(fixedSpeciesIdx = null) {
+        return packAxisMetaWords(this.axes, this.axes.length, fixedSpeciesIdx, this.layout.maxChannels);
+    }
+
+    _axisDist(p, a, b) {
+        const ax = this.axes[p];
+        const C = ax.channels.length;
+        const raw = Math.abs((a | 0) - (b | 0));
+        if (ax.topology === 'periodic' && C > 2) {
+            return Math.min(raw, C - raw);
+        }
+        return raw;
+    }
+
+    _signedAxisDelta(p, fromC, toC) {
+        const ax = this.axes[p];
+        const C = ax.channels.length;
+        let dv = ((toC | 0) - (fromC | 0)) | 0;
+        if (ax.topology === 'periodic' && C > 2) {
+            const half = C >> 1;
+            if (dv > half) dv -= C;
+            else if (dv < -half) dv += C;
+        }
+        return dv | 0;
+    }
+
+    _antipodeChannel(p, c) {
+        const ax = this.axes[p];
+        const C = ax.channels.length;
+        if (C <= 1) return 0;
+        if (ax.topology === 'periodic') {
+            return ((c | 0) + (C >> 1)) % C;
+        }
+        return (C - 1) - (c | 0);
+    }
+
     _clampChoices(ch, fixedSpeciesIdx = null) {
         const out = new Array(this.axes.length);
         for (let p = 0; p < this.axes.length; p++) {
-            const C = this.axes[p].channels.length;
+            const ax = this.axes[p];
+            const C = ax.channels.length;
             let v = ch[p] | 0;
-            if (v < 0) v = 0;
-            if (v >= C) v = C - 1;
+            if (ax.topology === 'periodic' && C > 0) {
+                v = ((v % C) + C) % C;
+            } else {
+                if (v < 0) v = 0;
+                if (v >= C) v = C - 1;
+            }
             out[p] = v;
         }
         if (fixedSpeciesIdx !== null && fixedSpeciesIdx >= 0 && fixedSpeciesIdx < this.axes[0].channels.length) {
@@ -1009,7 +1573,7 @@ export class GoldenQCSPHypervisor {
         let maxD = -1;
         let totalDist = 0;
         for (let p = 0; p < this.axes.length; p++) {
-            const d = Math.abs((nextCh[p] | 0) - (baseCh[p] | 0));
+            const d = this._axisDist(p, nextCh[p], baseCh[p]);
             totalDist += d;
             if (d > maxD) {
                 maxD = d;
@@ -1020,13 +1584,14 @@ export class GoldenQCSPHypervisor {
     }
 
     _visitCountFor(choices) {
+        const L = this.layout;
         const key = choices.join(',');
         const exact = this._visitCounts.get(key) || 0;
         const P = this.axes.length;
         let chSum = 0;
         for (let a = 0; a < P; a++) {
-            const c = (choices[a] ?? 0) & 31;
-            chSum += this._chVisits[a * QCSP_GEN_MAX_CHANNELS + c];
+            const c = (choices[a] ?? 0) & L.chMask;
+            chSum += this._chVisits[a * L.maxChannels + c];
         }
         const avgCh = Math.floor(chSum / Math.max(1, P));
         return exact + (avgCh >> 3);
@@ -1035,7 +1600,7 @@ export class GoldenQCSPHypervisor {
     _l1Dist(a, b) {
         let d = 0;
         for (let p = 0; p < this.axes.length; p++) {
-            d += Math.abs((a[p] | 0) - (b[p] | 0));
+            d += this._axisDist(p, a[p], b[p]);
         }
         return d;
     }
@@ -1046,11 +1611,14 @@ export class GoldenQCSPHypervisor {
      * Synthesizes coupled multi-axis jumps without any domain assumptions.
      */
     _synthesizePairwiseGibbs(seedChoices, movable, fixedSpeciesIdx, { exploreBoost = 1 } = {}) {
+        const L = this.layout;
         const cur = this._clampChoices(seedChoices, fixedSpeciesIdx);
         const tbl = this.table;
-        const regOff = QCSP_GEN_OFF_CH_REGIME + (this._curRegime & 63) * 1024;
+        const regOff = L.offChRegime + (this._curRegime & 63) * L.sizeMarginal;
         const trend = this._curRegime & 3;
         const pLim = Math.min(this.axes.length, this.solverConfig.maxPairAxes | 0);
+        const encPair = L.extended ? encodePairKey32 : encodePairKey24;
+        const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
 
         for (let pass = 0; pass < 2; pass++) {
             for (let mi = 0; mi < movable.length; mi++) {
@@ -1059,14 +1627,14 @@ export class GoldenQCSPHypervisor {
                 let bestC = cur[p];
                 let bestScore = -1000000;
                 for (let c = 0; c < C; c++) {
-                    const idx = p * QCSP_GEN_MAX_CHANNELS + c;
-                    let sc = (tbl[QCSP_GEN_OFF_MARGINAL + idx] | 0) * 3
+                    const idx = p * L.maxChannels + c;
+                    let sc = (tbl[L.offMarginal + idx] | 0) * 3
                            + (tbl[regOff + idx] | 0) * 2;
                     if (p < pLim) {
                         let pSum = 0;
                         for (let q = 0; q < pLim; q++) {
                             if (q === p) continue;
-                            pSum += lookupGeneralHashBiasJS(tbl, encodePairKey24(p, c, q, cur[q], trend));
+                            pSum += lookHash(tbl, encPair(p, c, q, cur[q], trend));
                         }
                         sc += pSum * 2;
                     }
@@ -1089,11 +1657,13 @@ export class GoldenQCSPHypervisor {
 
     /**
      * Generates a rich, structured multi-scale candidate set spanning all 8 action classes:
-     * stay, local single-axis steps (incumbent + frontier basin), 2-axis diagonal steps,
-     * velocity continuation, partial & full direction reversals, QCSP-table-guided Gibbs
-     * & antipodal dramatic jumps, elite-basin branches/crossover, and network/weight-bank switches.
+     * stay, local single-axis steps (incumbent + frontier basin, linear or periodic S1),
+     * 2-axis diagonal steps, velocity continuation, partial & full direction reversals /
+     * toroidal antipodes, QCSP-table-guided Gibbs & dramatic jumps, elite + flora branches,
+     * and network/weight-bank switches.
      */
     _generateCandidates({ fixedSpeciesIdx = null, anchorChoices = null, targetCount = 56 } = {}) {
+        const L = this.layout;
         const base = Array.isArray(anchorChoices) && anchorChoices.length === this.axes.length
             ? this._clampChoices(anchorChoices, fixedSpeciesIdx)
             : this._clampChoices(this._curChoices, fixedSpeciesIdx);
@@ -1129,7 +1699,7 @@ export class GoldenQCSPHypervisor {
         const switchAxes = [];
         for (let p = 0; p < P; p++) {
             const ax = this.axes[p];
-            if (ax.channels.length <= 1) continue;
+            if (ax.channels.length <= 1 || ax.locked === true) continue;
             if (p === 0 && fixedSpeciesIdx !== null) continue;
             if (ax.role === 'network' || ax.role === 'weightBank' || ax.name === 'species') {
                 switchAxes.push(p);
@@ -1137,7 +1707,7 @@ export class GoldenQCSPHypervisor {
             movable.push(p);
         }
 
-        // 1. Local single-axis +/-1 steps around incumbent AND secondary frontier basin
+        // 1. Local single-axis +/-1 steps around incumbent AND secondary frontier basin (with S1 wrap)
         const localAnchors = [base];
         if (this._frontierChoices && this._l1Dist(this._frontierChoices, base) >= 2) {
             localAnchors.push(this._clampChoices(this._frontierChoices, fixedSpeciesIdx));
@@ -1146,19 +1716,29 @@ export class GoldenQCSPHypervisor {
             const anc = localAnchors[ai];
             const cls = ai === 0 ? QCSP_ACTION_LOCAL_STEP : QCSP_ACTION_ELITE_BRANCH;
             for (const p of movable) {
-                const C = this.axes[p].channels.length;
-                if (anc[p] + 1 < C) {
-                    const nxt = [...anc]; nxt[p] = anc[p] + 1;
-                    pushCand(nxt, cls, p);
-                }
-                if (anc[p] - 1 >= 0) {
-                    const nxt = [...anc]; nxt[p] = anc[p] - 1;
-                    pushCand(nxt, cls, p);
+                const ax = this.axes[p];
+                const C = ax.channels.length;
+                if (ax.topology === 'periodic') {
+                    const nxtPlus = [...anc]; nxtPlus[p] = (anc[p] + 1) % C;
+                    pushCand(nxtPlus, cls, p);
+                    if (C > 2) {
+                        const nxtMinus = [...anc]; nxtMinus[p] = (anc[p] + C - 1) % C;
+                        pushCand(nxtMinus, cls, p);
+                    }
+                } else {
+                    if (anc[p] + 1 < C) {
+                        const nxt = [...anc]; nxt[p] = anc[p] + 1;
+                        pushCand(nxt, cls, p);
+                    }
+                    if (anc[p] - 1 >= 0) {
+                        const nxt = [...anc]; nxt[p] = anc[p] - 1;
+                        pushCand(nxt, cls, p);
+                    }
                 }
             }
         }
 
-        // 2. Velocity Continuation (extrapolate recent trajectory vector +v, +2v, +3v)
+        // 2. Velocity Continuation (extrapolate recent trajectory vector +v, +2v, +3v; wraps on S1)
         let hasVel = false;
         for (let p = 0; p < P; p++) if (this._velocity[p] !== 0) { hasVel = true; break; }
         if (hasVel) {
@@ -1175,7 +1755,7 @@ export class GoldenQCSPHypervisor {
             pushCand(cont3, QCSP_ACTION_CONTINUE_VEL);
         }
 
-        // 3. Direction Reversals: (-v, -2v, full & half antipodal mirrors of base and top elite)
+        // 3. Direction Reversals: (-v, -2v, linear mirrors or S1 toroidal antipodes of base & top elite)
         if (hasVel) {
             const rev1 = [...base];
             const rev2 = [...base];
@@ -1189,13 +1769,13 @@ export class GoldenQCSPHypervisor {
         if (movable.length > 0) {
             const mirrorAll = [...base];
             for (const p of movable) {
-                mirrorAll[p] = (this.axes[p].channels.length - 1) - base[p];
+                mirrorAll[p] = this._antipodeChannel(p, base[p]);
             }
             pushCand(mirrorAll, QCSP_ACTION_REVERSE_DIR);
             if (this.eliteBank.length > 0) {
                 const mirrorElite = [...this.eliteBank[0].choices];
                 for (const p of movable) {
-                    mirrorElite[p] = (this.axes[p].channels.length - 1) - mirrorElite[p];
+                    mirrorElite[p] = this._antipodeChannel(p, mirrorElite[p]);
                 }
                 pushCand(mirrorElite, QCSP_ACTION_REVERSE_DIR);
             }
@@ -1204,7 +1784,7 @@ export class GoldenQCSPHypervisor {
                 for (let idx = 0; idx < movable.length; idx++) {
                     if (((idx + t) & 1) === 0) {
                         const p = movable[idx];
-                        revHalf[p] = (this.axes[p].channels.length - 1) - base[p];
+                        revHalf[p] = this._antipodeChannel(p, base[p]);
                     }
                 }
                 pushCand(revHalf, QCSP_ACTION_REVERSE_DIR);
@@ -1232,9 +1812,14 @@ export class GoldenQCSPHypervisor {
             }
         }
 
-        // 5. Elite-Basin Branches & Multi-Basin Crossover
-        for (let eIdx = 0; eIdx < Math.min(4, this.eliteBank.length); eIdx++) {
-            const eCh = this.eliteBank[eIdx].choices;
+        // 5. Elite-Basin + Niche-Stratified Flora Branches & Multi-Basin Crossover
+        const elitePool = [...this.eliteBank.slice(0, 4)];
+        for (const fl of this.floraBank.values()) {
+            if (elitePool.length >= 8) break;
+            elitePool.push(fl);
+        }
+        for (let eIdx = 0; eIdx < elitePool.length; eIdx++) {
+            const eCh = elitePool[eIdx].choices;
             pushCand(eCh, QCSP_ACTION_ELITE_BRANCH);
             if (movable.length > 0) {
                 const m = [...eCh];
@@ -1244,9 +1829,9 @@ export class GoldenQCSPHypervisor {
                 pushCand(m, QCSP_ACTION_ELITE_BRANCH, p);
             }
         }
-        if (this.eliteBank.length >= 2 && movable.length >= 2) {
-            const eA = this.eliteBank[0].choices;
-            const eB = this.eliteBank[1].choices;
+        if (elitePool.length >= 2 && movable.length >= 2) {
+            const eA = elitePool[0].choices;
+            const eB = elitePool[1].choices;
             const cross = [...eA];
             for (const p of movable) {
                 if (this.rng.nextMod(2) === 0) cross[p] = eB[p];
@@ -1255,7 +1840,7 @@ export class GoldenQCSPHypervisor {
         }
 
         // 6. 2-Axis Diagonal Local Steps (around incumbent & frontier)
-        const diagBudget = Math.min(8, Math.max(4, movable.length));
+        const diagBudget = Math.min(12, Math.max(4, movable.length));
         for (let d = 0; d < diagBudget && movable.length >= 2; d++) {
             const anc = (d & 1) === 1 && localAnchors.length > 1 ? localAnchors[1] : base;
             const i1 = this.rng.nextMod(movable.length);
@@ -1269,10 +1854,10 @@ export class GoldenQCSPHypervisor {
         }
 
         // 7. QCSP-Table-Guided Multi-Axis Synthesis & Pairwise Gibbs Jumps (Zero Prescribed Rules)
-        const minJumpDist = Math.max(3, movable.length);
+        const minJumpDist = Math.max(3, Math.min(16, movable.length));
         if (movable.length > 0) {
             const tbl = this.table;
-            const regOff = QCSP_GEN_OFF_CH_REGIME + (this._curRegime & 63) * 1024;
+            const regOff = L.offChRegime + (this._curRegime & 63) * L.sizeMarginal;
             const rankedByAxis = new Map();
             const greedyAll = [...base];
             const nonCurrentBest = [...base];
@@ -1281,10 +1866,10 @@ export class GoldenQCSPHypervisor {
                 const C = this.axes[p].channels.length;
                 const scored = [];
                 for (let c = 0; c < C; c++) {
-                    const idx = p * QCSP_GEN_MAX_CHANNELS + c;
+                    const idx = p * L.maxChannels + c;
                     const cv = this._chVisits[idx] | 0;
                     const lut = cv < 16 ? NOVELTY_LUT[cv] : 6;
-                    const s = (tbl[QCSP_GEN_OFF_MARGINAL + idx] | 0) * 3
+                    const s = (tbl[L.offMarginal + idx] | 0) * 3
                             + (tbl[regOff + idx] | 0) * 2
                             + (lut >> 1);
                     scored.push({ c, s });
@@ -1293,8 +1878,7 @@ export class GoldenQCSPHypervisor {
                 rankedByAxis.set(p, scored);
                 greedyAll[p] = scored[0].c;
                 nonCurrentBest[p] = (scored[0].c === base[p] && scored.length > 1) ? scored[1].c : scored[0].c;
-                // Far non-local channel (|c - base[p]| >= 2 when available) ranked by QCSP table + novelty
-                const farItem = scored.find((it) => Math.abs(it.c - base[p]) >= 2) || scored[scored.length - 1];
+                const farItem = scored.find((it) => this._axisDist(p, it.c, base[p]) >= 2) || scored[scored.length - 1];
                 farBest[p] = farItem.c;
             }
             pushCand(greedyAll, this._l1Dist(greedyAll, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH);
@@ -1335,7 +1919,8 @@ export class GoldenQCSPHypervisor {
 
         // 8. Wide Global Multi-Axis Jumps (guaranteed far-horizon global basin coverage)
         let attempts = 0;
-        while (cands.length < targetCount && attempts < targetCount * 4 && movable.length > 0) {
+        const effTarget = Math.max(targetCount, P > 16 ? P * 2 + 24 : targetCount);
+        while (cands.length < effTarget && attempts < effTarget * 4 && movable.length > 0) {
             attempts++;
             const jump = [...base];
             const fullGlobal = (attempts & 1) === 0;
@@ -1418,33 +2003,39 @@ export class GoldenQCSPHypervisor {
 
     /**
      * Synchronous single-proposal method (100% API-compatible with `GoldenDLHypervisor.propose`).
-     * Uses the bit-exact pure-integer CPU QCSP evaluator (< 0.3 ms for 56 candidates).
-     * Allows `stay` (index 0) to win naturally during live tandem convergence once optimal params are found.
+     * Uses the bit-exact pure-integer CPU QCSP evaluator.
+     * Allows `stay` (index 0) to win naturally during live tandem convergence, while R-C4 escapes
+     * zero-surprise stagnation plateaus automatically.
      */
     propose({ speciesIdx = null, baseConfig = {}, exploreProbe = false, anchorChoices = null } = {}) {
         const spC = this.axes[0].channels.length;
         const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { exploreProbe, isBatch: false });
+        const axisMetaWords = this._axisMetaFor(fixedSp);
         const cands = this._generateCandidates({ fixedSpeciesIdx: fixedSp, anchorChoices, targetCount: 56 });
         const stayEval = this.cpuSolver.evaluateCandidatesSync([cands[0]], {
             numAxes: this.axes.length,
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: 0,
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         const ev = this.cpuSolver.evaluateCandidatesSync(cands, {
             numAxes: this.axes.length,
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: stayEval.immVals[0],
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
 
         let bestIdx = 0;
         let bestScore = -2000000000;
-        const startIdx = exploreProbe && cands.length > 1 ? 1 : 0;
+        // R-C4: Zero-Surprise Stagnation Drift Override skips stay (index 0) when locked on a zero-surprise plateau
+        const zeroSurpriseLock = this._stagnation >= 4 && this._surpriseEma <= 2;
+        const startIdx = (exploreProbe || zeroSurpriseLock) && cands.length > 1 ? 1 : 0;
         for (let i = startIdx; i < cands.length; i++) {
             const sc = ev.scores[i] + this.rng.nextMod(5) - 2;
             if (sc > bestScore) {
@@ -1463,6 +2054,7 @@ export class GoldenQCSPHypervisor {
         const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { exploreProbe, isBatch: false });
+        const axisMetaWords = this._axisMetaFor(fixedSp);
         const cands = this._generateCandidates({ fixedSpeciesIdx: fixedSp, anchorChoices, targetCount });
         const solver = this.gpuSolver || this.cpuSolver;
         const stayEval = await solver.evaluateCandidates([cands[0]], {
@@ -1470,18 +2062,21 @@ export class GoldenQCSPHypervisor {
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: 0,
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         const ev = await solver.evaluateCandidates(cands, {
             numAxes: this.axes.length,
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: stayEval.immVals[0],
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         let bestIdx = 0;
         let bestScore = -2000000000;
-        const startIdx = exploreProbe && cands.length > 1 ? 1 : 0;
+        const zeroSurpriseLock = this._stagnation >= 4 && this._surpriseEma <= 2;
+        const startIdx = (exploreProbe || zeroSurpriseLock) && cands.length > 1 ? 1 : 0;
         for (let i = startIdx; i < cands.length; i++) {
             const sc = ev.scores[i] + this.rng.nextMod(5) - 2;
             if (sc > bestScore) {
@@ -1503,7 +2098,7 @@ export class GoldenQCSPHypervisor {
         const pickedChoices = [];
         const usedKeys = new Set();
         const usedActions = new Set();
-        const minWideDist = Math.max(3, Math.ceil(this.axes.length * 0.75));
+        const minWideDist = Math.max(3, Math.min(20, Math.ceil(this.axes.length * 0.75)));
         let hasWideSlot = false;
 
         const isWellSeparated = (ch, minDist) => {
@@ -1589,6 +2184,7 @@ export class GoldenQCSPHypervisor {
         const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { isBatch: k >= 2 });
+        const axisMetaWords = this._axisMetaFor(fixedSp);
         const cands = this._generateCandidates({
             fixedSpeciesIdx: fixedSp,
             anchorChoices,
@@ -1599,14 +2195,16 @@ export class GoldenQCSPHypervisor {
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: 0,
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         const ev = this.cpuSolver.evaluateCandidatesSync(cands, {
             numAxes: this.axes.length,
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: stayEval.immVals[0],
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         return this._pickDiverseTopK(cands, ev, k, { baseConfig, metaProfile: meta });
     }
@@ -1624,6 +2222,7 @@ export class GoldenQCSPHypervisor {
         const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { isBatch: k >= 2 });
+        const axisMetaWords = this._axisMetaFor(fixedSp);
         const cands = this._generateCandidates({
             fixedSpeciesIdx: fixedSp,
             anchorChoices,
@@ -1635,32 +2234,78 @@ export class GoldenQCSPHypervisor {
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: 0,
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         const ev = await solver.evaluateCandidates(cands, {
             numAxes: this.axes.length,
             curRegime: this._curRegime,
             prevAction: this._lastActionClass,
             stayRefVal: stayEval.immVals[0],
-            wExploreOverride: wExp
+            wExploreOverride: wExp,
+            axisMetaWords
         });
         return this._pickDiverseTopK(cands, ev, k, { baseConfig, metaProfile: meta });
     }
 
-    _upsertHashTracked(key24, bias) {
-        const k = key24 >>> 0;
+    _upsertHashTracked(key, bias) {
+        const k = key >>> 0;
         const b = Math.max(-48, Math.min(48, bias | 0));
         if (k === 0) return false;
         const tbl = this.table;
         const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+
+        if (this.extended) {
+            const ep = (this._hashEpoch & 0xFFFF) >>> 0;
+            const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
+            let firstTombIdx = -1;
+            for (let pr = 0; pr < 4; pr++) {
+                const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
+                const curK = tbl[idx] >>> 0;
+                if (curK === 0) {
+                    if (b !== 0) {
+                        const tIdx = firstTombIdx !== -1 ? firstTombIdx : idx;
+                        tbl[tIdx] = k | 0;
+                        tbl[tIdx + 1] = metaWord;
+                        this._activeHashSlots.add(tIdx);
+                    }
+                    return true;
+                }
+                if (curK === k) {
+                    if (b !== 0) {
+                        tbl[idx + 1] = metaWord;
+                        this._activeHashSlots.add(idx);
+                    } else {
+                        tbl[idx + 1] = (((ep << 8) | 128) >>> 0) | 0;
+                        this._activeHashSlots.delete(idx);
+                    }
+                    return true;
+                }
+                if (((tbl[idx + 1] >>> 0) & 255) === 128 && firstTombIdx === -1) {
+                    firstTombIdx = idx;
+                }
+            }
+            if (firstTombIdx !== -1) {
+                if (b !== 0) {
+                    tbl[firstTombIdx] = k | 0;
+                    tbl[firstTombIdx + 1] = metaWord;
+                    this._activeHashSlots.add(firstTombIdx);
+                }
+                return true;
+            }
+            return false;
+        }
+
         const packed = b === 0 ? 0 : ((((k & 0xFFFFFF) << 8) | ((b + 128) & 255)) | 0);
+        let firstTombIdx = -1;
         for (let pr = 0; pr < 4; pr++) {
             const idx = QCSP_GEN_OFF_HASH + ((h0 + pr) & QCSP_GEN_HASH_MASK);
             const cur = tbl[idx] >>> 0;
             if (cur === 0) {
                 if (b !== 0) {
-                    tbl[idx] = packed;
-                    this._activeHashSlots.add(idx);
+                    const tIdx = firstTombIdx !== -1 ? firstTombIdx : idx;
+                    tbl[tIdx] = packed;
+                    this._activeHashSlots.add(tIdx);
                 }
                 return true;
             }
@@ -1674,11 +2319,22 @@ export class GoldenQCSPHypervisor {
                 }
                 return true;
             }
+            if ((cur & 255) === 128 && firstTombIdx === -1) {
+                firstTombIdx = idx;
+            }
+        }
+        if (firstTombIdx !== -1) {
+            if (b !== 0) {
+                tbl[firstTombIdx] = packed;
+                this._activeHashSlots.add(firstTombIdx);
+            }
+            return true;
         }
         return false;
     }
 
     _updateTablesForTransition(tr, targetReward, blendNum) {
+        const L = this.layout;
         const tbl = this.table;
         const P = this.axes.length;
         const pLim = Math.min(P, this.solverConfig.maxPairAxes | 0);
@@ -1687,8 +2343,11 @@ export class GoldenQCSPHypervisor {
         const act = tr.actionClass & 7;
         const prevAct = tr.prevAction & 7;
         const chs = tr.choices;
-        const regOff = QCSP_GEN_OFF_CH_REGIME + reg * 1024;
+        const regOff = L.offChRegime + reg * L.sizeMarginal;
         const bNum = Math.max(1, Math.min(12, blendNum | 0));
+        const encPair = L.extended ? encodePairKey32 : encodePairKey24;
+        const encSeq = L.extended ? encodeSeqKey32 : encodeSeqKey24;
+        const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
 
         const emaStep = (prev, target, cap = 64) => {
             const nxt = Math.trunc((prev * (16 - bNum) + target * bNum) / 16);
@@ -1698,8 +2357,8 @@ export class GoldenQCSPHypervisor {
         // 1. Tier 1: Axis-Channel Marginals
         let margSum = 0;
         for (let a = 0; a < P; a++) {
-            const ch = (chs[a] ?? 0) & 31;
-            const idx = QCSP_GEN_OFF_MARGINAL + a * QCSP_GEN_MAX_CHANNELS + ch;
+            const ch = (chs[a] ?? 0) & L.chMask;
+            const idx = L.offMarginal + a * L.maxChannels + ch;
             const upd = emaStep(tbl[idx] | 0, targetReward, 64);
             tbl[idx] = upd;
             margSum += upd;
@@ -1707,32 +2366,32 @@ export class GoldenQCSPHypervisor {
         const margAvg = Math.trunc(margSum / Math.max(1, P));
 
         // 2. Tier 2: Regime-Conditioned Action-Class & Axis-Channel Orthogonal Residuals
-        const actIdx = QCSP_GEN_OFF_ACT_REGIME + reg * 8 + act;
+        const actIdx = L.offActRegime + reg * 8 + act;
         const actTarget = Math.max(-48, Math.min(48, targetReward - (margAvg >> 1)));
         tbl[actIdx] = emaStep(tbl[actIdx] | 0, actTarget, 48);
 
         for (let a = 0; a < P; a++) {
-            const ch = (chs[a] ?? 0) & 31;
-            const mVal = tbl[QCSP_GEN_OFF_MARGINAL + a * QCSP_GEN_MAX_CHANNELS + ch] | 0;
-            const rIdx = regOff + a * QCSP_GEN_MAX_CHANNELS + ch;
+            const ch = (chs[a] ?? 0) & L.chMask;
+            const mVal = tbl[L.offMarginal + a * L.maxChannels + ch] | 0;
+            const rIdx = regOff + a * L.maxChannels + ch;
             const resTarget = Math.max(-48, Math.min(48, targetReward - mVal));
             tbl[rIdx] = emaStep(tbl[rIdx] | 0, resTarget, 48);
         }
 
         // 3. Tier 3: Exact-Key Pairwise & Action-Sequence Orthogonal Residuals
-        const seqK = encodeSeqKey24(reg, prevAct, act, tr.domAxis & 31, tr.domCh & 31);
-        const prevSeq = lookupGeneralHashBiasJS(tbl, seqK);
+        const seqK = encSeq(reg, prevAct, act, tr.domAxis & L.axisMask, tr.domCh & L.chMask);
+        const prevSeq = lookHash(tbl, seqK);
         const seqTarget = Math.max(-48, Math.min(48, targetReward - (tbl[actIdx] | 0)));
         this._upsertHashTracked(seqK, emaStep(prevSeq, seqTarget, 48));
 
         for (let a1 = 0; a1 < pLim; a1++) {
-            const c1 = (chs[a1] ?? 0) & 31;
-            const m1 = tbl[QCSP_GEN_OFF_MARGINAL + a1 * QCSP_GEN_MAX_CHANNELS + c1] | 0;
+            const c1 = (chs[a1] ?? 0) & L.chMask;
+            const m1 = tbl[L.offMarginal + a1 * L.maxChannels + c1] | 0;
             for (let a2 = a1 + 1; a2 < pLim; a2++) {
-                const c2 = (chs[a2] ?? 0) & 31;
-                const m2 = tbl[QCSP_GEN_OFF_MARGINAL + a2 * QCSP_GEN_MAX_CHANNELS + c2] | 0;
-                const pk = encodePairKey24(a1, c1, a2, c2, trend);
-                const prevP = lookupGeneralHashBiasJS(tbl, pk);
+                const c2 = (chs[a2] ?? 0) & L.chMask;
+                const m2 = tbl[L.offMarginal + a2 * L.maxChannels + c2] | 0;
+                const pk = encPair(a1, c1, a2, c2, trend);
+                const prevP = lookHash(tbl, pk);
                 const pairTarget = Math.max(-48, Math.min(48, targetReward - ((m1 + m2) >> 1)));
                 this._upsertHashTracked(pk, emaStep(prevP, pairTarget, 48));
             }
@@ -1741,30 +2400,48 @@ export class GoldenQCSPHypervisor {
 
     /**
      * Pure non-stationary Bayesian confidence attenuation triggered automatically by sharp
-     * TD surprise or score collapses: smoothly decays stale value biases, visit counts,
-     * rolling benchmark, and stale elite scores so reversals and regime shifts adapt rapidly.
+     * TD surprise or score collapses: smoothly decays stale value biases, visit counts (with R-C2
+     * taboo floor >= 1 on collapsed traps), rolling benchmark, and stale elite scores.
      */
     _applyNonStationaryForgetting(severe = false, anchorScore = null) {
+        const L = this.layout;
         const shift = severe ? 2 : 3; // 3/4 retention when severe, 7/8 when mild
+        this._hashEpoch = (this._hashEpoch + 1) & 0xFFFF;
         const tbl = this.table;
-        for (let i = 0; i < QCSP_GEN_OFF_HASH; i++) {
+        for (let i = 0; i < L.offHash; i++) {
             const v = tbl[i] | 0;
             if (v !== 0) tbl[i] = (v - Math.trunc(v / (1 << shift))) | 0;
         }
-        for (const idx of this._activeHashSlots) {
-            const ent = tbl[idx] >>> 0;
-            if (ent === 0) continue;
-            const key = ent >>> 8;
-            const b = (ent & 255) - 128;
-            if (b === 0) continue;
-            const nb = (b - Math.trunc(b / (1 << shift))) | 0;
-            tbl[idx] = (((key & 0xFFFFFF) << 8) | ((nb + 128) & 255)) | 0;
-            if (nb === 0) this._activeHashSlots.delete(idx);
+        if (this.extended) {
+            const ep = this._hashEpoch;
+            for (const idx of this._activeHashSlots) {
+                const curK = tbl[idx] >>> 0;
+                if (curK === 0) continue;
+                const meta = tbl[idx + 1] >>> 0;
+                const b = (meta & 255) - 128;
+                if (b === 0) continue;
+                const nb = (b - Math.trunc(b / (1 << shift))) | 0;
+                tbl[idx + 1] = (((ep << 8) | ((nb + 128) & 255)) >>> 0) | 0;
+                if (nb === 0) this._activeHashSlots.delete(idx);
+            }
+        } else {
+            for (const idx of this._activeHashSlots) {
+                const ent = tbl[idx] >>> 0;
+                if (ent === 0) continue;
+                const key = ent >>> 8;
+                const b = (ent & 255) - 128;
+                if (b === 0) continue;
+                const nb = (b - Math.trunc(b / (1 << shift))) | 0;
+                tbl[idx] = (((key & 0xFFFFFF) << 8) | ((nb + 128) & 255)) | 0;
+                if (nb === 0) this._activeHashSlots.delete(idx);
+            }
         }
         for (const [k, v] of this._visitCounts.entries()) {
             const nv = v >> 1;
-            if (nv <= 0) this._visitCounts.delete(k);
-            else this._visitCounts.set(k, nv);
+            const floorV = this._tabooCounts.has(k) ? 1 : 0;
+            const nextV = Math.max(floorV, nv);
+            if (nextV <= 0) this._visitCounts.delete(k);
+            else this._visitCounts.set(k, nextV);
         }
         for (let i = 0; i < this._chVisits.length; i++) {
             if (this._chVisits[i] > 0) this._chVisits[i] = this._chVisits[i] >> 1;
@@ -1785,6 +2462,9 @@ export class GoldenQCSPHypervisor {
         for (const e of this.eliteBank) {
             e.primaryScore = e.primaryScore * (severe ? 0.55 : 0.78) + ref * (severe ? 0.45 : 0.22);
         }
+        for (const fl of this.floraBank.values()) {
+            fl.primaryScore = fl.primaryScore * (severe ? 0.55 : 0.78) + ref * (severe ? 0.45 : 0.22);
+        }
         if (this._frontierScore > -Infinity) {
             this._frontierScore = this._frontierScore * 0.6 + ref * 0.4;
         }
@@ -1793,11 +2473,13 @@ export class GoldenQCSPHypervisor {
     /**
      * Records a parallel batch of evaluated outcomes (or single outcome via `recordOutcome`),
      * updating all 3 pure-integer QCSP memory tiers with GRPO within-batch + EMA advantage,
-     * TD(lambda) eligibility traces, surprise-gated soft forgetting, dual-basin frontier tracking,
-     * trajectory regime quantization, and meta-profile self-tuning.
+     * TD(lambda) eligibility traces, surprise-gated soft forgetting, Kleene-3 verification
+     * asymmetry (`CONFIRMED` / `INCONCLUSIVE` / `REFUTED`), niche-stratified flora (`floraBank`),
+     * periodic S1 shortest velocity, and trajectory regime quantization.
      */
     recordBatchOutcomes(entries) {
         if (!Array.isArray(entries) || entries.length === 0) return this.lastReport;
+        const L = this.layout;
         this._stepCount++;
 
         // Compute within-batch mean and spread (GRPO-style relative contrast for K >= 2)
@@ -1840,12 +2522,23 @@ export class GoldenQCSPHypervisor {
                 proposal,
                 primaryScore,
                 secondaryScore = 0,
-                collapsed = false,
+                collapsed: rawCollapsed = false,
+                certVerdict = null,
+                nicheSignature = null,
                 scaleMetric = 1000,
                 telemetry = {}
             } = item;
+            const verdict = certVerdict ? String(certVerdict).toUpperCase() : null;
+            const collapsed = Boolean(rawCollapsed || verdict === 'REFUTED');
+            const quarantined = verdict === 'INCONCLUSIVE';
+            const eligibleForPromotion = !collapsed && !quarantined;
+
             const scoreNum = scores[idx];
-            if (collapsed) anyCollapsed = true;
+            const vKey = proposal.choices.join(',');
+            if (collapsed) {
+                anyCollapsed = true;
+                this._tabooCounts.add(vKey);
+            }
 
             if (this._scoreEma === null) {
                 this._scoreEma = scoreNum;
@@ -1871,8 +2564,11 @@ export class GoldenQCSPHypervisor {
             let normReward = collapsed
                 ? -56
                 : Math.max(-56, Math.min(60, Math.round(combAdv * 24)));
-            if (!collapsed && scoreNum > prevRollingBest) {
+            if (eligibleForPromotion && scoreNum > prevRollingBest) {
                 normReward = Math.min(64, normReward + 14);
+            }
+            if (quarantined) {
+                normReward = Math.min(12, normReward);
             }
 
             // Measure TD surprise (calibrated 1-to-1 with [-64..+64] reward range via inv_axes_q8)
@@ -1900,11 +2596,10 @@ export class GoldenQCSPHypervisor {
             );
 
             // Record exact & per-axis channel visit counts
-            const vKey = proposal.choices.join(',');
             this._visitCounts.set(vKey, (this._visitCounts.get(vKey) || 0) + 1);
             for (let a = 0; a < this.axes.length; a++) {
-                const c = (proposal.choices[a] ?? 0) & 31;
-                this._chVisits[a * QCSP_GEN_MAX_CHANNELS + c]++;
+                const c = (proposal.choices[a] ?? 0) & L.chMask;
+                this._chVisits[a * L.maxChannels + c]++;
             }
             this._actCounts[actCls]++;
 
@@ -1947,38 +2642,58 @@ export class GoldenQCSPHypervisor {
                 strategy: proposal.strategy || QCSP_ACTION_NAMES[actCls],
                 regime: tr.regime,
                 reward: normReward,
+                certVerdict: verdict || (collapsed ? 'REFUTED' : 'CONFIRMED'),
+                nicheSignature,
                 features,
                 outcomes: {
                     valBps: Math.round(scoreNum * 100),
                     secondaryBps: Math.round((Number(secondaryScore) || 0) * 100)
                 },
                 collapsed: Boolean(collapsed),
+                quarantined,
                 telemetry
             });
 
-            if (!bestInBatch || (!collapsed && (bestInBatch.collapsed || scoreNum > bestInBatch.scoreNum))) {
-                bestInBatch = { proposal, scoreNum, secondaryScore, collapsed, tr, normReward, telemetry };
+            if (
+                !bestInBatch ||
+                (eligibleForPromotion && (!bestInBatch.eligibleForPromotion || scoreNum > bestInBatch.scoreNum)) ||
+                (!bestInBatch.eligibleForPromotion && !collapsed && (bestInBatch.collapsed || scoreNum > bestInBatch.scoreNum))
+            ) {
+                bestInBatch = {
+                    proposal,
+                    scoreNum,
+                    secondaryScore,
+                    collapsed,
+                    quarantined,
+                    eligibleForPromotion,
+                    nicheSignature,
+                    tr,
+                    normReward,
+                    telemetry
+                };
             }
 
-            // Update rolling non-stationary benchmark & all-time bestTrial
-            if (!collapsed && scoreNum > this._rollingBestScore) {
+            // Update rolling non-stationary benchmark & all-time bestTrial (only for CONFIRMED / non-quarantined)
+            if (eligibleForPromotion && scoreNum > this._rollingBestScore) {
                 this._rollingBestScore = scoreNum;
                 batchImproved = true;
             }
             const curAllTime = this.bestTrial ? this.bestTrial.primaryScore : -Infinity;
-            if ((!collapsed && scoreNum > curAllTime) || !this.bestTrial) {
+            if (eligibleForPromotion && (scoreNum > curAllTime || !this.bestTrial)) {
                 this.bestTrial = {
                     id: proposal.id,
                     primaryScore: scoreNum,
                     secondaryScore,
                     choices: [...proposal.choices],
                     speciesIdx: proposal.speciesIdx,
+                    nicheSignature,
+                    certVerdict: verdict || 'CONFIRMED',
                     config: { ...proposal.config },
                     telemetry
                 };
             }
-            // Live elite bank with re-evaluation decay (prevents stale pre-reversal elites from latching)
-            if (!collapsed) {
+            // Live elite bank + R-C3 niche-stratified flora bank (strictly excludes collapsed & INCONCLUSIVE)
+            if (eligibleForPromotion) {
                 const existingE = this.eliteBank.find((e) => e.choices.join(',') === vKey);
                 if (existingE) {
                     existingE.primaryScore = existingE.primaryScore * 0.25 + scoreNum * 0.75;
@@ -1987,8 +2702,26 @@ export class GoldenQCSPHypervisor {
                         id: proposal.id,
                         choices: [...proposal.choices],
                         primaryScore: scoreNum,
-                        speciesIdx: proposal.speciesIdx
+                        speciesIdx: proposal.speciesIdx,
+                        nicheSignature
                     });
+                }
+                if (nicheSignature) {
+                    const sigKey = String(nicheSignature);
+                    const curFl = this.floraBank.get(sigKey);
+                    if (!curFl || scoreNum > curFl.primaryScore) {
+                        this.floraBank.set(sigKey, {
+                            id: proposal.id,
+                            nicheSignature: sigKey,
+                            choices: [...proposal.choices],
+                            primaryScore: scoreNum,
+                            secondaryScore,
+                            speciesIdx: proposal.speciesIdx,
+                            config: { ...proposal.config }
+                        });
+                    } else if (curFl.choices.join(',') === vKey) {
+                        curFl.primaryScore = curFl.primaryScore * 0.25 + scoreNum * 0.75;
+                    }
                 }
             }
         }
@@ -2023,17 +2756,18 @@ export class GoldenQCSPHypervisor {
             this._trace.push(bestInBatch.tr);
             if (this._trace.length > 4) this._trace.shift();
 
-            // Update primary trajectory cursor & velocity (in single-step tandem mode, do not abandon
-            // a working anchor for a collapsed/failed exploratory probe; record its negative reward instead)
+            // Cursor acceptance guard: INCONCLUSIVE or collapsed candidates never corrupt the anchor
             const nextCh = bestInBatch.proposal.choices;
             const eps = Math.max(0.25, this._scoreAbsDevEma * 0.25);
-            const acceptCursorMove = entries.length >= 2 ||
+            const acceptCursorMove = !bestInBatch.quarantined && !bestInBatch.collapsed && (
+                entries.length >= 2 ||
                 regimeShifted ||
                 bestInBatch.tr.actionClass === QCSP_ACTION_STAY ||
-                (!bestInBatch.collapsed && winScore >= (prevS - Math.max(12.0, eps * 3)));
+                winScore >= (prevS - Math.max(12.0, eps * 3))
+            );
             if (acceptCursorMove) {
                 for (let p = 0; p < this.axes.length; p++) {
-                    this._velocity[p] = ((nextCh[p] | 0) - (this._curChoices[p] | 0)) | 0;
+                    this._velocity[p] = this._signedAxisDelta(p, this._curChoices[p], nextCh[p]);
                 }
                 this._prevChoices = [...this._curChoices];
                 this._curChoices = [...nextCh];
@@ -2042,12 +2776,13 @@ export class GoldenQCSPHypervisor {
                 this._lastActionClass = bestInBatch.tr.actionClass;
             }
 
-            // Update secondary frontier basin cursor (best remote candidate L1 >= 3 from primary cursor)
+            // Update secondary frontier basin cursor (only non-collapsed, non-quarantined candidates at L1 >= 3)
             if (this._frontierScore > -Infinity) this._frontierScore *= 0.94;
             let bestRemote = null;
             for (let i = 0; i < entries.length; i++) {
                 const it = entries[i];
-                if (it.collapsed) continue;
+                const itV = it.certVerdict ? String(it.certVerdict).toUpperCase() : null;
+                if (it.collapsed || itV === 'REFUTED' || itV === 'INCONCLUSIVE') continue;
                 const d = this._l1Dist(it.proposal.choices, this._curChoices);
                 if (d >= 3 && (!bestRemote || scores[i] > bestRemote.score)) {
                     bestRemote = { choices: it.proposal.choices, score: scores[i] };
@@ -2066,7 +2801,9 @@ export class GoldenQCSPHypervisor {
             const vol2 = (anyCollapsed || Math.abs(stepDelta) > eps * 4)
                 ? 3
                 : (signFlip ? 2 : (Math.abs(stepDelta) > eps ? 1 : 0));
-            this._stagnation = (batchImproved || winScore > this._scoreEma + eps * 1.5) ? 0 : Math.min(12, this._stagnation + 1);
+            this._stagnation = (batchImproved || (bestInBatch.eligibleForPromotion && winScore > this._scoreEma + eps * 1.5))
+                ? 0
+                : Math.min(12, this._stagnation + 1);
             const stag2 = this._stagnation === 0 ? 0 : (this._stagnation <= 2 ? 1 : (this._stagnation <= 4 ? 2 : 3));
 
             this._curRegime = encodeTrajectoryRegime6(trend2, vol2, stag2);
@@ -2079,6 +2816,7 @@ export class GoldenQCSPHypervisor {
         const hashActive = this._activeHashSlots.size;
         this.csp._lastInducedPeerCount = hashActive;
 
+        const activeProfile = META_PROFILES[this._metaProfileIdx] || META_PROFILES[1];
         this.lastReport = {
             trialsSeen: this.trialRows.length,
             bestScore: this.bestTrial ? this.bestTrial.primaryScore : 0,
@@ -2088,8 +2826,15 @@ export class GoldenQCSPHypervisor {
             autoMutedAxes: 0,
             regime: this._curRegime,
             surpriseEma: this._surpriseEma,
-            metaProfile: META_PROFILES[this._metaProfileIdx].name,
-            activeHashEntries: hashActive
+            metaProfile: activeProfile.name,
+            activeMeta: {
+                name: activeProfile.name,
+                exploreRate: activeProfile.wExplore,
+                wRecourse: activeProfile.wRecourse
+            },
+            activeHashEntries: hashActive,
+            floraCount: this.floraBank.size,
+            layoutMode: this.extended ? 'extended64' : 'compact32'
         };
         return this.lastReport;
     }
@@ -2121,33 +2866,41 @@ export class GoldenQCSPHypervisor {
     }
 
     exportState() {
+        const L = this.layout;
         const marginalEntries = [];
-        for (let i = 0; i < QCSP_GEN_SIZE_MARGINAL; i++) {
-            const v = this.table[QCSP_GEN_OFF_MARGINAL + i] | 0;
+        for (let i = 0; i < L.sizeMarginal; i++) {
+            const v = this.table[L.offMarginal + i] | 0;
             if (v !== 0) marginalEntries.push(i, v);
         }
         const actRegimeEntries = [];
-        for (let i = 0; i < QCSP_GEN_SIZE_ACT_REGIME; i++) {
-            const v = this.table[QCSP_GEN_OFF_ACT_REGIME + i] | 0;
+        for (let i = 0; i < L.sizeActRegime; i++) {
+            const v = this.table[L.offActRegime + i] | 0;
             if (v !== 0) actRegimeEntries.push(i, v);
         }
         const chRegimeEntries = [];
-        for (let i = 0; i < QCSP_GEN_SIZE_CH_REGIME; i++) {
-            const v = this.table[QCSP_GEN_OFF_CH_REGIME + i] | 0;
+        for (let i = 0; i < L.sizeChRegime; i++) {
+            const v = this.table[L.offChRegime + i] | 0;
             if (v !== 0) chRegimeEntries.push(i, v);
         }
-        const hashEntries = encodeGeneralHashSparse(this.table);
-        const checksum = computeGeneralQcspChecksum(this.table);
+        const hashEntries = this.extended
+            ? encodeExtendedHashSparse(this.table)
+            : encodeGeneralHashSparse(this.table);
+        const checksum = this.extended
+            ? computeExtendedQcspChecksum(this.table)
+            : computeGeneralQcspChecksum(this.table);
 
         return {
-            format: GOLDEN_QCSP_SOLVER_FORMAT,
+            format: this.extended ? GOLDEN_QCSP_EXT_SOLVER_FORMAT : GOLDEN_QCSP_SOLVER_FORMAT,
             version: 1,
+            extended: this.extended,
             checksum,
             seed: this.seed,
             axisNames: this.axes.map((a) => a.name),
             axisChannelCounts: this.axes.map((a) => a.channels.length),
+            axisTopologies: this.axes.map((a) => a.topology),
             nextProposalId: this._nextProposalId,
             stepCount: this._stepCount,
+            hashEpoch: this._hashEpoch,
             curChoices: [...this._curChoices],
             prevChoices: [...this._prevChoices],
             frontierChoices: this._frontierChoices ? [...this._frontierChoices] : null,
@@ -2170,6 +2923,7 @@ export class GoldenQCSPHypervisor {
             actCounts: Array.from(this._actCounts),
             bestTrial: this.bestTrial,
             eliteBank: this.eliteBank,
+            floraBank: this.getStratifiedFlora(),
             weightBanks: [...this.weightBanks.values()],
             trialRows: this.trialRows.slice(-256),
             tables: {
@@ -2182,8 +2936,24 @@ export class GoldenQCSPHypervisor {
     }
 
     static fromState(state, { axes, baseConfig = {}, solverConfig = {}, device = null, seed = 1597 }) {
-        const hv = new GoldenQCSPHypervisor({ axes, baseConfig, solverConfig, device, seed: state?.seed ?? seed });
-        if (!state || state.format !== GOLDEN_QCSP_SOLVER_FORMAT) return hv;
+        const wantExt = Boolean(
+            state?.extended ||
+            state?.format === GOLDEN_QCSP_EXT_SOLVER_FORMAT ||
+            solverConfig?.extendedCapacity
+        );
+        const hv = new GoldenQCSPHypervisor({
+            axes,
+            baseConfig,
+            solverConfig: { ...solverConfig, extendedCapacity: wantExt },
+            device,
+            seed: state?.seed ?? seed
+        });
+        if (
+            !state ||
+            (state.format !== GOLDEN_QCSP_SOLVER_FORMAT && state.format !== GOLDEN_QCSP_EXT_SOLVER_FORMAT)
+        ) {
+            return hv;
+        }
         const expectedNames = axes.map((a) => a.name);
         const expectedCounts = axes.map((a) => a.channels.length);
         if (
@@ -2195,35 +2965,49 @@ export class GoldenQCSPHypervisor {
             return hv;
         }
 
+        const L = hv.layout;
         const t = state.tables || {};
+        hv._hashEpoch = (state.hashEpoch ?? 1) & 0xFFFF;
         if (Array.isArray(t.marginalEntries)) {
             for (let i = 0; i + 1 < t.marginalEntries.length; i += 2) {
                 const idx = t.marginalEntries[i] | 0;
-                if (idx >= 0 && idx < QCSP_GEN_SIZE_MARGINAL) hv.table[QCSP_GEN_OFF_MARGINAL + idx] = t.marginalEntries[i + 1] | 0;
+                if (idx >= 0 && idx < L.sizeMarginal) hv.table[L.offMarginal + idx] = t.marginalEntries[i + 1] | 0;
             }
         }
         if (Array.isArray(t.actRegimeEntries)) {
             for (let i = 0; i + 1 < t.actRegimeEntries.length; i += 2) {
                 const idx = t.actRegimeEntries[i] | 0;
-                if (idx >= 0 && idx < QCSP_GEN_SIZE_ACT_REGIME) hv.table[QCSP_GEN_OFF_ACT_REGIME + idx] = t.actRegimeEntries[i + 1] | 0;
+                if (idx >= 0 && idx < L.sizeActRegime) hv.table[L.offActRegime + idx] = t.actRegimeEntries[i + 1] | 0;
             }
         }
         if (Array.isArray(t.chRegimeEntries)) {
             for (let i = 0; i + 1 < t.chRegimeEntries.length; i += 2) {
                 const idx = t.chRegimeEntries[i] | 0;
-                if (idx >= 0 && idx < QCSP_GEN_SIZE_CH_REGIME) hv.table[QCSP_GEN_OFF_CH_REGIME + idx] = t.chRegimeEntries[i + 1] | 0;
+                if (idx >= 0 && idx < L.sizeChRegime) hv.table[L.offChRegime + idx] = t.chRegimeEntries[i + 1] | 0;
             }
         }
         if (Array.isArray(t.hashEntries)) {
-            decodeGeneralHashSparse(hv.table, t.hashEntries);
-            for (let i = QCSP_GEN_OFF_HASH; i < QCSP_GEN_TABLE_WORDS; i++) {
-                const ent = hv.table[i] >>> 0;
-                if (ent !== 0 && (ent & 255) !== 128) hv._activeHashSlots.add(i);
+            if (hv.extended) {
+                decodeExtendedHashSparse(hv.table, t.hashEntries, hv._hashEpoch);
+                for (let s = 0; s < QCSP_GEN_HASH_SIZE; s++) {
+                    const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
+                    const k = hv.table[idx] >>> 0;
+                    const bByte = (hv.table[idx + 1] >>> 0) & 255;
+                    if (k !== 0 && bByte !== 128) hv._activeHashSlots.add(idx);
+                }
+            } else {
+                decodeGeneralHashSparse(hv.table, t.hashEntries);
+                for (let i = QCSP_GEN_OFF_HASH; i < QCSP_GEN_TABLE_WORDS; i++) {
+                    const ent = hv.table[i] >>> 0;
+                    if (ent !== 0 && (ent & 255) !== 128) hv._activeHashSlots.add(i);
+                }
             }
         }
 
         if (state.checksum) {
-            const actual = computeGeneralQcspChecksum(hv.table);
+            const actual = hv.extended
+                ? computeExtendedQcspChecksum(hv.table)
+                : computeGeneralQcspChecksum(hv.table);
             if (actual !== state.checksum) {
                 throw new Error(`GoldenQCSPHypervisor state checksum mismatch: expected ${state.checksum}, got ${actual}`);
             }
@@ -2253,6 +3037,11 @@ export class GoldenQCSPHypervisor {
         if (Array.isArray(state.actCounts) && state.actCounts.length === QCSP_GEN_NUM_ACTIONS) hv._actCounts.set(state.actCounts);
         hv.bestTrial = state.bestTrial ?? null;
         hv.eliteBank = Array.isArray(state.eliteBank) ? state.eliteBank : [];
+        if (Array.isArray(state.floraBank)) {
+            for (const fl of state.floraBank) {
+                if (fl && fl.nicheSignature) hv.floraBank.set(String(fl.nicheSignature), fl);
+            }
+        }
         if (Array.isArray(state.weightBanks)) {
             for (const wb of state.weightBanks) hv.weightBanks.set(wb.id, wb);
         }
