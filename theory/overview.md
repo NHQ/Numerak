@@ -16,6 +16,10 @@ Numerak combines arbitrary-precision Multi-Word Number (MWN) GPU kernels and Pos
 - **[Book of Log2](./book_of_log2.md)**: Iterative subduction and high-precision base-2 logarithmic evaluation across normalized PBAs.
 - **[Oracle Log2](./oracle_log2.md)**: Analytical leading-bit and logarithmic oracle formulations for astrolarge representations.
 
+## General Integer Logarithms & Factorial-Harmonic Foundations
+
+- **[General Integer Logarithms via the Golden Phase Invariant, Factorial Symmetric Polynomials, and Harmonic Reciprocal Bridges](./golden_ordinal_integer_logarithms_whitepaper.md)**: Standalone pure-mathematical monograph establishing base-invariant integer logarithms via $C = 2 - \log_\varphi\sqrt{5}$, zero-float amplified Fibonacci index differences across arbitrary integer bases, and the combinatorial derivation of $H_N$, $-H_N^{(2)} \to -\frac{\pi^2}{6}$, $e = \lim \frac{E_N}{N!}$, and pure-integer natural logarithms $\ln_{\mathbb{Z}}(X)$ via paired Fibonacci–Lucas harmonic windows ($\Omega_{15} \to \ln\varphi$ and $\frac{20465}{9848}$).
+
 ## Golden Gloat (`iEEEEE`) Standard & Multi-Scale Neural Arithmetic
 
 - **[The Golden Gloat (`iEEEEE`) Architecture Whitepaper](./golden_gloat_ieeeee_whitepaper.md)**: Complete mathematical synthesis and empirical verification of bijective $W$-bit Golden-logarithmic numbers (`gloat4/8/16/32`), 1-cycle signed ordering and lossless modular reciprocals, zero-division Golden-octave and exact unit-fraction `super_octave` profiles, the six exact Golden Gaussian Logarithm fixed points, `DirtyGloatAccumulator`, `160-byte` Galois-even Fibonacci-prime Three-Projection decoding, pure-`u32` CPU/WebGPU compute benchmarks, and 4-bit/8-bit neural quantization-in-training results.
