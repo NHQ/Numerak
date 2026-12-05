@@ -1,0 +1,2595 @@
+/**
+ * GoldenProcessSpec: Pure Domain-Free Executable Grammar, Compiler, Verified Oracle,
+ * Exact Reference Solvers & Multi-Turn Game Runner implementing G_QCSP bowtie G_verify.
+ *
+ * Compiles typed lattice declarations and algebraic expressions into executable ASTs:
+ *   1. Expression Language:
+ *      - Constants: `PHI`, `LN_PHI`, `PI`, `TWO_PI`, `GOLDEN_ANGLE`, numbers, booleans, strings.
+ *      - Operators: `? :`, `or`, `and`, `not`, `==`, `<>`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `%`, `^`.
+ *      - Functions: `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `cos`, `sin`, `tanh`,
+ *        `exp`, `log`, `gexp`, `glog`, `psig`, `sigmag`, `cyc_dist`, `xor`, `band`, `bor`, `ite`, `ch`.
+ *   2. Process Grammar (`process Name { ... }`):
+ *      - `solver { ... }`, `axis ...`, `forbid_equal`, `forbid_pair`, `unary_bias`, `pair_bias`
+ *      - `let x = <expr>`, `term <expr>`, `objective <expr>`, `secondary <expr>`, `niche <expr>`
+ *      - `invariant <name>: <bool_expr>` (`REFUTED` hard collapse on false)
+ *      - `collar <name> penalty=<num>: <bool_expr>` (`INCONCLUSIVE` quarantine on false)
+ *      - `verify csp_collision | gpu_cpu_parity | attractor_stability(...)`
+ *      - `phase <name> steps=<n> minScore=<m> requireConfirmed=<bool>`
+ *   3. Multi-Turn Adversarial / Stateful Game Grammar (`game Name { ... }`):
+ *      - `state <name> = <init> domain(<lo>, <hi>)`, `max_turns <n>`
+ *      - `axis ...` (player move parameters), `let ...`, `invariant <name>: <bool_expr>` (move legality)
+ *      - `transition <state> = <expr>`, `terminal_win: <bool_expr>`, `terminal_loss: <bool_expr>`
+ *      - `opponent optimal | greedy | random`
+ *      - Compiles state-conditioning onto Chinese-Remainder-Theorem (`% 63, % 61, % 59`) fixed syndrome
+ *        axes so `GoldenQCSPSolverWebGPU` scores state-action pairs natively on GPU via `PairKey32`.
+ *   4. Deterministic Ground-Truth Reference Solvers (for Exact Solvability Certification):
+ *      - `solveProcessExactBruteForce(spec)`: exhaustive exact global optimum over finite lattices.
+ *      - `solveGameMinimaxExact(gameSpec)`: exact retrograde minimax / P-position / N-position solver.
+ */
+
+import {
+    FIB_BIG,
+    F_A,
+    F_B,
+    packStateWord,
+    cellCollisionEnergy,
+    evaluateBoardStateWords,
+    GoldenIntRNG
+} from './GoldenCSP.js';
+import {
+    GoldenQCSPHypervisor,
+    QCSP_GEN_MAX_AXES,
+    QCSP_GEN_EXT_MAX_AXES,
+    QCSP_GEN_EXT_MAX_CHANNELS,
+    computeGeneralQcspChecksum,
+    computeExtendedQcspChecksum,
+    encodePairKey24,
+    encodePairKey32,
+    lookupExtendedHashBiasJS
+} from './GoldenQCSPSolver.js';
+
+export const GOLDEN_PROCESS_SPEC_FORMAT = 'numerak-golden-process-spec-v2';
+export const GOLDEN_GAME_SPEC_FORMAT = 'numerak-golden-game-spec-v1';
+
+// Fundamental mathematical & Golden constants (domain-independent)
+export const PHI = (1 + Math.sqrt(5)) * 0.5;
+export const LN_PHI = Math.log(PHI);
+export const TWO_PI = 2.0 * Math.PI;
+export const GOLDEN_ANGLE_RAD = TWO_PI / (PHI * PHI);
+export const LUCAS_25_BIG = FIB_BIG[24] + FIB_BIG[26]; // 46368n + 121393n = 167761n (F_50 / F_25 exact)
+export const GLOAT_SUBRUNGS_PER_OCTAVE = 256;
+export const GLOAT_DELTA_STEP = 1.0 / GLOAT_SUBRUNGS_PER_OCTAVE;
+
+export const KLEENE3 = Object.freeze({
+    CONFIRMED: 'CONFIRMED',
+    INCONCLUSIVE: 'INCONCLUSIVE',
+    REFUTED: 'REFUTED'
+});
+
+// ---------------------------------------------------------------------------
+// 1. Base-Phi GoldenGloat Arithmetic & General Lattice Builders
+// ---------------------------------------------------------------------------
+
+export function gExp(u) {
+    const clamped = Math.max(-62.0, Math.min(62.0, Number(u) || 0));
+    return Math.pow(PHI, clamped);
+}
+
+export function gLog(x) {
+    const pos = Math.max(1e-18, Number(x) || 1e-18);
+    return Math.log(pos) / LN_PHI;
+}
+
+export function psiG(u) {
+    const v = Number(u) || 0;
+    if (v > 40.0) return v;
+    if (v < -40.0) return Math.pow(PHI, v) / LN_PHI;
+    return Math.log(1.0 + Math.pow(PHI, v)) / LN_PHI;
+}
+
+export function sigmaG(a) {
+    const v = Math.max(-60.0, Math.min(60.0, Number(a) || 0));
+    return 1.0 / (1.0 + Math.pow(PHI, -v));
+}
+
+export function quantizeGoldenGloat16(val) {
+    const x = Number(val) || 0;
+    if (x === 0) return 0;
+    const sign = x < 0 ? -1 : 1;
+    const u = Math.max(-62.0, Math.min(62.0, gLog(Math.abs(x))));
+    const snapped = Math.round(u * GLOAT_SUBRUNGS_PER_OCTAVE) / GLOAT_SUBRUNGS_PER_OCTAVE;
+    return sign * gExp(snapped);
+}
+
+export function buildLinearChannels(name, minVal, maxVal, count, { periodic = false } = {}) {
+    const C = Math.max(1, Math.min(QCSP_GEN_EXT_MAX_CHANNELS, count | 0));
+    const lo = Number(minVal);
+    const hi = Number(maxVal);
+    if (C === 1) {
+        return [{ label: `${name}:${lo.toFixed(4)}`, numeric: lo, patch: { [name]: lo } }];
+    }
+    const denom = periodic ? C : (C - 1);
+    const channels = [];
+    for (let i = 0; i < C; i++) {
+        const v = lo + ((hi - lo) * i) / denom;
+        channels.push({
+            label: `${name}:${v.toFixed(4)}`,
+            numeric: v,
+            patch: { [name]: v }
+        });
+    }
+    return channels;
+}
+
+export function buildGoldenGloatChannels(name, minPos, maxPos, count) {
+    const C = Math.max(2, Math.min(QCSP_GEN_EXT_MAX_CHANNELS, count | 0));
+    const loPos = Math.max(1e-6, Number(minPos));
+    const hiPos = Math.max(loPos * 1.0001, Number(maxPos));
+    const uMin = gLog(loPos);
+    const uMax = gLog(hiPos);
+    const channels = [];
+    for (let i = 0; i < C; i++) {
+        const u = uMin + ((uMax - uMin) * i) / (C - 1);
+        const snappedU = Math.round(u * GLOAT_SUBRUNGS_PER_OCTAVE) / GLOAT_SUBRUNGS_PER_OCTAVE;
+        const v = gExp(snappedU);
+        channels.push({
+            label: `${name}:phi^${snappedU.toFixed(3)}`,
+            numeric: v,
+            glogU: snappedU,
+            patch: { [name]: v }
+        });
+    }
+    return channels;
+}
+
+export function buildDiscreteChannels(name, values) {
+    if (!Array.isArray(values) || values.length === 0) {
+        throw new Error(`Axis ${name} requires non-empty discrete channel values`);
+    }
+    return values.map((item, idx) => {
+        if (item && typeof item === 'object' && 'patch' in item) {
+            return {
+                label: item.label ?? `${name}:${idx}`,
+                numeric: item.numeric ?? idx,
+                patch: { ...item.patch }
+            };
+        }
+        const num = typeof item === 'number' ? item : idx;
+        return {
+            label: String(item),
+            numeric: num,
+            patch: { [name]: item }
+        };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 2. Pure Safe Mathematical Expression Parser & Evaluator (Zero JS `eval`)
+// ---------------------------------------------------------------------------
+
+const BUILTIN_CONSTS = Object.freeze({
+    PHI,
+    LN_PHI,
+    PI: Math.PI,
+    TWO_PI,
+    GOLDEN_ANGLE: GOLDEN_ANGLE_RAD,
+    true: true,
+    false: false
+});
+
+const NEQ_ALT = String.fromCharCode(33, 61);
+
+export function tokenizeDSL(input) {
+    const s = String(input || '');
+    const tokens = [];
+    let i = 0;
+    while (i < s.length) {
+        const c = s[i];
+        if (/\s/.test(c)) {
+            i++;
+            continue;
+        }
+        if ((c >= '0' && c <= '9') || (c === '.' && i + 1 < s.length && s[i + 1] >= '0' && s[i + 1] <= '9')) {
+            let j = i;
+            while (j < s.length && /[0-9.]/.test(s[j])) j++;
+            if (j < s.length && (s[j] === 'e' || s[j] === 'E')) {
+                j++;
+                if (j < s.length && (s[j] === '+' || s[j] === '-')) j++;
+                while (j < s.length && /[0-9]/.test(s[j])) j++;
+            }
+            tokens.push({ type: 'num', value: Number(s.slice(i, j)) });
+            i = j;
+            continue;
+        }
+        if (c === '\'' || c === '"') {
+            const quote = c;
+            let j = i + 1;
+            let buf = '';
+            while (j < s.length && s[j] !== quote) {
+                buf += s[j++];
+            }
+            tokens.push({ type: 'str', value: buf });
+            i = j + 1;
+            continue;
+        }
+        if (/[A-Za-z_]/.test(c)) {
+            let j = i + 1;
+            while (j < s.length && /[A-Za-z0-9_]/.test(s[j])) j++;
+            const word = s.slice(i, j);
+            if (word === 'and' || word === 'or' || word === 'not') {
+                tokens.push({ type: 'op', value: word });
+            } else {
+                tokens.push({ type: 'id', value: word });
+            }
+            i = j;
+            continue;
+        }
+        const two = s.slice(i, i + 2);
+        if (two === '==' || two === '<>' || two === NEQ_ALT || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+            const norm = two === NEQ_ALT ? '<>' : (two === '&&' ? 'and' : (two === '||' ? 'or' : two));
+            tokens.push({ type: 'op', value: norm });
+            i += 2;
+            continue;
+        }
+        if ('+-*/%^<>?:(),'.includes(c)) {
+            tokens.push({ type: 'sym', value: c });
+            i++;
+            continue;
+        }
+        throw new Error(`Unexpected character '${c}' in DSL expression: ${s}`);
+    }
+    return tokens;
+}
+
+export function compileExpression(exprStr) {
+    const tokens = tokenizeDSL(exprStr);
+    let pos = 0;
+
+    const peek = () => (pos < tokens.length ? tokens[pos] : null);
+    const next = () => tokens[pos++];
+    const matchSym = (v) => {
+        const t = peek();
+        if (t && t.type === 'sym' && t.value === v) {
+            pos++;
+            return true;
+        }
+        return false;
+    };
+    const matchOp = (v) => {
+        const t = peek();
+        if (t && t.type === 'op' && t.value === v) {
+            pos++;
+            return true;
+        }
+        return false;
+    };
+
+    function parseTernary() {
+        const cond = parseOr();
+        if (matchSym('?')) {
+            const whenTrue = parseTernary();
+            if (!matchSym(':')) throw new Error(`Expected ':' in ternary expression: ${exprStr}`);
+            const whenFalse = parseTernary();
+            return { kind: 'ternary', cond, whenTrue, whenFalse };
+        }
+        return cond;
+    }
+
+    function parseOr() {
+        let left = parseAnd();
+        while (matchOp('or')) {
+            left = { kind: 'bin', op: 'or', left, right: parseAnd() };
+        }
+        return left;
+    }
+
+    function parseAnd() {
+        let left = parseCmp();
+        while (matchOp('and')) {
+            left = { kind: 'bin', op: 'and', left, right: parseCmp() };
+        }
+        return left;
+    }
+
+    function parseCmp() {
+        let left = parseAdd();
+        while (true) {
+            const t = peek();
+            if (t && t.type === 'op' && (t.value === '==' || t.value === '<>' || t.value === '<=' || t.value === '>=')) {
+                next();
+                left = { kind: 'bin', op: t.value, left, right: parseAdd() };
+            } else if (t && t.type === 'sym' && (t.value === '<' || t.value === '>')) {
+                next();
+                left = { kind: 'bin', op: t.value, left, right: parseAdd() };
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
+    function parseAdd() {
+        let left = parseMul();
+        while (true) {
+            const t = peek();
+            if (t && t.type === 'sym' && (t.value === '+' || t.value === '-')) {
+                next();
+                left = { kind: 'bin', op: t.value, left, right: parseMul() };
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
+    function parseMul() {
+        let left = parsePow();
+        while (true) {
+            const t = peek();
+            if (t && t.type === 'sym' && (t.value === '*' || t.value === '/' || t.value === '%')) {
+                next();
+                left = { kind: 'bin', op: t.value, left, right: parsePow() };
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
+    function parsePow() {
+        const base = parseUnary();
+        if (matchSym('^')) {
+            return { kind: 'bin', op: '^', left: base, right: parsePow() };
+        }
+        return base;
+    }
+
+    function parseUnary() {
+        const t = peek();
+        if (t && t.type === 'sym' && (t.value === '-' || t.value === '+')) {
+            next();
+            return { kind: 'unary', op: t.value, arg: parseUnary() };
+        }
+        if (matchOp('not')) {
+            return { kind: 'unary', op: 'not', arg: parseUnary() };
+        }
+        return parsePrimary();
+    }
+
+    function parsePrimary() {
+        const t = peek();
+        if (!t) throw new Error(`Unexpected end of DSL expression: ${exprStr}`);
+        if (t.type === 'num' || t.type === 'str') {
+            next();
+            return { kind: 'lit', value: t.value };
+        }
+        if (matchSym('(')) {
+            const inner = parseTernary();
+            if (!matchSym(')')) throw new Error(`Missing closing ')' in DSL expression: ${exprStr}`);
+            return inner;
+        }
+        if (t.type === 'id') {
+            next();
+            if (matchSym('(')) {
+                const args = [];
+                if (!matchSym(')')) {
+                    while (true) {
+                        if (t.value === 'ch' && peek()?.type === 'id') {
+                            const axTok = next();
+                            args.push({ kind: 'lit', value: axTok.value });
+                        } else {
+                            args.push(parseTernary());
+                        }
+                        if (matchSym(')')) break;
+                        if (!matchSym(',')) throw new Error(`Expected ',' in call to ${t.value}: ${exprStr}`);
+                    }
+                }
+                return { kind: 'call', fn: t.value, args };
+            }
+            if (Object.prototype.hasOwnProperty.call(BUILTIN_CONSTS, t.value)) {
+                return { kind: 'lit', value: BUILTIN_CONSTS[t.value] };
+            }
+            return { kind: 'var', name: t.value };
+        }
+        throw new Error(`Unexpected token '${t.value}' in DSL expression: ${exprStr}`);
+    }
+
+    const ast = parseTernary();
+    if (pos < tokens.length) {
+        throw new Error(`Trailing token '${tokens[pos].value}' in DSL expression: ${exprStr}`);
+    }
+    return ast;
+}
+
+export function evalCompiledExpr(node, env) {
+    switch (node.kind) {
+        case 'lit':
+            return node.value;
+        case 'var':
+            if (env && Object.prototype.hasOwnProperty.call(env, node.name)) {
+                return env[node.name];
+            }
+            return 0;
+        case 'unary': {
+            const v = evalCompiledExpr(node.arg, env);
+            if (node.op === '-') return -Number(v);
+            if (node.op === '+') return Number(v);
+            if (node.op === 'not') return !v;
+            return v;
+        }
+        case 'ternary':
+            return evalCompiledExpr(node.cond, env)
+                ? evalCompiledExpr(node.whenTrue, env)
+                : evalCompiledExpr(node.whenFalse, env);
+        case 'bin': {
+            if (node.op === 'and') {
+                return Boolean(evalCompiledExpr(node.left, env) && evalCompiledExpr(node.right, env));
+            }
+            if (node.op === 'or') {
+                return Boolean(evalCompiledExpr(node.left, env) || evalCompiledExpr(node.right, env));
+            }
+            const l = evalCompiledExpr(node.left, env);
+            const r = evalCompiledExpr(node.right, env);
+            switch (node.op) {
+                case '+': return (typeof l === 'string' || typeof r === 'string') ? `${l}${r}` : (Number(l) + Number(r));
+                case '-': return Number(l) - Number(r);
+                case '*': return Number(l) * Number(r);
+                case '/': return Number(r) === 0 ? 0 : (Number(l) / Number(r));
+                case '%': return Number(r) === 0 ? 0 : (Number(l) % Number(r));
+                case '^': return Math.pow(Number(l), Number(r));
+                case '==': return l === r;
+                case '<>': return l !== r;
+                case '<': return Number(l) < Number(r);
+                case '<=': return Number(l) <= Number(r);
+                case '>': return Number(l) > Number(r);
+                case '>=': return Number(l) >= Number(r);
+                default: return 0;
+            }
+        }
+        case 'call': {
+            const vals = node.args.map((a) => evalCompiledExpr(a, env));
+            switch (node.fn) {
+                case 'abs': return Math.abs(Number(vals[0]));
+                case 'min': return Math.min(...vals.map(Number));
+                case 'max': return Math.max(...vals.map(Number));
+                case 'floor': return Math.floor(Number(vals[0]));
+                case 'ceil': return Math.ceil(Number(vals[0]));
+                case 'round': return Math.round(Number(vals[0]));
+                case 'sqrt': return Math.sqrt(Math.max(0, Number(vals[0])));
+                case 'cos': return Math.cos(Number(vals[0]));
+                case 'sin': return Math.sin(Number(vals[0]));
+                case 'tanh': return Math.tanh(Number(vals[0]));
+                case 'exp': return Math.exp(Math.min(60, Number(vals[0])));
+                case 'log': return Math.log(Math.max(1e-18, Number(vals[0])));
+                case 'gexp': return gExp(vals[0]);
+                case 'glog': return gLog(vals[0]);
+                case 'psig': return psiG(vals[0]);
+                case 'sigmag': return sigmaG(vals[0]);
+                case 'xor': return ((vals[0] | 0) ^ (vals[1] | 0));
+                case 'band': return ((vals[0] | 0) & (vals[1] | 0));
+                case 'bor': return ((vals[0] | 0) | (vals[1] | 0));
+                case 'ite': return vals[0] ? vals[1] : vals[2];
+                case 'cyc_dist': {
+                    const a = Number(vals[0]);
+                    const b = Number(vals[1]);
+                    const per = Math.max(1e-9, Number(vals[2]));
+                    const raw = Math.abs(a - b) % per;
+                    return Math.min(raw, per - raw);
+                }
+                case 'ch': {
+                    const axName = String(vals[0]);
+                    return env?.__choiceByAxis?.[axName] ?? 0;
+                }
+                default:
+                    throw new Error(`Unknown DSL built-in function '${node.fn}'`);
+            }
+        }
+        default:
+            return 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Formal Grammar Parser (`process` and `game`), AST Builder & Validator
+// ---------------------------------------------------------------------------
+
+function parseAxisLine(line) {
+    const m = line.match(/^axis\s+([A-Za-z0-9_]+)\s+(linear|periodic)\s+([A-Za-z0-9_]+)\(([^)]*)\)(.*)$/);
+    if (!m) return null;
+    const [, axName, topology, domainKind, argsStr, tail] = m;
+    const args = argsStr.split(',').map((s) => s.trim()).filter(Boolean);
+    const roleMatch = tail.match(/role\s*=\s*([A-Za-z0-9_]+)/);
+    const bandMatch = tail.match(/band\s*=\s*([A-Za-z0-9_]+)/);
+    const role = roleMatch ? roleMatch[1] : 'param';
+    const band = bandMatch ? bandMatch[1] : 'sampled';
+    const isPer = topology === 'periodic';
+
+    let channels = [];
+    let scale = domainKind;
+    let bounds = null;
+    if (domainKind === 'range' || domainKind === 'angle') {
+        const lo = Number(evalCompiledExpr(compileExpression(args[0]), {}));
+        const hi = Number(evalCompiledExpr(compileExpression(args[1]), {}));
+        const cnt = Number(args[2] || 16);
+        channels = buildLinearChannels(axName, lo, hi, cnt, { periodic: isPer || domainKind === 'angle' });
+        bounds = [lo, hi];
+    } else if (domainKind === 'glog') {
+        const lo = Number(evalCompiledExpr(compileExpression(args[0]), {}));
+        const hi = Number(evalCompiledExpr(compileExpression(args[1]), {}));
+        const cnt = Number(args[2] || 16);
+        channels = buildGoldenGloatChannels(axName, lo, hi, cnt);
+        bounds = [lo, hi];
+    } else if (domainKind === 'values') {
+        const vals = args.map((tok) => {
+            const num = Number(tok);
+            return Number.isFinite(num) ? num : tok.replace(/^['"]|['"]$/g, '');
+        });
+        channels = buildDiscreteChannels(axName, vals);
+        scale = 'discrete';
+    } else {
+        throw new Error(`Unsupported axis domain '${domainKind}' on axis '${axName}'`);
+    }
+    return {
+        name: axName,
+        topology: isPer || domainKind === 'angle' ? 'periodic' : 'linear',
+        scale,
+        bounds,
+        role,
+        band,
+        featureKey: axName,
+        channels
+    };
+}
+
+/**
+ * Parses a self-contained `process Name { ... }` or `game Name { ... }` DSL string.
+ * Requires zero external JavaScript callbacks when `term`/`objective`/`transition` are declared in DSL.
+ */
+export function parseGoldenProcessDSL(dslSource, bindings = {}) {
+    if (typeof dslSource !== 'string' || dslSource.trim().length === 0) {
+        throw new Error('parseGoldenProcessDSL requires a non-empty DSL string');
+    }
+    const rawLines = dslSource
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\/\/.*$/, '').replace(/#.*$/, '').trim())
+        .filter((l) => l.length > 0);
+
+    let kind = 'process';
+    let name = 'AnonymousGoldenProcess';
+    const solverConfig = {};
+    const axes = [];
+    const stateVars = [];
+    let maxTurns = 24;
+    let opponentPolicy = 'optimal';
+    const forbidEqual = [];
+    const forbidPairs = [];
+    const unaryPotentials = [];
+    const pairPotentials = [];
+    const letBindings = [];
+    const objectiveTerms = [];
+    let secondaryExpr = null;
+    let nicheExpr = null;
+    const invariants = [];
+    const collars = [];
+    const transitions = [];
+    let terminalWinExpr = null;
+    let terminalLossExpr = null;
+    const verifiers = [];
+    const phases = [];
+
+    for (const rawLine of rawLines) {
+        const line = rawLine.replace(/;$/, '').trim();
+        if (line === '}' || line === '{' || line.length === 0) continue;
+
+        let m = line.match(/^(process|game)\s+([A-Za-z0-9_.-]+)\s*\{?$/);
+        if (m) {
+            kind = m[1];
+            name = m[2];
+            continue;
+        }
+        m = line.match(/^solver\s*\{([^}]*)\}$/);
+        if (m) {
+            const parts = m[1].split(',').map((s) => s.trim()).filter(Boolean);
+            for (const kv of parts) {
+                const [k, rawV] = kv.split(':').map((s) => s.trim());
+                if (!k || rawV === undefined) continue;
+                if (rawV === 'true') solverConfig[k] = true;
+                else if (rawV === 'false') solverConfig[k] = false;
+                else solverConfig[k] = Number(rawV);
+            }
+            continue;
+        }
+        const ax = parseAxisLine(line);
+        if (ax) {
+            axes.push(ax);
+            continue;
+        }
+        m = line.match(/^state\s+([A-Za-z0-9_]+)\s*=\s*([^\s]+)\s+domain\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)$/);
+        if (m) {
+            const [, stName, initTok, loTok, hiTok] = m;
+            stateVars.push({
+                name: stName,
+                init: Number(initTok),
+                min: Number(loTok),
+                max: Number(hiTok)
+            });
+            continue;
+        }
+        m = line.match(/^max_turns\s+(\d+)$/);
+        if (m) {
+            maxTurns = Math.max(1, Number(m[1]));
+            continue;
+        }
+        m = line.match(/^opponent\s+(optimal|greedy|random)$/);
+        if (m) {
+            opponentPolicy = m[1];
+            continue;
+        }
+        m = line.match(/^forbid_equal\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)$/);
+        if (m) {
+            forbidEqual.push([m[1], m[2]]);
+            continue;
+        }
+        m = line.match(/^forbid_pair\s+([A-Za-z0-9_]+)\s+(\d+)\s+([A-Za-z0-9_]+)\s+(\d+)$/);
+        if (m) {
+            forbidPairs.push({ a1: m[1], c1: Number(m[2]), a2: m[3], c2: Number(m[4]) });
+            continue;
+        }
+        m = line.match(/^unary_bias\s+([A-Za-z0-9_]+)\s+(\d+)\s+(-?\d+)$/);
+        if (m) {
+            unaryPotentials.push({ axis: m[1], ch: Number(m[2]), bias: Number(m[3]) });
+            continue;
+        }
+        m = line.match(/^pair_bias\s+([A-Za-z0-9_]+)\s+(\d+)\s+([A-Za-z0-9_]+)\s+(\d+)\s+(-?\d+)$/);
+        if (m) {
+            pairPotentials.push({
+                a1: m[1],
+                c1: Number(m[2]),
+                a2: m[3],
+                c2: Number(m[4]),
+                bias: Number(m[5])
+            });
+            continue;
+        }
+        m = line.match(/^let\s+([A-Za-z0-9_]+)\s*=\s*(.+)$/);
+        if (m) {
+            letBindings.push({ name: m[1], exprText: m[2], ast: compileExpression(m[2]) });
+            continue;
+        }
+        m = line.match(/^(objective|term)\s+(.+)$/);
+        if (m) {
+            objectiveTerms.push({ exprText: m[2], ast: compileExpression(m[2]) });
+            continue;
+        }
+        m = line.match(/^secondary\s+(.+)$/);
+        if (m) {
+            secondaryExpr = compileExpression(m[1]);
+            continue;
+        }
+        m = line.match(/^niche\s+(.+)$/);
+        if (m) {
+            nicheExpr = compileExpression(m[1]);
+            continue;
+        }
+        m = line.match(/^invariant\s+([A-Za-z0-9_]+)\s*:\s*(.+)$/);
+        if (m) {
+            invariants.push({ name: m[1], exprText: m[2], ast: compileExpression(m[2]) });
+            continue;
+        }
+        m = line.match(/^collar\s+([A-Za-z0-9_]+)(?:\s+penalty\s*=\s*([0-9.]+))?\s*:\s*(.+)$/);
+        if (m) {
+            collars.push({
+                name: m[1],
+                penalty: m[2] !== undefined ? Number(m[2]) : 10,
+                exprText: m[3],
+                ast: compileExpression(m[3])
+            });
+            continue;
+        }
+        m = line.match(/^transition\s+([A-Za-z0-9_]+)\s*=\s*(.+)$/);
+        if (m) {
+            transitions.push({ stateName: m[1], exprText: m[2], ast: compileExpression(m[2]) });
+            continue;
+        }
+        m = line.match(/^terminal_win\s*:\s*(.+)$/);
+        if (m) {
+            terminalWinExpr = compileExpression(m[1]);
+            continue;
+        }
+        m = line.match(/^terminal_loss\s*:\s*(.+)$/);
+        if (m) {
+            terminalLossExpr = compileExpression(m[1]);
+            continue;
+        }
+        m = line.match(/^verify\s+([A-Za-z0-9_]+)(?:\(([^)]*)\))?$/);
+        if (m) {
+            const vKind = m[1];
+            const rawArgs = m[2] ? m[2].split(',').map((s) => s.trim()).filter(Boolean) : [];
+            const opts = {};
+            const pos = [];
+            for (const tok of rawArgs) {
+                if (tok.includes('=')) {
+                    const [k, v] = tok.split('=').map((s) => s.trim());
+                    opts[k] = Number.isFinite(Number(v)) ? Number(v) : v.replace(/^['"]|['"]$/g, '');
+                } else {
+                    const nv = Number(tok);
+                    pos.push(Number.isFinite(nv) ? nv : tok.replace(/^['"]|['"]$/g, ''));
+                }
+            }
+            verifiers.push({ kind: vKind, args: pos, opts });
+            continue;
+        }
+        m = line.match(/^phase\s+([A-Za-z0-9_]+)\s+(.*)$/);
+        if (m) {
+            const phaseName = m[1];
+            const kvTokens = m[2].trim().split(/\s+/);
+            const ph = { name: phaseName, steps: 10, minScore: -Infinity, requireConfirmed: true };
+            for (const tok of kvTokens) {
+                const [k, v] = tok.split('=');
+                if (!k || v === undefined) continue;
+                if (k === 'steps') ph.steps = Number(v);
+                else if (k === 'minScore') ph.minScore = Number(v);
+                else if (k === 'requireConfirmed') ph.requireConfirmed = v !== 'false';
+                else ph[k] = Number.isFinite(Number(v)) ? Number(v) : v;
+            }
+            phases.push(ph);
+            continue;
+        }
+        throw new Error(`Unrecognized G_QCSP DSL statement: '${line}'`);
+    }
+
+    if (kind === 'game') {
+        return defineGoldenGame({
+            name,
+            solverConfig,
+            stateVars,
+            maxTurns,
+            opponentPolicy,
+            axes,
+            constraints: { forbidEqual, forbidPairs, unaryPotentials, pairPotentials },
+            letBindings,
+            objectiveTerms,
+            invariants,
+            collars,
+            transitions,
+            terminalWinExpr,
+            terminalLossExpr,
+            verifiers,
+            ...bindings
+        });
+    }
+
+    return defineGoldenProcess({
+        name,
+        axes,
+        solverConfig,
+        constraints: { forbidEqual, forbidPairs, unaryPotentials, pairPotentials },
+        letBindings,
+        objectiveTerms,
+        secondaryExpr,
+        nicheExpr,
+        invariants,
+        collars,
+        verifiers,
+        phases,
+        ...bindings
+    });
+}
+
+function buildDslEnvironment(axes, choices, config, letBindings, extraVars = {}) {
+    const choiceByAxis = {};
+    const env = { ...extraVars, ...config };
+    for (let i = 0; i < axes.length; i++) {
+        const axName = axes[i].name;
+        choiceByAxis[axName] = choices ? (choices[i] | 0) : 0;
+        if (env[axName] === undefined && choices) {
+            env[axName] = axes[i].channels[choices[i]]?.numeric ?? choices[i];
+        }
+    }
+    env.__choiceByAxis = choiceByAxis;
+    for (let i = 0; i < letBindings.length; i++) {
+        const lb = letBindings[i];
+        env[lb.name] = evalCompiledExpr(lb.ast, env);
+    }
+    return env;
+}
+
+/**
+ * Normalizes and statically validates a pure domain-free `GoldenProcessSpec` AST.
+ */
+export function defineGoldenProcess(rawSpec) {
+    if (!rawSpec || typeof rawSpec !== 'object') {
+        throw new Error('defineGoldenProcess requires a specification object');
+    }
+    const name = rawSpec.name || 'GoldenProcess';
+    const rawAxes = Array.isArray(rawSpec.axes) ? rawSpec.axes : [];
+    if (rawAxes.length < 1 || rawAxes.length > QCSP_GEN_EXT_MAX_AXES) {
+        throw new Error(`T-Lattice violation: axis count must be in 1..${QCSP_GEN_EXT_MAX_AXES}, got ${rawAxes.length}`);
+    }
+
+    // Rule T-FibWord: F_50 == F_25 * L_25 with exact zero remainder
+    if (F_B * LUCAS_25_BIG !== F_A) {
+        throw new Error('T-FibWord basis violation: F_50 must equal F_25 * L_25 with zero remainder');
+    }
+
+    const seenNames = new Set();
+    const axisIndexByName = new Map();
+    const axes = rawAxes.map((ax, idx) => {
+        const axName = String(ax.name || `axis_${idx}`);
+        if (seenNames.has(axName)) {
+            throw new Error(`T-Lattice violation: duplicate axis name '${axName}'`);
+        }
+        seenNames.add(axName);
+        axisIndexByName.set(axName, idx);
+
+        let channels = ax.channels;
+        const topology = (ax.topology === 'periodic' || ax.periodic === true || ax.scale === 'angle')
+            ? 'periodic'
+            : 'linear';
+        const scale = ax.scale || 'discrete';
+        if (!Array.isArray(channels) || channels.length === 0) {
+            if (Array.isArray(ax.bounds) && ax.bounds.length === 2) {
+                const cnt = ax.count || 16;
+                channels = scale === 'glog'
+                    ? buildGoldenGloatChannels(axName, ax.bounds[0], ax.bounds[1], cnt)
+                    : buildLinearChannels(axName, ax.bounds[0], ax.bounds[1], cnt, { periodic: topology === 'periodic' });
+            } else if (Array.isArray(ax.values)) {
+                channels = buildDiscreteChannels(axName, ax.values);
+            }
+        }
+        if (!Array.isArray(channels) || channels.length < 1 || channels.length > QCSP_GEN_EXT_MAX_CHANNELS) {
+            throw new Error(`T-Lattice violation on '${axName}': channel count must be in 1..${QCSP_GEN_EXT_MAX_CHANNELS}`);
+        }
+        return {
+            ...ax,
+            name: axName,
+            topology,
+            scale,
+            bounds: Array.isArray(ax.bounds) ? [...ax.bounds] : null,
+            role: ax.role || (idx === 0 && axName === 'species' ? 'network' : 'param'),
+            band: ax.band || (idx === 0 && (axName === 'species' || ax.role === 'network') ? 'fixed' : 'sampled'),
+            featureKey: ax.featureKey || axName,
+            channels
+        };
+    });
+
+    const resolveAxisIdx = (ref) => {
+        if (typeof ref === 'number' && Number.isInteger(ref)) {
+            if (ref < 0 || ref >= axes.length) throw new Error(`Axis index out of range: ${ref}`);
+            return ref;
+        }
+        const idx = axisIndexByName.get(String(ref));
+        if (idx === undefined) throw new Error(`Unknown axis reference '${ref}'`);
+        return idx;
+    };
+
+    const rawConstraints = rawSpec.constraints || {};
+    const peers = Array.from({ length: axes.length }, () => []);
+    const peerEdges = [];
+    for (const edge of (rawConstraints.forbidEqual || [])) {
+        const u = resolveAxisIdx(edge[0]);
+        const v = resolveAxisIdx(edge[1]);
+        if (u === v) throw new Error(`T-PairKey-Canon violation: self-exclusion on axis '${axes[u].name}'`);
+        const a1 = Math.min(u, v);
+        const a2 = Math.max(u, v);
+        if (!peers[a1].includes(a2)) {
+            peers[a1].push(a2);
+            peers[a2].push(a1);
+            peerEdges.push([a1, a2]);
+        }
+    }
+
+    const forbidPairs = (rawConstraints.forbidPairs || []).map((fp) => {
+        const u = resolveAxisIdx(fp.a1);
+        const v = resolveAxisIdx(fp.a2);
+        if (u === v) throw new Error(`T-PairKey-Canon violation: self-pair on axis '${axes[u].name}'`);
+        const swap = u > v;
+        const a1 = swap ? v : u;
+        const c1 = swap ? (fp.c2 | 0) : (fp.c1 | 0);
+        const a2 = swap ? u : v;
+        const c2 = swap ? (fp.c1 | 0) : (fp.c2 | 0);
+        if (c1 < 0 || c1 >= axes[a1].channels.length || c2 < 0 || c2 >= axes[a2].channels.length) {
+            throw new Error(`T-Choice violation in forbid_pair (${a1}:${c1}, ${a2}:${c2})`);
+        }
+        return { a1, c1, a2, c2 };
+    });
+
+    const unaryPotentials = (rawConstraints.unaryPotentials || []).map((up) => {
+        const a = resolveAxisIdx(up.axis);
+        const c = up.ch | 0;
+        if (c < 0 || c >= axes[a].channels.length) {
+            throw new Error(`T-Choice violation in unary_bias (${a}:${c})`);
+        }
+        return { axis: a, ch: c, bias: Math.max(-64, Math.min(64, up.bias | 0)) };
+    });
+
+    const pairPotentials = (rawConstraints.pairPotentials || []).map((pp) => {
+        const u = resolveAxisIdx(pp.a1);
+        const v = resolveAxisIdx(pp.a2);
+        if (u === v) throw new Error(`T-PairKey-Canon violation: self-potential on axis '${axes[u].name}'`);
+        const swap = u > v;
+        const a1 = swap ? v : u;
+        const c1 = swap ? (pp.c2 | 0) : (pp.c1 | 0);
+        const a2 = swap ? u : v;
+        const c2 = swap ? (pp.c1 | 0) : (pp.c2 | 0);
+        if (c1 < 0 || c1 >= axes[a1].channels.length || c2 < 0 || c2 >= axes[a2].channels.length) {
+            throw new Error(`T-Choice violation in pair_bias (${a1}:${c1}, ${a2}:${c2})`);
+        }
+        return { a1, c1, a2, c2, bias: Math.max(-48, Math.min(48, pp.bias | 0)) };
+    });
+
+    const compileMaybeExpr = (x) => {
+        if (!x) return null;
+        if (typeof x === 'string') return compileExpression(x);
+        if (typeof x === 'object' && x.kind) return x;
+        return null;
+    };
+
+    const letBindings = (rawSpec.letBindings || []).map((lb) => ({
+        name: lb.name,
+        exprText: lb.exprText || '',
+        ast: lb.ast || compileExpression(lb.expr)
+    }));
+
+    const objectiveTerms = (rawSpec.objectiveTerms || []).map((ot) => ({
+        exprText: ot.exprText || '',
+        ast: ot.ast || compileExpression(ot.expr || ot)
+    }));
+
+    const invariants = (rawSpec.invariants || []).map((inv, idx) => ({
+        name: inv.name || `INV_${idx}`,
+        ast: inv.ast ? inv.ast : (typeof inv.expr === 'string' ? compileExpression(inv.expr) : null),
+        fn: typeof inv.fn === 'function' ? inv.fn : null
+    }));
+
+    const collars = (rawSpec.collars || []).map((col, idx) => ({
+        name: col.name || `COLLAR_${idx}`,
+        penalty: Number(col.penalty ?? 10),
+        ast: col.ast ? col.ast : (typeof col.expr === 'string' ? compileExpression(col.expr) : null),
+        fn: typeof col.fn === 'function' ? col.fn : null
+    }));
+
+    const maxChCount = Math.max(...axes.map((a) => a.channels.length));
+    const extendedCapacity = Boolean(
+        rawSpec.solverConfig?.extendedCapacity ||
+        axes.length > QCSP_GEN_MAX_AXES ||
+        maxChCount > 32
+    );
+
+    const solverConfig = {
+        wShear: 10,
+        wRecourse: 12,
+        maxPairAxes: Math.min(axes.length, 16),
+        ...rawSpec.solverConfig,
+        extendedCapacity
+    };
+
+    const verifiers = Array.isArray(rawSpec.verifiers) ? [...rawSpec.verifiers] : [];
+    if (peerEdges.length > 0 || forbidPairs.length > 0) {
+        if (!verifiers.some((v) => v.kind === 'csp_collision')) {
+            verifiers.unshift({ kind: 'csp_collision', args: [], opts: {} });
+        }
+    }
+
+    const phases = Array.isArray(rawSpec.phases) && rawSpec.phases.length > 0
+        ? rawSpec.phases.map((ph, i) => ({
+            name: ph.name || `Phase_${i}`,
+            steps: Math.max(1, ph.steps | 0),
+            minScore: Number.isFinite(ph.minScore) ? ph.minScore : -Infinity,
+            requireConfirmed: ph.requireConfirmed !== false,
+            evaluateOverride: ph.evaluateOverride || null
+        }))
+        : [{ name: 'MainSearch', steps: 20, minScore: -Infinity, requireConfirmed: true, evaluateOverride: null }];
+
+    const secondaryExpr = compileMaybeExpr(rawSpec.secondaryExpr);
+    const nicheExpr = compileMaybeExpr(rawSpec.nicheExpr);
+
+    // Pure self-contained evaluator synthesized directly from DSL expressions when `evaluate` is omitted
+    const userEvaluate = typeof rawSpec.evaluate === 'function' ? rawSpec.evaluate : null;
+    const evaluate = userEvaluate || ((cfg, ctx = {}) => {
+        const env = buildDslEnvironment(axes, ctx.choices, cfg, letBindings, {
+            step: ctx.step ?? 0,
+            phase: ctx.phase ?? 'MainSearch'
+        });
+        let primaryScore = 0;
+        for (let i = 0; i < objectiveTerms.length; i++) {
+            primaryScore += Number(evalCompiledExpr(objectiveTerms[i].ast, env)) || 0;
+        }
+        const secondaryScore = secondaryExpr ? (Number(evalCompiledExpr(secondaryExpr, env)) || 0) : 0;
+        const nicheSignature = nicheExpr ? String(evalCompiledExpr(nicheExpr, env)) : null;
+        return {
+            primaryScore,
+            secondaryScore,
+            collapsed: false,
+            nicheSignature,
+            telemetry: env
+        };
+    });
+
+    const ast = {
+        format: GOLDEN_PROCESS_SPEC_FORMAT,
+        kind: 'process',
+        name,
+        axes,
+        axisIndexByName,
+        maxChannelCount: maxChCount,
+        layoutMode: extendedCapacity ? 'extended64' : 'compact32',
+        extendedCapacity,
+        solverConfig,
+        baseConfig: { ...(rawSpec.baseConfig || {}) },
+        constraints: {
+            peers,
+            peerEdges,
+            forbidPairs,
+            unaryPotentials,
+            pairPotentials
+        },
+        letBindings,
+        objectiveTerms,
+        secondaryExpr,
+        nicheExpr,
+        invariants,
+        collars,
+        verifiers,
+        phases,
+        hasExternalCallbacks: Boolean(
+            userEvaluate ||
+            typeof rawSpec.nicheSignature === 'function' ||
+            invariants.some((x) => x.fn) ||
+            collars.some((x) => x.fn)
+        ),
+        evaluate,
+        nicheSignature: typeof rawSpec.nicheSignature === 'function' ? rawSpec.nicheSignature : null,
+        customVerifiers: rawSpec.customVerifiers || {}
+    };
+
+    return validateProcessAST(ast);
+}
+
+export function validateProcessAST(ast) {
+    if (!ast || ast.format !== GOLDEN_PROCESS_SPEC_FORMAT) {
+        throw new Error('Invalid GoldenProcessSpec AST format');
+    }
+    for (const [a1, a2] of ast.constraints.peerEdges) {
+        if (!(a1 >= 0 && a1 < a2 && a2 < ast.axes.length)) {
+            throw new Error(`T-PairKey-Canon static check failed for peer edge (${a1}, ${a2})`);
+        }
+    }
+    for (const fp of ast.constraints.forbidPairs) {
+        if (!(fp.a1 >= 0 && fp.a1 < fp.a2 && fp.a2 < ast.axes.length)) {
+            throw new Error(`T-PairKey-Canon static check failed for forbid_pair (${fp.a1}, ${fp.a2})`);
+        }
+    }
+    return ast;
+}
+
+/**
+ * Telescopic GoldenGloat Rung Refinement (`Escape Production E3`).
+ */
+export function zoomTelescopicProcess(spec, centerConfig, { zoomFactor = 0.30, channelCount = null } = {}) {
+    const zf = Math.max(0.05, Math.min(0.85, Number(zoomFactor) || 0.30));
+    let hitQuantFloor = false;
+
+    const zoomedAxes = spec.axes.map((ax) => {
+        if (!Array.isArray(ax.bounds) || ax.bounds.length !== 2 || ax.scale === 'discrete') {
+            return { ...ax, channels: ax.channels.map((c) => ({ ...c, patch: { ...c.patch } })) };
+        }
+        const [origLo, origHi] = ax.bounds;
+        const C = channelCount || ax.channels.length;
+        const centerVal = Number(centerConfig?.[ax.name] ?? ax.channels[Math.floor(C / 2)].numeric);
+
+        if (ax.scale === 'glog') {
+            const uOrigSpan = Math.abs(gLog(origHi) - gLog(origLo));
+            const uHalf = Math.max(GLOAT_DELTA_STEP * (C - 1), 0.5 * uOrigSpan * zf);
+            if (uHalf <= GLOAT_DELTA_STEP * (C - 1) * 1.02) {
+                hitQuantFloor = true;
+            }
+            const uCenter = gLog(Math.max(1e-6, centerVal));
+            const newLo = Math.max(origLo * 0.5, gExp(uCenter - uHalf));
+            const newHi = Math.min(origHi * 2.0, gExp(uCenter + uHalf));
+            return {
+                ...ax,
+                bounds: [newLo, newHi],
+                channels: buildGoldenGloatChannels(ax.name, newLo, newHi, C)
+            };
+        }
+
+        if (ax.topology === 'periodic') {
+            const period = Math.max(1e-6, origHi - origLo);
+            const halfSpan = Math.max(period * 1e-4, 0.5 * period * zf);
+            const channels = [];
+            for (let i = 0; i < C; i++) {
+                const rawV = (centerVal - halfSpan) + (2.0 * halfSpan * i) / Math.max(1, C - 1);
+                const wrapped = (((rawV - origLo) % period) + period) % period + origLo;
+                channels.push({
+                    label: `${ax.name}:${wrapped.toFixed(4)}`,
+                    numeric: wrapped,
+                    patch: { [ax.name]: wrapped }
+                });
+            }
+            return {
+                ...ax,
+                topology: 'linear',
+                scale: 'linear',
+                bounds: [centerVal - halfSpan, centerVal + halfSpan],
+                channels
+            };
+        }
+
+        const span = Math.max(1e-6, origHi - origLo);
+        const half = Math.max(span * 1e-4, 0.5 * span * zf);
+        const newLo = Math.max(origLo, centerVal - half);
+        const newHi = Math.min(origHi, centerVal + half);
+        return {
+            ...ax,
+            bounds: [newLo, newHi],
+            channels: buildLinearChannels(ax.name, newLo, newHi, C, { periodic: false })
+        };
+    });
+
+    const zoomedSpec = defineGoldenProcess({
+        ...spec,
+        name: `${spec.name}_zoom`,
+        axes: zoomedAxes,
+        evaluate: spec.hasExternalCallbacks ? spec.evaluate : undefined,
+        constraints: {
+            forbidEqual: spec.constraints.peerEdges,
+            forbidPairs: spec.constraints.forbidPairs,
+            unaryPotentials: spec.constraints.unaryPotentials,
+            pairPotentials: spec.constraints.pairPotentials
+        }
+    });
+    zoomedSpec.hitQuantizationFloor = hitQuantFloor;
+    return zoomedSpec;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Pure Domain-Free Kleene-3 Verification Oracle (`G_verify`)
+// ---------------------------------------------------------------------------
+
+export function evaluateProcessCspCollision(spec, choices) {
+    const { peers, peerEdges, forbidPairs } = spec.constraints;
+    let totalEnergy = 0n;
+    let conflictNodes = 0;
+
+    if (peerEdges.length > 0) {
+        const C = spec.maxChannelCount;
+        const fixedSlots = choices.map((ch, node) => ({ node, ch: ch | 0 }));
+        const board = evaluateBoardStateWords(spec.axes.length, C, peers, fixedSlots);
+        totalEnergy += board.totalCollisionEnergy;
+        conflictNodes += board.conflictNodes;
+    }
+
+    for (let i = 0; i < forbidPairs.length; i++) {
+        const fp = forbidPairs[i];
+        if ((choices[fp.a1] | 0) === fp.c1 && (choices[fp.a2] | 0) === fp.c2) {
+            const w = packStateWord(1, 0, 1);
+            totalEnergy += cellCollisionEnergy(w);
+            conflictNodes++;
+        }
+    }
+
+    return {
+        collisionEnergy: totalEnergy,
+        conflictNodes,
+        ok: totalEnergy === 0n && conflictNodes === 0
+    };
+}
+
+/**
+ * Evaluates general Kleene-3 obligations (`CONFIRMED` / `INCONCLUSIVE` / `REFUTED`)
+ * with zero domain-hardcoded verifier names.
+ */
+export function evaluateVerificationOracle(spec, choices, config, rawEval, { parityOk = true } = {}) {
+    let verdict = KLEENE3.CONFIRMED;
+    let softPenalty = 0;
+    const obligations = [];
+
+    const downgradeToInconclusive = (tag, pen = 8) => {
+        if (verdict !== KLEENE3.REFUTED) {
+            verdict = KLEENE3.INCONCLUSIVE;
+        }
+        softPenalty += Math.max(0, Number(pen) || 0);
+        obligations.push({ tag, status: KLEENE3.INCONCLUSIVE });
+    };
+
+    const refute = (tag) => {
+        verdict = KLEENE3.REFUTED;
+        obligations.push({ tag, status: KLEENE3.REFUTED });
+    };
+
+    if (!parityOk) {
+        refute('VO1_GPU_CPU_PARITY');
+    }
+    if (rawEval?.collapsed === true) {
+        refute('DOMAIN_COLLAPSE');
+    }
+
+    const env = buildDslEnvironment(
+        spec.axes,
+        choices,
+        config,
+        spec.letBindings || [],
+        rawEval?.telemetry || {}
+    );
+
+    // 1. General Algebraic Hard Invariants (`invariant name: <bool_expr>`) -> REFUTED when false
+    for (let i = 0; i < (spec.invariants || []).length; i++) {
+        const inv = spec.invariants[i];
+        const ok = inv.fn ? Boolean(inv.fn(env, choices, rawEval)) : Boolean(evalCompiledExpr(inv.ast, env));
+        if (!ok) refute(`INV_${inv.name}`);
+        else obligations.push({ tag: `INV_${inv.name}`, status: KLEENE3.CONFIRMED });
+    }
+
+    // 2. General Algebraic Collar Margins (`collar name penalty=P: <bool_expr>`) -> INCONCLUSIVE when false
+    for (let i = 0; i < (spec.collars || []).length; i++) {
+        const col = spec.collars[i];
+        const ok = col.fn ? Boolean(col.fn(env, choices, rawEval)) : Boolean(evalCompiledExpr(col.ast, env));
+        if (!ok) downgradeToInconclusive(`COLLAR_${col.name}`, col.penalty);
+        else obligations.push({ tag: `COLLAR_${col.name}`, status: KLEENE3.CONFIRMED });
+    }
+
+    // 3. Structural Solver & Stability Verifiers (`csp_collision`, `gpu_cpu_parity`, `attractor_stability`)
+    for (const v of spec.verifiers) {
+        if (v.kind === 'csp_collision') {
+            const csp = evaluateProcessCspCollision(spec, choices);
+            if (!csp.ok) refute('VO1_CSP_COLLISION');
+            else obligations.push({ tag: 'VO1_CSP_COLLISION', status: KLEENE3.CONFIRMED });
+        } else if (v.kind === 'gpu_cpu_parity') {
+            if (!parityOk) refute('VO1_GPU_CPU_PARITY');
+            else obligations.push({ tag: 'VO1_GPU_CPU_PARITY', status: KLEENE3.CONFIRMED });
+        } else if (v.kind === 'attractor_stability' && typeof spec.evaluate === 'function') {
+            const maxDrop = Number(v.opts?.maxDrop ?? v.args[0] ?? 28.0);
+            const pen = Number(v.opts?.penalty ?? 10);
+            const maxAxesCheck = Math.min(spec.axes.length, Number(v.opts?.maxAxes ?? 8));
+            const baseScore = Number(rawEval?.primaryScore ?? 0);
+            let worstDrop = 0;
+            let neighborCollapsed = false;
+
+            for (let a = 0; a < maxAxesCheck; a++) {
+                const ax = spec.axes[a];
+                const C = ax.channels.length;
+                if (C <= 1 || ax.locked === true || ax.band === 'fixed') continue;
+                const ch = choices[a] | 0;
+                const nbrs = [];
+                if (ax.topology === 'periodic') {
+                    nbrs.push((ch + 1) % C);
+                    if (C > 2) nbrs.push((ch + C - 1) % C);
+                } else {
+                    if (ch + 1 < C) nbrs.push(ch + 1);
+                    if (ch - 1 >= 0) nbrs.push(ch - 1);
+                }
+                for (const cn of nbrs) {
+                    const pert = [...choices];
+                    pert[a] = cn;
+                    const pertCfg = { ...spec.baseConfig };
+                    for (let p = 0; p < spec.axes.length; p++) {
+                        const pch = spec.axes[p].channels[pert[p]];
+                        if (pch?.patch) Object.assign(pertCfg, pch.patch);
+                    }
+                    const pertCsp = evaluateProcessCspCollision(spec, pert);
+                    if (!pertCsp.ok) {
+                        neighborCollapsed = true;
+                        break;
+                    }
+                    const pertRes = spec.evaluate(pertCfg, { choices: pert, isPerturbation: true });
+                    const pEnv = buildDslEnvironment(
+                        spec.axes,
+                        pert,
+                        pertCfg,
+                        spec.letBindings || [],
+                        pertRes?.telemetry || {}
+                    );
+                    const invFailed = (spec.invariants || []).some((inv) =>
+                        inv.fn ? !inv.fn(pEnv, pert, pertRes) : !evalCompiledExpr(inv.ast, pEnv)
+                    );
+                    const pCollapsed = invFailed || (typeof pertRes === 'number' ? false : Boolean(pertRes?.collapsed));
+                    const pScore = typeof pertRes === 'number' ? pertRes : Number(pertRes?.primaryScore ?? 0);
+                    if (pCollapsed) {
+                        neighborCollapsed = true;
+                        break;
+                    }
+                    const drop = baseScore - pScore;
+                    if (drop > worstDrop) worstDrop = drop;
+                }
+                if (neighborCollapsed) break;
+            }
+            if (neighborCollapsed) {
+                downgradeToInconclusive('VO7_CLIFF_NEIGHBOR_COLLAPSE', pen + 6);
+            } else if (worstDrop > maxDrop) {
+                downgradeToInconclusive('VO7_SHARP_RIDGE_DROP', pen);
+            } else {
+                obligations.push({ tag: 'VO7_ATTRACTOR_STABILITY', status: KLEENE3.CONFIRMED });
+            }
+        } else if (typeof v.check === 'function') {
+            const res = v.check(config, choices, rawEval);
+            const st = String(res?.verdict || KLEENE3.CONFIRMED).toUpperCase();
+            if (st === KLEENE3.REFUTED) refute(v.name || 'CUSTOM_REFUTED');
+            else if (st === KLEENE3.INCONCLUSIVE) downgradeToInconclusive(v.name || 'CUSTOM_INCONCLUSIVE', res?.penalty ?? 8);
+            else obligations.push({ tag: v.name || 'CUSTOM_CHECK', status: KLEENE3.CONFIRMED });
+        } else if (spec.customVerifiers && typeof spec.customVerifiers[v.kind] === 'function') {
+            const res = spec.customVerifiers[v.kind](config, choices, rawEval, v);
+            const st = String(res?.verdict || KLEENE3.CONFIRMED).toUpperCase();
+            if (st === KLEENE3.REFUTED) refute(v.kind);
+            else if (st === KLEENE3.INCONCLUSIVE) downgradeToInconclusive(v.kind, res?.penalty ?? 8);
+            else obligations.push({ tag: v.kind, status: KLEENE3.CONFIRMED });
+        }
+    }
+
+    const baseScore = Number(rawEval?.primaryScore ?? 0);
+    const adjustedScore = verdict === KLEENE3.REFUTED
+        ? Math.min(-50, baseScore - 50)
+        : (baseScore - softPenalty);
+
+    return {
+        verdict,
+        collapsed: verdict === KLEENE3.REFUTED,
+        adjustedScore,
+        softPenalty,
+        obligations
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Exact Brute-Force Ground-Truth Solver for Finite Process Certification
+// ---------------------------------------------------------------------------
+
+export function solveProcessExactBruteForce(spec, { maxStates = 100000 } = {}) {
+    const proc = spec.format === GOLDEN_PROCESS_SPEC_FORMAT ? spec : defineGoldenProcess(spec);
+    let totalStates = 1;
+    for (const ax of proc.axes) {
+        totalStates *= ax.channels.length;
+        if (totalStates > maxStates) {
+            throw new Error(`Lattice size exceeds exact brute-force cap (${maxStates})`);
+        }
+    }
+
+    const P = proc.axes.length;
+    const choices = new Array(P).fill(0);
+    let bestConfirmedScore = -Infinity;
+    let bestConfirmedStates = [];
+    let confirmedCount = 0;
+    let refutedCount = 0;
+    let inconclusiveCount = 0;
+
+    function dfs(axisIdx) {
+        if (axisIdx === P) {
+            const cfg = { ...proc.baseConfig };
+            for (let p = 0; p < P; p++) {
+                const ch = proc.axes[p].channels[choices[p]];
+                if (ch?.patch) Object.assign(cfg, ch.patch);
+            }
+            const raw = proc.evaluate(cfg, { choices: [...choices], step: 0, phase: 'ExactBruteForce' });
+            const cert = evaluateVerificationOracle(proc, choices, cfg, raw, { parityOk: true });
+            if (cert.verdict === KLEENE3.CONFIRMED) {
+                confirmedCount++;
+                if (cert.adjustedScore > bestConfirmedScore + 1e-9) {
+                    bestConfirmedScore = cert.adjustedScore;
+                    bestConfirmedStates = [{ choices: [...choices], config: cfg, score: cert.adjustedScore }];
+                } else if (Math.abs(cert.adjustedScore - bestConfirmedScore) <= 1e-9) {
+                    bestConfirmedStates.push({ choices: [...choices], config: cfg, score: cert.adjustedScore });
+                }
+            } else if (cert.verdict === KLEENE3.REFUTED) {
+                refutedCount++;
+            } else {
+                inconclusiveCount++;
+            }
+            return;
+        }
+        const C = proc.axes[axisIdx].channels.length;
+        for (let c = 0; c < C; c++) {
+            choices[axisIdx] = c;
+            dfs(axisIdx + 1);
+        }
+    }
+
+    dfs(0);
+    return {
+        totalStates,
+        confirmedCount,
+        refutedCount,
+        inconclusiveCount,
+        bestConfirmedScore,
+        bestConfirmedStates
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 6. Closed-Loop Verified Process Runner (`GoldenProcessRunner`)
+// ---------------------------------------------------------------------------
+
+export class GoldenProcessRunner {
+    constructor(spec, { device = null, seed = 1597, verifyGpuParityInline = false } = {}) {
+        this.spec = spec.format === GOLDEN_PROCESS_SPEC_FORMAT ? spec : defineGoldenProcess(spec);
+        this.device = device;
+        this.seed = seed >>> 0;
+        this.verifyGpuParityInline = Boolean(verifyGpuParityInline);
+
+        this.hypervisor = new GoldenQCSPHypervisor({
+            axes: this.spec.axes,
+            baseConfig: this.spec.baseConfig,
+            solverConfig: this.spec.solverConfig,
+            device: null,
+            seed: this.seed
+        });
+
+        this._imprintStaticPotentials();
+        this.parityChecks = 0;
+        this.parityMismatches = 0;
+        this.phaseHistory = [];
+    }
+
+    _imprintHardExclusions() {
+        const ext = this.hypervisor.extended;
+        const encPair = ext ? encodePairKey32 : encodePairKey24;
+        for (const [a1, a2] of this.spec.constraints.peerEdges) {
+            const minC = Math.min(this.spec.axes[a1].channels.length, this.spec.axes[a2].channels.length);
+            for (let c = 0; c < minC; c++) {
+                for (let tr = 0; tr < 4; tr++) {
+                    this.hypervisor._upsertHashTracked(encPair(a1, c, a2, c, tr), -48);
+                }
+            }
+        }
+        for (const fp of this.spec.constraints.forbidPairs) {
+            for (let tr = 0; tr < 4; tr++) {
+                const k = encPair(fp.a1, fp.c1, fp.a2, fp.c2, tr);
+                this.hypervisor._upsertHashTracked(k, -48);
+            }
+        }
+        if (this.hypervisor.gpuSolver) {
+            this.hypervisor.gpuSolver.markTableDirty();
+        }
+    }
+
+    _imprintStaticPotentials() {
+        const L = this.hypervisor.layout;
+        const ext = this.hypervisor.extended;
+        const encPair = ext ? encodePairKey32 : encodePairKey24;
+
+        for (const up of (this.spec.constraints.unaryPotentials || [])) {
+            this.hypervisor.table[L.offMarginal + up.axis * L.maxChannels + up.ch] = up.bias;
+        }
+        this._imprintHardExclusions();
+        for (const pp of this.spec.constraints.pairPotentials) {
+            for (let tr = 0; tr < 4; tr++) {
+                const k = encPair(pp.a1, pp.c1, pp.a2, pp.c2, tr);
+                this.hypervisor._upsertHashTracked(k, pp.bias);
+            }
+        }
+
+        if (this.spec.constraints.peerEdges.length > 0 || this.spec.constraints.forbidPairs.length > 0) {
+            const initCheck = evaluateProcessCspCollision(this.spec, this.hypervisor._curChoices);
+            if (!initCheck.ok) {
+                const repaired = this.hypervisor._synthesizePairwiseGibbs(
+                    this.hypervisor._curChoices,
+                    this.spec.axes.map((_, idx) => idx),
+                    null,
+                    { exploreBoost: 0 }
+                );
+                if (evaluateProcessCspCollision(this.spec, repaired).ok) {
+                    this.hypervisor._curChoices = repaired;
+                    this.hypervisor._prevChoices = [...repaired];
+                }
+            }
+        }
+    }
+
+    async initGPU(device = this.device) {
+        if (!device) return;
+        this.device = device;
+        await this.hypervisor.attachDevice(device);
+    }
+
+    destroy() {
+        this.hypervisor.destroy();
+    }
+
+    /**
+     * Synthesizes a domain-free candidate pool combining all 8 QCSP action classes with
+     * general product-lattice structural moves around the current incumbent and top confirmed
+     * attractor: full 1-axis channel sweeps (on compact lattices), 2-axis dihedral swaps
+     * (`swap(c_i, c_j)` on equal-cardinality axes), and coupled 2-axis lock shifts.
+     */
+    _buildLatticeCandidates({ anchorChoices = null, targetCount = 128 } = {}) {
+        const hv = this.hypervisor;
+        const cands = hv._generateCandidates({ anchorChoices, targetCount });
+        const seen = new Set(cands.map((c) => c.choices.join(',')));
+        const P = this.spec.axes.length;
+        const maxPool = hv.solverConfig.maxBatchCandidates | 0;
+
+        const base = cands[0] ? cands[0].choices : hv._curChoices;
+        const pushExtra = (choices, actionClass, strategyName) => {
+            if (cands.length >= maxPool) return false;
+            const clamped = hv._clampChoices(choices, null);
+            if (!evaluateProcessCspCollision(this.spec, clamped).ok) return false;
+            const key = clamped.join(',');
+            if (seen.has(key)) return false;
+            seen.add(key);
+            const diff = hv._findDominantDiff(base, clamped);
+            cands.push({
+                choices: clamped,
+                actionClass,
+                strategy: strategyName,
+                domAxis: diff.domAxis,
+                domCh: clamped[diff.domAxis] | 0,
+                dist: diff.dist,
+                visits: hv._visitCountFor(clamped),
+                altRecourseAct: 6
+            });
+            return true;
+        };
+
+        const anchors = [base];
+        if (hv.bestTrial?.choices && hv.bestTrial.choices.join(',') !== base.join(',')) {
+            anchors.unshift(hv.bestTrial.choices);
+        }
+
+        const movable = [];
+        let sumCh = 0;
+        for (let p = 0; p < P; p++) {
+            const C = this.spec.axes[p].channels.length;
+            if (C > 1 && !this.spec.axes[p].locked) {
+                movable.push(p);
+                sumCh += C;
+            }
+        }
+
+        for (const anc of anchors) {
+            // 1. Single-axis legal channel sweep (exact for compact lattices, multi-stride for high-D)
+            for (const p of movable) {
+                const C = this.spec.axes[p].channels.length;
+                if (sumCh <= 96 && C <= 16) {
+                    for (let c = 0; c < C; c++) {
+                        if (c === anc[p]) continue;
+                        const nxt = [...anc];
+                        nxt[p] = c;
+                        pushExtra(nxt, 1, 'local_step');
+                    }
+                } else {
+                    for (const step of [-2, -1, 1, 2]) {
+                        const nxt = [...anc];
+                        nxt[p] = anc[p] + step;
+                        pushExtra(nxt, 1, 'local_step');
+                    }
+                }
+            }
+
+            // 2. General 2-axis dihedral transpositions tau_{i,j} on equal-cardinality axes
+            if (movable.length >= 2 && movable.length <= 16) {
+                for (let i = 0; i < movable.length; i++) {
+                    const p1 = movable[i];
+                    const C1 = this.spec.axes[p1].channels.length;
+                    for (let j = i + 1; j < movable.length; j++) {
+                        const p2 = movable[j];
+                        if (this.spec.axes[p2].channels.length !== C1) continue;
+                        if (anc[p1] === anc[p2]) continue;
+                        const sw = [...anc];
+                        sw[p1] = anc[p2];
+                        sw[p2] = anc[p1];
+                        pushExtra(sw, 2, 'local_multi');
+                    }
+                }
+            }
+
+            // 3. Coupled 2-axis co-rotations / diagonal lock shifts on compact lattices
+            if (movable.length >= 2 && movable.length <= 10) {
+                for (let i = 0; i < movable.length; i++) {
+                    const p1 = movable[i];
+                    for (let j = i + 1; j < movable.length; j++) {
+                        const p2 = movable[j];
+                        for (const d1 of [-1, 1]) {
+                            for (const d2 of [-1, 1]) {
+                                const nxt = [...anc];
+                                nxt[p1] = anc[p1] + d1;
+                                nxt[p2] = anc[p2] + d2;
+                                pushExtra(nxt, 2, 'local_multi');
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return cands;
+    }
+
+    _selectBatchFromEvaluated(cands, ev, batchSize, meta) {
+        const hv = this.hypervisor;
+        const proposals = hv._pickDiverseTopK(cands, ev, batchSize, {
+            baseConfig: this.spec.baseConfig,
+            metaProfile: meta
+        });
+        if (batchSize >= 3) {
+            const pickedKeys = new Set(proposals.map((pr) => pr.choices.join(',')));
+            let bestUnvisitedIdx = -1;
+            let bestUnvisitedScore = -2000000000;
+            for (let i = 0; i < cands.length; i++) {
+                const c = cands[i];
+                const key = c.choices.join(',');
+                if (pickedKeys.has(key) || hv._visitCounts.has(key)) continue;
+                if (!evaluateProcessCspCollision(this.spec, c.choices).ok) continue;
+                if (ev.scores[i] > bestUnvisitedScore) {
+                    bestUnvisitedScore = ev.scores[i];
+                    bestUnvisitedIdx = i;
+                }
+            }
+            if (bestUnvisitedIdx >= 0) {
+                const hasUnvisitedLocal = proposals.some((pr) => !hv._visitCounts.has(pr.choices.join(',')));
+                if (!hasUnvisitedLocal) {
+                    proposals[proposals.length - 1] = hv._buildProposalFromCandidate(
+                        cands[bestUnvisitedIdx],
+                        ev,
+                        bestUnvisitedIdx,
+                        { baseConfig: this.spec.baseConfig, metaProfile: meta }
+                    );
+                }
+            }
+        }
+        return proposals;
+    }
+
+    _evaluateSingleProposal(proposal, phase, stepIdx, { parityOk = true } = {}) {
+        const evalFn = phase.evaluateOverride || this.spec.evaluate;
+        let raw = { primaryScore: 0, secondaryScore: 0, collapsed: false, telemetry: {} };
+        if (typeof evalFn === 'function') {
+            const out = evalFn(proposal.config, {
+                choices: proposal.choices,
+                phase: phase.name,
+                step: stepIdx,
+                proposal
+            });
+            if (typeof out === 'number') {
+                raw = { primaryScore: out, secondaryScore: 0, collapsed: false, telemetry: {} };
+            } else if (out && typeof out === 'object') {
+                raw = {
+                    primaryScore: Number(out.primaryScore ?? out.score ?? 0),
+                    secondaryScore: Number(out.secondaryScore ?? 0),
+                    collapsed: Boolean(out.collapsed),
+                    telemetry: out.telemetry || {},
+                    nicheSignature: out.nicheSignature ?? null
+                };
+            }
+        }
+
+        const cert = evaluateVerificationOracle(
+            this.spec,
+            proposal.choices,
+            proposal.config,
+            raw,
+            { parityOk }
+        );
+
+        const nicheSig = raw.nicheSignature ||
+            (typeof this.spec.nicheSignature === 'function'
+                ? this.spec.nicheSignature(proposal.config, raw, proposal.choices)
+                : null);
+
+        return {
+            proposal,
+            primaryScore: cert.adjustedScore,
+            rawScore: raw.primaryScore,
+            secondaryScore: raw.secondaryScore,
+            collapsed: cert.collapsed,
+            certVerdict: cert.verdict,
+            nicheSignature: nicheSig,
+            obligations: cert.obligations,
+            telemetry: { ...raw.telemetry, certVerdict: cert.verdict, softPenalty: cert.softPenalty }
+        };
+    }
+
+    runSync({ batchSize = 4, totalStepsOverride = null } = {}) {
+        const phases = totalStepsOverride !== null
+            ? [{ ...this.spec.phases[0], steps: totalStepsOverride }]
+            : this.spec.phases;
+
+        let anchorChoices = null;
+        let globalStep = 0;
+
+        for (let pi = 0; pi < phases.length; pi++) {
+            const ph = phases[pi];
+            let phaseConfirmedAttractor = null;
+
+            for (let s = 0; s < ph.steps; s++) {
+                const hv = this.hypervisor;
+                const meta = hv._selectMetaProfile();
+                const wExp = hv._effectiveExploreWeight(meta, { isBatch: batchSize >= 2 });
+                const axisMetaWords = hv._axisMetaFor(null);
+                const cands = this._buildLatticeCandidates({
+                    anchorChoices,
+                    targetCount: Math.max(64, batchSize * 16)
+                });
+                const stayEval = hv.cpuSolver.evaluateCandidatesSync([cands[0]], {
+                    numAxes: this.spec.axes.length,
+                    curRegime: hv._curRegime,
+                    prevAction: hv._lastActionClass,
+                    stayRefVal: 0,
+                    wExploreOverride: wExp,
+                    axisMetaWords
+                });
+                const ev = hv.cpuSolver.evaluateCandidatesSync(cands, {
+                    numAxes: this.spec.axes.length,
+                    curRegime: hv._curRegime,
+                    prevAction: hv._lastActionClass,
+                    stayRefVal: stayEval.immVals[0],
+                    wExploreOverride: wExp,
+                    axisMetaWords
+                });
+                const proposals = this._selectBatchFromEvaluated(cands, ev, batchSize, meta);
+                const outcomes = proposals.map((pr) => this._evaluateSingleProposal(pr, ph, globalStep, { parityOk: true }));
+                hv.recordBatchOutcomes(outcomes);
+                this._imprintHardExclusions();
+                globalStep++;
+
+                for (const out of outcomes) {
+                    if (
+                        out.certVerdict === KLEENE3.CONFIRMED &&
+                        !out.collapsed &&
+                        out.primaryScore >= ph.minScore &&
+                        (!phaseConfirmedAttractor || out.primaryScore > phaseConfirmedAttractor.primaryScore)
+                    ) {
+                        phaseConfirmedAttractor = {
+                            choices: [...out.proposal.choices],
+                            config: { ...out.proposal.config },
+                            primaryScore: out.primaryScore,
+                            rawScore: out.rawScore,
+                            nicheSignature: out.nicheSignature,
+                            step: globalStep
+                        };
+                    }
+                }
+                anchorChoices = null;
+            }
+
+            this.phaseHistory.push({
+                phase: ph.name,
+                converged: ph.requireConfirmed ? Boolean(phaseConfirmedAttractor) : true,
+                attractor: phaseConfirmedAttractor
+            });
+
+            if (phaseConfirmedAttractor) {
+                anchorChoices = phaseConfirmedAttractor.choices;
+            }
+        }
+
+        return this.getSummary();
+    }
+
+    async runGPU({ batchSize = 4, targetCount = 128, totalStepsOverride = null } = {}) {
+        if (this.device && !this.hypervisor.gpuSolver) {
+            await this.initGPU(this.device);
+        }
+        const phases = totalStepsOverride !== null
+            ? [{ ...this.spec.phases[0], steps: totalStepsOverride }]
+            : this.spec.phases;
+
+        let anchorChoices = null;
+        let globalStep = 0;
+
+        for (let pi = 0; pi < phases.length; pi++) {
+            const ph = phases[pi];
+            let phaseConfirmedAttractor = null;
+
+            for (let s = 0; s < ph.steps; s++) {
+                const hv = this.hypervisor;
+                const meta = hv._selectMetaProfile();
+                const wExp = hv._effectiveExploreWeight(meta, { isBatch: batchSize >= 2 });
+                const axisMetaWords = hv._axisMetaFor(null);
+                const cands = this._buildLatticeCandidates({
+                    anchorChoices,
+                    targetCount: Math.max(targetCount, batchSize * 16)
+                });
+                const solver = hv.gpuSolver || hv.cpuSolver;
+                const stayEval = await solver.evaluateCandidates([cands[0]], {
+                    numAxes: this.spec.axes.length,
+                    curRegime: hv._curRegime,
+                    prevAction: hv._lastActionClass,
+                    stayRefVal: 0,
+                    wExploreOverride: wExp,
+                    axisMetaWords
+                });
+                const evalOpts = {
+                    numAxes: this.spec.axes.length,
+                    curRegime: hv._curRegime,
+                    prevAction: hv._lastActionClass,
+                    stayRefVal: stayEval.immVals[0],
+                    wExploreOverride: wExp,
+                    axisMetaWords
+                };
+                const ev = await solver.evaluateCandidates(cands, evalOpts);
+
+                let parityOk = true;
+                if (this.verifyGpuParityInline && hv.gpuSolver) {
+                    const cpuEv = hv.cpuSolver.evaluateCandidatesSync(cands, evalOpts);
+                    this.parityChecks++;
+                    for (let i = 0; i < cands.length; i++) {
+                        if (
+                            ev.scores[i] !== cpuEv.scores[i] ||
+                            ev.immVals[i] !== cpuEv.immVals[i] ||
+                            ev.recVals[i] !== cpuEv.recVals[i] ||
+                            ev.novVals[i] !== cpuEv.novVals[i]
+                        ) {
+                            this.parityMismatches++;
+                            parityOk = false;
+                            break;
+                        }
+                    }
+                }
+
+                const proposals = this._selectBatchFromEvaluated(cands, ev, batchSize, meta);
+                const outcomes = proposals.map((pr) => this._evaluateSingleProposal(pr, ph, globalStep, { parityOk }));
+                hv.recordBatchOutcomes(outcomes);
+                this._imprintHardExclusions();
+                globalStep++;
+
+                for (const out of outcomes) {
+                    if (
+                        out.certVerdict === KLEENE3.CONFIRMED &&
+                        !out.collapsed &&
+                        out.primaryScore >= ph.minScore &&
+                        (!phaseConfirmedAttractor || out.primaryScore > phaseConfirmedAttractor.primaryScore)
+                    ) {
+                        phaseConfirmedAttractor = {
+                            choices: [...out.proposal.choices],
+                            config: { ...out.proposal.config },
+                            primaryScore: out.primaryScore,
+                            rawScore: out.rawScore,
+                            nicheSignature: out.nicheSignature,
+                            step: globalStep
+                        };
+                    }
+                }
+                anchorChoices = null;
+            }
+
+            this.phaseHistory.push({
+                phase: ph.name,
+                converged: ph.requireConfirmed ? Boolean(phaseConfirmedAttractor) : true,
+                attractor: phaseConfirmedAttractor
+            });
+
+            if (phaseConfirmedAttractor) {
+                anchorChoices = phaseConfirmedAttractor.choices;
+            }
+        }
+
+        return this.getSummary();
+    }
+
+    getSummary() {
+        const checksum = this.hypervisor.extended
+            ? computeExtendedQcspChecksum(this.hypervisor.table)
+            : computeGeneralQcspChecksum(this.hypervisor.table);
+        return {
+            processName: this.spec.name,
+            layoutMode: this.spec.layoutMode,
+            numAxes: this.spec.axes.length,
+            hasExternalCallbacks: this.spec.hasExternalCallbacks,
+            trialsSeen: this.hypervisor.trialRows.length,
+            bestConfirmed: this.hypervisor.bestTrial,
+            eliteBank: this.hypervisor.eliteBank,
+            stratifiedFlora: this.hypervisor.getStratifiedFlora(),
+            phaseHistory: this.phaseHistory,
+            parityChecks: this.parityChecks,
+            parityMismatches: this.parityMismatches,
+            checksum
+        };
+    }
+}
+
+export async function runTelescopicProcessGPU(spec, {
+    device = null,
+    stages = 3,
+    stepsPerStage = 14,
+    batchSize = 4,
+    zoomFactor = 0.32,
+    seed = 1597
+} = {}) {
+    let curSpec = spec.format === GOLDEN_PROCESS_SPEC_FORMAT ? spec : defineGoldenProcess(spec);
+    const stageReports = [];
+    let bestOverall = null;
+
+    for (let st = 0; st < stages; st++) {
+        const runner = new GoldenProcessRunner(curSpec, {
+            device,
+            seed: (seed + st * 987) >>> 0,
+            verifyGpuParityInline: st === 0 && Boolean(device)
+        });
+        if (device) await runner.initGPU(device);
+        const summary = await runner.runGPU({ batchSize, totalStepsOverride: stepsPerStage });
+        runner.destroy();
+
+        const stageBest = summary.bestConfirmed;
+        if (stageBest && (!bestOverall || stageBest.primaryScore > bestOverall.primaryScore)) {
+            bestOverall = stageBest;
+        }
+        stageReports.push({
+            stage: st,
+            boundsSnapshot: curSpec.axes.map((a) => ({ name: a.name, bounds: a.bounds })),
+            bestScore: stageBest ? stageBest.primaryScore : null,
+            bestConfig: stageBest ? stageBest.config : null,
+            checksum: summary.checksum,
+            parityMismatches: summary.parityMismatches
+        });
+
+        if (!bestOverall || st + 1 >= stages) break;
+        const nextSpec = zoomTelescopicProcess(curSpec, bestOverall.config, { zoomFactor });
+        curSpec = nextSpec;
+        if (nextSpec.hitQuantizationFloor) break;
+    }
+
+    return {
+        bestConfirmed: bestOverall,
+        stageReports
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Self-Contained Multi-Turn Game Grammar, Exact Minimax Solver & GPU Runner
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalizes a multi-turn deterministic/adversarial `game` specification.
+ */
+export function defineGoldenGame(rawGame) {
+    if (!rawGame || !Array.isArray(rawGame.stateVars) || rawGame.stateVars.length === 0) {
+        throw new Error('defineGoldenGame requires at least one state variable');
+    }
+    if (!Array.isArray(rawGame.axes) || rawGame.axes.length === 0) {
+        throw new Error('defineGoldenGame requires at least one player action axis');
+    }
+
+    const actionSpec = defineGoldenProcess({
+        name: `${rawGame.name}_ActionLattice`,
+        axes: rawGame.axes,
+        constraints: rawGame.constraints || {},
+        letBindings: rawGame.letBindings || [],
+        objectiveTerms: rawGame.objectiveTerms || [],
+        invariants: rawGame.invariants || [],
+        collars: rawGame.collars || []
+    });
+
+    // Enumerate joint discrete action tuples when <= 64 for Escape E2 composite action lifting
+    const actionAxes = actionSpec.axes;
+    let totalActionTuples = 1;
+    for (const ax of actionAxes) totalActionTuples *= ax.channels.length;
+    if (totalActionTuples > QCSP_GEN_EXT_MAX_CHANNELS) {
+        throw new Error(`Composite action count (${totalActionTuples}) exceeds 64; factor into stages`);
+    }
+
+    const jointActions = [];
+    const curCh = new Array(actionAxes.length).fill(0);
+    function enumActions(idx) {
+        if (idx === actionAxes.length) {
+            const patch = {};
+            for (let i = 0; i < actionAxes.length; i++) {
+                const cObj = actionAxes[i].channels[curCh[i]];
+                if (cObj?.patch) Object.assign(patch, cObj.patch);
+            }
+            jointActions.push({
+                index: jointActions.length,
+                actionChoices: [...curCh],
+                patch
+            });
+            return;
+        }
+        for (let c = 0; c < actionAxes[idx].channels.length; c++) {
+            curCh[idx] = c;
+            enumActions(idx + 1);
+        }
+    }
+    enumActions(0);
+
+    const stateVars = rawGame.stateVars.map((sv) => ({
+        name: sv.name,
+        init: sv.init | 0,
+        min: sv.min | 0,
+        max: sv.max | 0,
+        span: (sv.max | 0) - (sv.min | 0) + 1
+    }));
+
+    return {
+        format: GOLDEN_GAME_SPEC_FORMAT,
+        kind: 'game',
+        name: rawGame.name || 'GoldenGame',
+        solverConfig: rawGame.solverConfig || {},
+        stateVars,
+        maxTurns: Math.max(1, rawGame.maxTurns | 0),
+        opponentPolicy: rawGame.opponentPolicy || 'optimal',
+        actionAxes,
+        jointActions,
+        letBindings: actionSpec.letBindings,
+        objectiveTerms: actionSpec.objectiveTerms,
+        invariants: actionSpec.invariants,
+        transitions: (rawGame.transitions || []).map((t) => ({
+            stateName: t.stateName,
+            ast: t.ast || compileExpression(t.expr)
+        })),
+        terminalWinExpr: typeof rawGame.terminalWinExpr === 'string'
+            ? compileExpression(rawGame.terminalWinExpr)
+            : (rawGame.terminalWinExpr || null),
+        terminalLossExpr: typeof rawGame.terminalLossExpr === 'string'
+            ? compileExpression(rawGame.terminalLossExpr)
+            : (rawGame.terminalLossExpr || null),
+        hasExternalCallbacks: false
+    };
+}
+
+export function stepGoldenGameMove(gameSpec, stateObj, jointActionIdx) {
+    const act = gameSpec.jointActions[jointActionIdx];
+    if (!act) return { legal: false, nextState: { ...stateObj }, terminalWin: false, terminalLoss: false, stepScore: -60 };
+
+    const env = buildDslEnvironment(
+        gameSpec.actionAxes,
+        act.actionChoices,
+        act.patch,
+        gameSpec.letBindings,
+        { ...stateObj }
+    );
+
+    for (let i = 0; i < gameSpec.invariants.length; i++) {
+        const inv = gameSpec.invariants[i];
+        if (!evalCompiledExpr(inv.ast, env)) {
+            return { legal: false, nextState: { ...stateObj }, terminalWin: false, terminalLoss: false, stepScore: -60 };
+        }
+    }
+
+    const nextState = { ...stateObj };
+    for (let i = 0; i < gameSpec.transitions.length; i++) {
+        const tr = gameSpec.transitions[i];
+        nextState[tr.stateName] = Math.trunc(Number(evalCompiledExpr(tr.ast, env)) || 0);
+    }
+    for (const sv of gameSpec.stateVars) {
+        if (nextState[sv.name] < sv.min || nextState[sv.name] > sv.max) {
+            return { legal: false, nextState: { ...stateObj }, terminalWin: false, terminalLoss: false, stepScore: -60 };
+        }
+    }
+
+    const terminalWin = gameSpec.terminalWinExpr ? Boolean(evalCompiledExpr(gameSpec.terminalWinExpr, env)) : false;
+    const terminalLoss = gameSpec.terminalLossExpr ? Boolean(evalCompiledExpr(gameSpec.terminalLossExpr, env)) : false;
+    let stepScore = 0;
+    for (let i = 0; i < gameSpec.objectiveTerms.length; i++) {
+        stepScore += Number(evalCompiledExpr(gameSpec.objectiveTerms[i].ast, env)) || 0;
+    }
+
+    return {
+        legal: true,
+        nextState,
+        terminalWin,
+        terminalLoss,
+        stepScore
+    };
+}
+
+/**
+ * Exact Retrograde / Memoized Minimax Solver over any finite `GoldenGame` AST.
+ * Certifies exact winning (`+1`, N-position) vs cold losing (`-1`, P-position) states
+ * and supplies an exact unexploitable adversary without any game-specific code.
+ */
+export function solveGameMinimaxExact(gameSpec) {
+    const memo = new Map();
+    const visiting = new Set();
+
+    const stateKey = (st) => gameSpec.stateVars.map((sv) => st[sv.name]).join(',');
+
+    function solveState(st, depthLeft = 64) {
+        const key = stateKey(st);
+        if (memo.has(key)) return memo.get(key);
+        if (depthLeft <= 0 || visiting.has(key)) {
+            return { value: 0, winningMoves: [], legalMoves: [] };
+        }
+        visiting.add(key);
+
+        const legalMoves = [];
+        const winningMoves = [];
+        let bestVal = -1;
+
+        for (let m = 0; m < gameSpec.jointActions.length; m++) {
+            const step = stepGoldenGameMove(gameSpec, st, m);
+            if (!step.legal) continue;
+            legalMoves.push(m);
+
+            let moveVal = 0;
+            if (step.terminalWin && !step.terminalLoss) {
+                moveVal = 1;
+            } else if (step.terminalLoss) {
+                moveVal = -1;
+            } else {
+                const opp = solveState(step.nextState, depthLeft - 1);
+                moveVal = -opp.value;
+            }
+
+            if (moveVal === 1) winningMoves.push(m);
+            if (moveVal > bestVal) bestVal = moveVal;
+        }
+
+        visiting.delete(key);
+        const res = {
+            value: legalMoves.length === 0 ? -1 : bestVal,
+            winningMoves,
+            legalMoves
+        };
+        memo.set(key, res);
+        return res;
+    }
+
+    // Enumerate all reachable/declared states
+    const svs = gameSpec.stateVars;
+    let totalStates = 1;
+    for (const sv of svs) totalStates *= sv.span;
+    const pPositions = [];
+    const nPositions = [];
+
+    if (totalStates <= 20000) {
+        const cur = {};
+        function walk(idx) {
+            if (idx === svs.length) {
+                const info = solveState(cur, gameSpec.maxTurns * 2 + 4);
+                if (info.value === -1) pPositions.push({ ...cur });
+                else if (info.value === 1) nPositions.push({ ...cur, winningMoves: info.winningMoves });
+                return;
+            }
+            const sv = svs[idx];
+            for (let v = sv.min; v <= sv.max; v++) {
+                cur[sv.name] = v;
+                walk(idx + 1);
+            }
+        }
+        walk(0);
+    }
+
+    return {
+        solveState,
+        memo,
+        pPositions,
+        nPositions
+    };
+}
+
+/**
+ * Compiles a `GoldenGame` onto `GoldenQCSPHypervisor` + `GoldenQCSPSolverWebGPU` using
+ * Chinese-Remainder-Theorem (`% 63, % 61, % 59`) fixed syndrome axes + composite action axis (`E2`),
+ * learning purely from played game outcomes (`+100` win / `-100` loss, zero minimax hints to QCSP).
+ */
+export class GoldenGameRunner {
+    constructor(gameSpec, { device = null, seed = 1597 } = {}) {
+        this.game = gameSpec.format === GOLDEN_GAME_SPEC_FORMAT ? gameSpec : defineGoldenGame(gameSpec);
+        this.device = device;
+        this.seed = seed >>> 0;
+        this.rng = new GoldenIntRNG(this.seed);
+        this.minimax = this.game.opponentPolicy === 'optimal' ? solveGameMinimaxExact(this.game) : null;
+
+        let totalStates = 1;
+        for (const sv of this.game.stateVars) totalStates *= sv.span;
+        this._totalStates = totalStates;
+
+        // Build state-syndrome axes (`locked=true`) + composite player move axis (`sampled`):
+        //   - totalStates <= 64   : 1 exact bijective state axis (1 pair total -> zero dilution)
+        //   - totalStates <= 4096 : 2 radix-64 state axes + mod-61 parity axis
+        //   - totalStates >  4096 : 3 pairwise-coprime CRT syndrome axes (% 63, % 61, % 59 -> 226,737 states)
+        const qcspAxes = [];
+        if (totalStates <= QCSP_GEN_EXT_MAX_CHANNELS) {
+            this._stateEncoding = 'bijective64';
+            qcspAxes.push({
+                name: '__state_bijective',
+                locked: true,
+                band: 'fixed',
+                role: 'param',
+                channels: Array.from({ length: totalStates }, (_, c) => ({
+                    label: `s:${c}`,
+                    numeric: c,
+                    patch: {}
+                }))
+            });
+        } else if (totalStates <= 4096) {
+            this._stateEncoding = 'radix64_crt';
+            for (const [nm, cnt] of [['__state_lo64', 64], ['__state_hi64', 64], ['__state_mod61', 61]]) {
+                qcspAxes.push({
+                    name: nm,
+                    locked: true,
+                    band: 'fixed',
+                    role: 'param',
+                    channels: Array.from({ length: cnt }, (_, c) => ({ label: `${nm}:${c}`, numeric: c, patch: {} }))
+                });
+            }
+        } else {
+            this._stateEncoding = 'crt_63_61_59';
+            for (const mod of [63, 61, 59]) {
+                qcspAxes.push({
+                    name: `__crt_${mod}`,
+                    locked: true,
+                    band: 'fixed',
+                    role: 'param',
+                    channels: Array.from({ length: mod }, (_, c) => ({ label: `r${mod}:${c}`, numeric: c, patch: {} }))
+                });
+            }
+        }
+
+        this._stateAxisCount = qcspAxes.length;
+        this._moveAxisIdx = qcspAxes.length;
+        qcspAxes.push({
+            name: 'joint_move',
+            locked: false,
+            band: 'sampled',
+            role: 'param',
+            channels: this.game.jointActions.map((ja) => ({
+                label: `move_${ja.index}`,
+                numeric: ja.index,
+                patch: { ...ja.patch, __jointMoveIdx: ja.index }
+            }))
+        });
+
+        this.hypervisor = new GoldenQCSPHypervisor({
+            axes: qcspAxes,
+            solverConfig: {
+                ...this.game.solverConfig,
+                extendedCapacity: true,
+                wMarginal: 0,
+                wRegime: 0,
+                wAction: 0,
+                wShear: 0,
+                wPair: this.game.solverConfig?.wPair ?? 32,
+                wRecourse: this.game.solverConfig?.wRecourse ?? 8,
+                wExplore: this.game.solverConfig?.wExplore ?? 18,
+                maxPairAxes: qcspAxes.length
+            },
+            device: null,
+            seed: this.seed
+        });
+    }
+
+    async initGPU(device = this.device) {
+        if (!device) return;
+        this.device = device;
+        await this.hypervisor.attachDevice(device);
+    }
+
+    destroy() {
+        this.hypervisor.destroy();
+    }
+
+    _encodeJointStateIndex(st) {
+        let idx = 0;
+        for (const sv of this.game.stateVars) {
+            const off = Math.max(0, Math.min(sv.span - 1, (st[sv.name] | 0) - sv.min));
+            idx = idx * sv.span + off;
+        }
+        return idx >>> 0;
+    }
+
+    _encodeStatePrefix(st) {
+        const jIdx = this._encodeJointStateIndex(st);
+        const baseChoices = new Array(this.hypervisor.axes.length).fill(0);
+        if (this._stateEncoding === 'bijective64') {
+            baseChoices[0] = jIdx;
+        } else if (this._stateEncoding === 'radix64_crt') {
+            baseChoices[0] = jIdx & 63;
+            baseChoices[1] = (jIdx >>> 6) & 63;
+            baseChoices[2] = jIdx % 61;
+        } else {
+            baseChoices[0] = jIdx % 63;
+            baseChoices[1] = jIdx % 61;
+            baseChoices[2] = jIdx % 59;
+        }
+        return baseChoices;
+    }
+
+    _readLearnedStateMoveQ(st, moveIdx) {
+        const pref = this._encodeStatePrefix(st);
+        const tbl = this.hypervisor.table;
+        let sum = 0;
+        for (let sa = 0; sa < this._stateAxisCount; sa++) {
+            const pk = encodePairKey32(sa, pref[sa], this._moveAxisIdx, moveIdx, 0);
+            sum += lookupExtendedHashBiasJS(tbl, pk);
+        }
+        return sum / Math.max(1, this._stateAxisCount);
+    }
+
+    _updateStateMovePairQ(choices, moveIdx, targetQ, blendNum = 10) {
+        const tbl = this.hypervisor.table;
+        const bNum = Math.max(1, Math.min(16, blendNum | 0));
+        const tgt = Math.max(-48, Math.min(48, Math.round(targetQ)));
+        for (let sa = 0; sa < this._stateAxisCount; sa++) {
+            const sVal = choices[sa] & 63;
+            for (let tr = 0; tr < 4; tr++) {
+                const pk = encodePairKey32(sa, sVal, this._moveAxisIdx, moveIdx, tr);
+                const prev = lookupExtendedHashBiasJS(tbl, pk);
+                const next = bNum >= 16
+                    ? tgt
+                    : Math.trunc((prev * (16 - bNum) + tgt * bNum) / 16);
+                this.hypervisor._upsertHashTracked(pk, Math.max(-48, Math.min(48, next)));
+            }
+        }
+    }
+
+    _buildStateCandidates(st, { visitBoost = true } = {}) {
+        const baseChoices = this._encodeStatePrefix(st);
+        const cands = [];
+        for (let m = 0; m < this.game.jointActions.length; m++) {
+            const step = stepGoldenGameMove(this.game, st, m);
+            if (!step.legal) continue;
+            const ch = [...baseChoices];
+            ch[this._moveAxisIdx] = m;
+            const exactVisits = visitBoost ? (this.hypervisor._visitCounts.get(ch.join(',')) || 0) : 0;
+            cands.push({
+                moveIdx: m,
+                stepInfo: step,
+                choices: ch,
+                actionClass: 1,
+                strategy: 'local_step',
+                domAxis: this._moveAxisIdx,
+                domCh: m,
+                dist: 1,
+                visits: exactVisits,
+                altRecourseAct: 4
+            });
+        }
+        return cands;
+    }
+
+    _chooseOpponentMove(st) {
+        if (this.minimax) {
+            const info = this.minimax.solveState(st, this.game.maxTurns * 2 + 4);
+            if (info.winningMoves.length > 0) {
+                return info.winningMoves[this.rng.nextMod(info.winningMoves.length)];
+            }
+            if (info.legalMoves.length > 0) {
+                return info.legalMoves[this.rng.nextMod(info.legalMoves.length)];
+            }
+            return -1;
+        }
+        const legal = [];
+        let bestGreedy = -1;
+        let bestGreedyScore = -Infinity;
+        for (let m = 0; m < this.game.jointActions.length; m++) {
+            const step = stepGoldenGameMove(this.game, st, m);
+            if (!step.legal) continue;
+            legal.push(m);
+            const sc = step.terminalWin ? 1e6 : (step.terminalLoss ? -1e6 : step.stepScore);
+            if (sc > bestGreedyScore) {
+                bestGreedyScore = sc;
+                bestGreedy = m;
+            }
+        }
+        if (legal.length === 0) return -1;
+        return this.game.opponentPolicy === 'greedy'
+            ? bestGreedy
+            : legal[this.rng.nextMod(legal.length)];
+    }
+
+    _attenuateForRuleShift() {
+        const tbl = this.hypervisor.table;
+        this.hypervisor._hashEpoch = (this.hypervisor._hashEpoch + 1) & 0xFFFF;
+        const ep = this.hypervisor._hashEpoch;
+        for (const idx of [...this.hypervisor._activeHashSlots]) {
+            const curK = tbl[idx] >>> 0;
+            if (curK === 0) continue;
+            const b = ((tbl[idx + 1] >>> 0) & 255) - 128;
+            const nb = Math.trunc(b / 8);
+            tbl[idx + 1] = (((ep << 8) | ((nb + 128) & 255)) >>> 0) | 0;
+            if (nb === 0) this.hypervisor._activeHashSlots.delete(idx);
+        }
+        this.hypervisor._visitCounts.clear();
+        this.hypervisor._tabooCounts.clear();
+        if (this.hypervisor.gpuSolver) {
+            this.hypervisor.gpuSolver.markTableDirty();
+        }
+    }
+
+    async selectMoveGPU(st, { greedy = false, epsilonPermille = 150, wExploreOverride = null } = {}) {
+        const cands = this._buildStateCandidates(st, { visitBoost: !greedy });
+        if (cands.length === 0) return null;
+
+        if (!greedy && this.rng.nextMod(1000) < epsilonPermille) {
+            return cands[this.rng.nextMod(cands.length)];
+        }
+
+        const solver = this.hypervisor.gpuSolver || this.hypervisor.cpuSolver;
+        const axisMetaWords = this.hypervisor._axisMetaFor(null);
+        const effWExplore = greedy
+            ? 0
+            : (wExploreOverride !== null ? wExploreOverride : Math.max(20, this.hypervisor.solverConfig.wExplore | 0));
+        const ev = await solver.evaluateCandidates(cands, {
+            numAxes: this.hypervisor.axes.length,
+            curRegime: this.hypervisor._curRegime,
+            prevAction: this.hypervisor._lastActionClass,
+            stayRefVal: 0,
+            wExploreOverride: effWExplore,
+            axisMetaWords
+        });
+
+        let bestI = 0;
+        let bestSc = -2000000000;
+        for (let i = 0; i < cands.length; i++) {
+            const jitter = greedy ? 0 : (this.rng.nextMod(3) - 1);
+            const sc = ev.scores[i] + jitter;
+            if (sc > bestSc) {
+                bestSc = sc;
+                bestI = i;
+            }
+        }
+        return {
+            ...cands[bestI],
+            qcspScore: ev.scores[bestI],
+            predictedImm: ev.immVals[bestI]
+        };
+    }
+
+    /**
+     * Trains QCSP purely by self-tuning episode rollouts from `startStates` (zero minimax hints to QCSP).
+     * Uses online Tier-3 `(state, move)` PairKey32 Bellman + Monte-Carlo backup evaluated on Metal WebGPU,
+     * with automatic TD-surprise attenuation when trusted winning moves suddenly invert.
+     */
+    async trainEpisodesGPU({
+        episodes = 120,
+        startStates = null,
+        gameOverride = null,
+        resetForRegimeShift = false
+    } = {}) {
+        if (gameOverride) {
+            this.game = gameOverride.format === GOLDEN_GAME_SPEC_FORMAT ? gameOverride : defineGoldenGame(gameOverride);
+            this.minimax = this.game.opponentPolicy === 'optimal' ? solveGameMinimaxExact(this.game) : null;
+            if (resetForRegimeShift) {
+                this._attenuateForRuleShift();
+            }
+        }
+        if (this.device && !this.hypervisor.gpuSolver) {
+            await this.initGPU(this.device);
+        }
+
+        const defaultStart = {};
+        for (const sv of this.game.stateVars) defaultStart[sv.name] = sv.init;
+        const starts = Array.isArray(startStates) && startStates.length > 0 ? startStates : [defaultStart];
+
+        let wins = 0;
+        let losses = 0;
+        let shockCount = 0;
+        let autoShifted = false;
+        const baseWPair = this.hypervisor.solverConfig.wPair | 0;
+
+        for (let ep = 0; ep < episodes; ep++) {
+            let curState = { ...starts[ep % starts.length] };
+            const trajectory = [];
+            let outcomeScore = 0;
+            const prog = ep / Math.max(1, episodes);
+            const epsPermille = Math.max(30, Math.round(320 * (1.0 - 0.88 * prog)));
+            const wExpEp = Math.max(10, Math.round(baseWPair * 2.1 * (1.0 - 0.78 * prog)));
+
+            for (let turn = 0; turn < this.game.maxTurns; turn++) {
+                const picked = await this.selectMoveGPU(curState, {
+                    greedy: false,
+                    epsilonPermille: epsPermille,
+                    wExploreOverride: wExpEp
+                });
+                if (!picked) {
+                    outcomeScore = -100;
+                    losses++;
+                    break;
+                }
+
+                if (picked.stepInfo.terminalWin && !picked.stepInfo.terminalLoss) {
+                    trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: 48, nextPlayerState: null });
+                    outcomeScore = 100;
+                    wins++;
+                    break;
+                }
+                if (picked.stepInfo.terminalLoss) {
+                    trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: -48, nextPlayerState: null });
+                    outcomeScore = -100;
+                    losses++;
+                    break;
+                }
+
+                const afterPlayer = picked.stepInfo.nextState;
+                const oppMove = this._chooseOpponentMove(afterPlayer);
+                if (oppMove < 0) {
+                    trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: 48, nextPlayerState: null });
+                    outcomeScore = 100;
+                    wins++;
+                    break;
+                }
+                const oppStep = stepGoldenGameMove(this.game, afterPlayer, oppMove);
+                if (oppStep.terminalWin && !oppStep.terminalLoss) {
+                    trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: -48, nextPlayerState: null });
+                    outcomeScore = -100;
+                    losses++;
+                    break;
+                }
+                if (oppStep.terminalLoss) {
+                    trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: 48, nextPlayerState: null });
+                    outcomeScore = 100;
+                    wins++;
+                    break;
+                }
+                trajectory.push({ ...picked, fromState: { ...curState }, exactTerminalQ: null, nextPlayerState: { ...oppStep.nextState } });
+                curState = oppStep.nextState;
+            }
+
+            // Backward Bellman + Monte-Carlo backup strictly over QCSP's own Tier-3 PairKey32 table
+            let disc = 1.0;
+            for (let i = trajectory.length - 1; i >= 0; i--) {
+                const trStep = trajectory[i];
+                const prevQ = this._readLearnedStateMoveQ(trStep.fromState, trStep.moveIdx);
+                const vKey = trStep.choices.join(',');
+                this.hypervisor._visitCounts.set(vKey, (this.hypervisor._visitCounts.get(vKey) || 0) + 1);
+
+                let appliedTarget = 0;
+                if (trStep.exactTerminalQ !== null) {
+                    appliedTarget = trStep.exactTerminalQ;
+                    this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, 16);
+                } else {
+                    const nextCands = this._buildStateCandidates(trStep.nextPlayerState, { visitBoost: false });
+                    let maxNextQ = -48;
+                    if (nextCands.length > 0) {
+                        for (const nc of nextCands) {
+                            const q = this._readLearnedStateMoveQ(trStep.nextPlayerState, nc.moveIdx);
+                            if (q > maxNextQ) maxNextQ = q;
+                        }
+                    }
+                    appliedTarget = Math.round(0.96 * maxNextQ);
+                    this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, 12);
+                }
+
+                // Self-detect sudden rule inversion from extreme negative TD surprise
+                if (!autoShifted && !resetForRegimeShift && prevQ >= 24 && appliedTarget <= -36) {
+                    shockCount++;
+                    if (shockCount >= 2) {
+                        this._attenuateForRuleShift();
+                        this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, 16);
+                        autoShifted = true;
+                    }
+                }
+                disc *= 0.92;
+            }
+            if (this.hypervisor.gpuSolver) {
+                this.hypervisor.gpuSolver.markTableDirty();
+            }
+        }
+
+        return { episodes, wins, losses, winRate: wins / Math.max(1, episodes), autoShifted };
+    }
+
+    /**
+     * Evaluates deterministic greedy QCSP play from a given `startState` against the opponent.
+     */
+    async playGreedyGameGPU(startState) {
+        let curState = { ...startState };
+        const trace = [];
+        for (let turn = 0; turn < this.game.maxTurns; turn++) {
+            const picked = await this.selectMoveGPU(curState, { greedy: true, epsilonPermille: 0 });
+            if (!picked) {
+                return { won: false, trace };
+            }
+            trace.push({
+                actor: 'qcsp',
+                from: { ...curState },
+                move: this.game.jointActions[picked.moveIdx].patch,
+                to: { ...picked.stepInfo.nextState }
+            });
+            if (picked.stepInfo.terminalWin && !picked.stepInfo.terminalLoss) {
+                return { won: true, trace };
+            }
+            if (picked.stepInfo.terminalLoss) {
+                return { won: false, trace };
+            }
+            const oppMove = this._chooseOpponentMove(picked.stepInfo.nextState);
+            if (oppMove < 0) {
+                return { won: true, trace };
+            }
+            const oppStep = stepGoldenGameMove(this.game, picked.stepInfo.nextState, oppMove);
+            trace.push({
+                actor: 'opponent',
+                from: { ...picked.stepInfo.nextState },
+                move: this.game.jointActions[oppMove].patch,
+                to: { ...oppStep.nextState }
+            });
+            if (oppStep.terminalWin && !oppStep.terminalLoss) {
+                return { won: false, trace };
+            }
+            if (oppStep.terminalLoss) {
+                return { won: true, trace };
+            }
+            curState = oppStep.nextState;
+        }
+        return { won: false, trace };
+    }
+}

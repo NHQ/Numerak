@@ -4,13 +4,12 @@
  *
  * Tests `GoldenQCSPSolverWebGPU` and `GoldenQCSPHypervisor` directly on general numerical
  * optimization and continuous tandem neural control (zero Go dependency, zero prescribed rules):
- *   Gate 1: Bit-Exact Metal GPU vs CPU Parity (0 mismatches), Throughput & Zero-Drop Hash Serialization
- *   Gate 2: Direct Numerical 6-Axis Non-Stationary Optimization with Abrupt Full Direction Reversal
- *           & Deceptive Sink-to-Climb Barrier (QCSP RL vs Legacy GoldenDLHypervisor vs Random)
- *   Gate 3: Continuous Tandem RL Alongside Two Live Competing Pure-Integer Models + Weight Banks
- *           Across 3 Regime Shifts (Linear -> Nonlinear -> Inverted Polarity): Autonomous Parameter
- *           Reversal & Autonomous Network/Weight-Bank Switching
- *   Gate 4: Drop-In Compatibility with Standard DL Hypervisor Axes & Lossless Gen 24 Checkpoint Decode
+ *   1. Bit-Exact Metal GPU vs CPU Parity, Throughput & Zero-Drop Hash Serialization
+ *   2. Direct Numerical 6-Axis Non-Stationary Optimization with Abrupt Full Direction Reversal
+ *      & Deceptive Sink-to-Climb Barrier (QCSP RL vs Legacy GoldenDLHypervisor vs Random)
+ *   3. Continuous Tandem RL Alongside Two Live Competing Pure-Integer Models + Weight Banks
+ *      Across 3 Regime Shifts (Linear -> Nonlinear -> Inverted Polarity)
+ *   4. Drop-In Compatibility with Standard DL Hypervisor Axes & Lossless Checkpoint Decode
  *
  * Usage:
  *   node tests/webgpu/golden_qcsp_general_solver_test.js
@@ -92,7 +91,7 @@ function evalNonStationaryGoldenObjective(cfg, step) {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers: Live Pure-Integer Competing Models for Continuous Tandem RL (Gate 3)
+// Helpers: Live Pure-Integer Competing Models for Continuous Tandem RL
 // ---------------------------------------------------------------------------
 
 /**
@@ -328,9 +327,9 @@ async function main() {
     const device = runtime.device;
 
     // -------------------------------------------------------------------------
-    // Gate 1: Bit-Exact Metal GPU vs CPU Parity, Throughput & Zero-Drop Hash Reload
+    // 1. Bit-Exact Metal GPU vs CPU Parity, Throughput & Zero-Drop Hash Reload
     // -------------------------------------------------------------------------
-    console.log('=== Gate 1: Bit-Exact GPU vs CPU Parity, Throughput & Zero-Drop Hash Serialization ===');
+    console.log('=== 1. Bit-Exact GPU vs CPU Parity, Throughput & Zero-Drop Hash Serialization ===');
     const axes6 = makeNumerical6Axes();
     const hvParity = new GoldenQCSPHypervisor({ axes: axes6, seed: 1597 });
     await hvParity.attachDevice(device);
@@ -412,9 +411,9 @@ async function main() {
     reloaded.destroy();
 
     // -------------------------------------------------------------------------
-    // Gate 2: Direct Numerical Non-Stationary Optimization & Abrupt Direction Reversal
+    // 2. Direct Numerical Non-Stationary Optimization & Abrupt Direction Reversal
     // -------------------------------------------------------------------------
-    console.log('\n=== Gate 2: Direct Numerical 6-Axis Non-Stationary Optimization & Mid-Run Full Reversal ===');
+    console.log('\n=== 2. Direct Numerical 6-Axis Non-Stationary Optimization & Mid-Run Full Reversal ===');
     const numSeeds = 5;
     const totalSteps = 80;
     const batchK = 4;
@@ -520,9 +519,9 @@ async function main() {
     assert.ok(stats.qcsp.reversals > 0 && stats.qcsp.jumps > 0, 'QCSP must autonomously invoke reversals and dramatic jumps');
 
     // -------------------------------------------------------------------------
-    // Gate 3: Continuous Tandem RL Alongside Live Competing Models + Weight Banks
+    // 3. Continuous Tandem RL Alongside Live Competing Models + Weight Banks
     // -------------------------------------------------------------------------
-    console.log('\n=== Gate 3: Continuous Tandem RL (Competing Networks + Weight Banks Across 3 Regime Shifts) ===');
+    console.log('\n=== 3. Continuous Tandem RL (Competing Networks + Weight Banks Across 3 Regime Shifts) ===');
     const tandemAxes = makeTandemControlAxes();
 
     async function runTandemController(mode, seed) {
@@ -650,9 +649,9 @@ async function main() {
     assert.ok(qSwitches > 0, 'Tandem QCSP must autonomously exercise weight-bank / polarity switches');
 
     // -------------------------------------------------------------------------
-    // Gate 4: Drop-In Standard DL Hypervisor Axes & Lossless Gen 24 Checkpoint Check
+    // 4. Drop-In Standard DL Hypervisor Axes & Lossless Checkpoint Check
     // -------------------------------------------------------------------------
-    console.log('\n=== Gate 4: Drop-In DL Hypervisor Axes & Gen 24 Lossless Hash Check ===');
+    console.log('\n=== 4. Drop-In DL Hypervisor Axes & Lossless Hash Check ===');
     const dlAxes = [
         ...makeStandardOptimAxes({
             includeArchitecture: [
@@ -677,7 +676,7 @@ async function main() {
         console.log(`  Primary Go QCSP Checkpoint Decode: Gen ${g24.meta?.generation} [${g24.checksum}] (${g24.weightStats?.nonZeroWeights} active patterns, table=${dec.shapeTable.length}) -> OK`);
     }
 
-    console.log('\nALL GENERAL GPU QCSP SOLVER & SELF-TUNING RL HYPERVISOR GATES PASSED.');
+    console.log('\nALL GENERAL GPU QCSP SOLVER & SELF-TUNING RL HYPERVISOR TESTS PASSED.');
 }
 
 main().catch((err) => {
