@@ -5,7 +5,7 @@
 import { NumerakEngineV2 } from './engine_v2.js';
 import { processRegistry } from './engine/ProcessRegistry.js';
 import { getOrInitRuntime, runtime as defaultRuntime } from './runtime_init.js';
-export { NumerakMathAPI } from './math_api.js';
+export { NumerakMathAPI, GloatTensor } from './math_api.js';
 export { getOrInitRuntime, initWebGPU, runtime } from './runtime_init.js';
 export {
     FIB_I32,
@@ -173,6 +173,8 @@ export {
     GLOG_Q12_TWO,
     GLOG_Q12_256,
     GLOG_Q12_4096,
+    GLOG_Q12_GAMMA_PHI,
+    GLOG_Q12_STIRLING_PHI,
     WGSL_MWN_GLOG_ARITH,
     glogQ12JS,
     gexpQ12JS,
@@ -181,7 +183,14 @@ export {
     glogDivI32JS,
     goldenExpPhi256GlogJS,
     goldenExpPhi256PrepJS,
-    goldenExpPhi256FastJS
+    goldenExpPhi256FastJS,
+    elogQ12JS,
+    eexpQ12JS,
+    hlogQ12JS,
+    hexpQ12JS,
+    flogQ12JS,
+    fexpQ12JS,
+    factLogQ12JS
 } from './engine/wgsl_libs/mwn_glog_arith.js';
 export {
     GoldenDLHypervisor,
