@@ -1,12 +1,14 @@
 /**
- * GoldenNeuralQCSPBridge.js — DSL v3 Stage-2 Closed-Loop WebGPU Neural <-> qCSP <-> Kleene-3 Bridge
- * for Morphogenetic and Metamorphic Geometries in Golden Manifold Tori ($T^2$).
+ * GoldenNeuralQCSPBridge.js — Domain-Agnostic DSL v3 Stage-2 Closed-Loop WebGPU
+ * Neural <-> qCSP <-> Kleene-3 Bridge for Arbitrary Finite-Lattice & Manifold Specs.
  *
  * Connects:
  *   1. `GoldenASTTokenizer` (canonical de Bruijn AST + factored gloat16 `385/386` tokens + involutive `relIdx`)
  *   2. `GoldenBidirectionalTransformerWebGPU` (GPU structural encoder priming `GoldenQCSPHypervisor` unary marginals)
  *   3. `GoldenCausalASTGenerator` (`GoldenCausalTransformerWebGPU` `mulMode: 'gloat16_uniform'` + `A+(G+)` masked GPU rollouts)
  *   4. `GoldenProcessRunner` / `GoldenQCSPHypervisor` verified strictly under `KLEENE3` (`CONFIRMED` elites feed continuous GPU updates)
+ *
+ * Note: Botanical-specific `createMetamorphicTorusSpec` now lives in `BotanicalProcessSpecs.js`.
  */
 
 import { GLOAT16_UNIFORM_252 } from '../codec/GoldenGloat.js';
@@ -16,12 +18,6 @@ import {
   evaluateVerificationOracle,
   validateSpecPositiveCapabilities
 } from './GoldenProcessSpec.js';
-import {
-  LATENT_NAMES_6,
-  mapBotanicalLatent6ToChannels40,
-  evalToroidalBotanicalSpecimen,
-  createBotanicalMorphogenesisSpec
-} from './BotanicalProcessSpecs.js';
 import { QCSP_BIAS_CLAMP_FIB10 } from './GoldenQCSPSolver.js';
 import {
   GoldenBidirectionalTransformerWebGPU
@@ -33,72 +29,98 @@ import {
 } from './GoldenASTTokenizer.js';
 
 /**
- * Builds a multi-stage metamorphic Golden Torus trajectory spec (`T^2` latent transition
- * from `startLatent6` to `targetLatent6`) enforcing continuous inclusion, stele curvature,
- * and collar invariants at every intermediate morph phase.
+ * Domain-agnostic builder for a multi-phase latent trajectory transition spec
+ * (`startLatent` -> `targetLatent`) wrapping any base `GoldenProcessSpec` while
+ * preserving its hard `invariants` and `collars` at every intermediate stage.
  */
-export function createMetamorphicTorusSpec({
-  name = 'MetamorphicGoldenTorusTransition',
-  startLatent6 = [0.22, 0.30, 0.25, 0.20, 0.28, 0.32],
-  targetLatent6 = [0.78, 0.72, 0.80, 0.68, 0.74, 0.82],
-  channelsPerAxis = 24,
+export function createLatentTransitionSpec({
+  name = 'LatentTransitionProcess',
+  baseSpec,
+  latentNames = null,
+  startLatent = [],
+  targetLatent = [],
   stepsPerPhase = 8,
-  numPhases = 3
+  numPhases = 3,
+  phasePrefix = 'Transition_Stage',
+  minScore = 60,
+  defaultCoord = 0.5,
+  alignBaseScore = 34,
+  alignSlope = 42,
+  baseScoreWeight = 0.72,
+  maxScore = 120,
+  solverConfig = null,
+  verifiers = null,
+  evaluateBase = null
 } = {}) {
-  const baseSpec = createBotanicalMorphogenesisSpec({ mode: 'latent6d', channelsPerAxis, stepsPerPhase });
-  const { invariants, collars, axes: axes6 } = baseSpec;
-  const cnt = axes6[0]?.channels?.length ?? 24;
-
-  const phases = [];
+  if (!baseSpec || !Array.isArray(baseSpec.axes) || baseSpec.axes.length === 0) {
+    throw new Error('createLatentTransitionSpec requires a baseSpec with non-empty axes');
+  }
+  const axes = baseSpec.axes;
+  const names = Array.isArray(latentNames) && latentNames.length > 0
+    ? latentNames
+    : axes.map((a) => a.name);
+  const dim = names.length;
+  const maxCh = axes.reduce((m, a) => Math.max(m, a?.channels?.length ?? 0), 0);
   const totalPhases = Math.max(2, numPhases | 0);
+  const phases = [];
   for (let p = 0; p < totalPhases; p++) {
-    const fracNum = p + 1;
     phases.push({
-      name: `Metamorph_Stage_${fracNum}_of_${totalPhases}`,
+      name: `${phasePrefix}_${p + 1}_of_${totalPhases}`,
       steps: stepsPerPhase,
-      minScore: 60,
+      minScore,
       requireConfirmed: true
     });
+  }
+  const evalFn = typeof evaluateBase === 'function' ? evaluateBase : baseSpec.evaluate;
+  if (typeof evalFn !== 'function') {
+    throw new Error('createLatentTransitionSpec requires evaluateBase or baseSpec.evaluate');
   }
 
   return defineGoldenProcess({
     name,
-    axes: axes6,
+    axes,
     solverConfig: {
-      extendedCapacity: cnt > 32,
+      extendedCapacity: axes.length > 16 || maxCh > 32,
       wShear: 12,
       wRecourse: 14,
-      maxPairAxes: 6,
-      maxShearAxes: 6,
-      maxBatchCandidates: 160
+      maxPairAxes: Math.min(dim, 16),
+      maxShearAxes: Math.min(dim, 16),
+      maxBatchCandidates: 160,
+      ...(solverConfig || {})
     },
-    invariants,
-    collars,
-    verifiers: [{ kind: 'gpu_cpu_parity', args: [], opts: {} }],
+    constraints: baseSpec.constraints
+      ? {
+          forbidEqual: baseSpec.constraints.peerEdges || [],
+          forbidPairs: baseSpec.constraints.forbidPairs || [],
+          unaryPotentials: baseSpec.constraints.unaryPotentials || [],
+          pairPotentials: baseSpec.constraints.pairPotentials || []
+        }
+      : {},
+    invariants: baseSpec.invariants || [],
+    collars: baseSpec.collars || [],
+    verifiers: Array.isArray(verifiers) ? verifiers : [{ kind: 'gpu_cpu_parity', args: [], opts: {} }],
     phases,
     evaluate: (cfg, ctx = {}) => {
-      const z6 = LATENT_NAMES_6.map((k) => Number(cfg[k] ?? 0.45));
-      const ch40 = mapBotanicalLatent6ToChannels40(z6);
-      const baseEval = evalToroidalBotanicalSpecimen(ch40, { targetStage: ctx.phase || null });
-
-      // Smooth metamorphic harmonic interpolation guidance toward intermediate target latent
+      const z = names.map((k) => Number(cfg[k] ?? defaultCoord));
+      const baseEval = evalFn(cfg, ctx, z) || { primaryScore: 0 };
       const phaseIdx = Math.max(0, phases.findIndex((ph) => ph.name === ctx.phase));
       const alpha = (phaseIdx + 1) / totalPhases;
       let distSq = 0;
-      for (let i = 0; i < 6; i++) {
-        const expected = startLatent6[i] + alpha * (targetLatent6[i] - startLatent6[i]);
-        const d = z6[i] - expected;
+      for (let i = 0; i < dim; i++) {
+        const s0 = Number(startLatent[i] ?? defaultCoord);
+        const s1 = Number(targetLatent[i] ?? defaultCoord);
+        const d = z[i] - (s0 + alpha * (s1 - s0));
         distSq += d * d;
       }
-      const morphAlignScore = Math.max(0, 34 - distSq * 42);
+      const alignScore = Math.max(0, alignBaseScore - distSq * alignSlope);
       const rawScore = Number.isFinite(baseEval.primaryScore) ? baseEval.primaryScore : 0;
       return {
         ...baseEval,
-        primaryScore: Math.max(0, Math.min(120, rawScore * 0.72 + morphAlignScore)),
+        primaryScore: Math.max(0, Math.min(maxScore, rawScore * baseScoreWeight + alignScore)),
         telemetry: {
           ...(baseEval.telemetry || {}),
-          morphAlpha: alpha,
-          morphAlignScore
+          transitionAlpha: alpha,
+          transitionAlignScore: alignScore
         }
       };
     }

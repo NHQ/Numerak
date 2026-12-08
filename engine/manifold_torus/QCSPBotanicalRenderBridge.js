@@ -21,11 +21,11 @@ import { GoldenProcessRunner } from '../../deep_learning/GoldenProcessSpec.js';
 import {
   LATENT_NAMES_6,
   mapBotanicalLatent6ToChannels40,
-  createBotanicalMorphogenesisSpec
+  createBotanicalMorphogenesisSpec,
+  createMetamorphicTorusSpec
 } from '../../deep_learning/BotanicalProcessSpecs.js';
 import {
-  GoldenNeuralQCSPBridge,
-  createMetamorphicTorusSpec
+  GoldenNeuralQCSPBridge
 } from '../../deep_learning/GoldenNeuralQCSPBridge.js';
 import {
   decodeChannels40ToOrganDag,

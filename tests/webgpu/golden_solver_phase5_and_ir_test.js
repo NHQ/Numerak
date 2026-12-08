@@ -8,7 +8,14 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getOrInitRuntime } from '../../runtime_init.js';
+import {
+    POSITIVE_CAPABILITIES as SHARED_CAPS,
+    KLEENE3 as SHARED_KLEENE3
+} from '../../deep_learning/GoldenCapabilities.js';
 import {
     createGoldenPRNG,
     gloatLogAddSub252,
@@ -46,10 +53,20 @@ import {
 } from '../../deep_learning/GoldenQCSPSolver.js';
 import {
     defineGoldenProcess,
+    GoldenProcessRunner,
+    QCSP_TUNABLE_SOLVER_AXES,
+    QcspSelfTuningController,
+    POSITIVE_CAPABILITIES,
     KLEENE3
 } from '../../deep_learning/GoldenProcessSpec.js';
 import {
+    createLatentTransitionSpec
+} from '../../deep_learning/GoldenNeuralQCSPBridge.js';
+import {
     GOLDEN_SOLVER_IR_FORMAT,
+    SOLVER_IR_CAPABILITIES,
+    POSITIVE_CAPABILITIES as IR_CAPS,
+    KLEENE3 as IR_KLEENE3,
     createSolverIR,
     validateSolverIR,
     flattenSolverIR,
@@ -859,7 +876,138 @@ async function main() {
     assert.ok(rngFpga.nextInt(2) >= 0);
 
     console.log(`[PASS] Suite 8: GoldenSolverIR v3 (DIMACS, 8-bit adder miter UNSAT=${rEquiv.wallMs}ms / bug SAT=${rBug.wallMs}ms, Verilog, Sinz AMO+PB, FPGA GPU=${rFpgaGpu.wallMs}ms, StateWord, CRT, Dixon KCL=${JSON.stringify(rKcl.telemetry.formatted)}, v2 lift, Kleene-3, SHA-256 Lingo seal=${sealed.sha256.slice(0, 12)}...)`);
-    console.log('\nALL 8 PHASE-5 & GOLDENSOLVERIR V3 SUITES PASSED.');
+
+    // -----------------------------------------------------------------------
+    // Suite 9: Domain-Agnostic Extraction, Neutral Aliases & 12-Axis Autotune
+    // -----------------------------------------------------------------------
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const bridgeSrc = fs.readFileSync(path.resolve(testDir, '../../deep_learning/GoldenNeuralQCSPBridge.js'), 'utf8');
+    const irSrc = fs.readFileSync(path.resolve(testDir, '../../deep_learning/GoldenSolverIR.js'), 'utf8');
+    assert.ok(
+        !/from\s+['"][^'"]*BotanicalProcessSpecs\.js['"]/.test(bridgeSrc),
+        'GoldenNeuralQCSPBridge.js must not import BotanicalProcessSpecs.js'
+    );
+    assert.ok(
+        !/from\s+['"][^'"]*(?:GoldenProcessSpec|BotanicalProcessSpecs)\.js['"]/.test(irSrc),
+        'GoldenSolverIR.js must not statically import GoldenProcessSpec.js or BotanicalProcessSpecs.js'
+    );
+
+    // Canonical zero-dependency identity across GoldenCapabilities, GoldenProcessSpec, GoldenSolverIR
+    assert.strictEqual(POSITIVE_CAPABILITIES, SHARED_CAPS);
+    assert.strictEqual(IR_CAPS, SHARED_CAPS);
+    assert.strictEqual(KLEENE3, SHARED_KLEENE3);
+    assert.strictEqual(IR_KLEENE3, SHARED_KLEENE3);
+    assert.equal(SOLVER_IR_CAPABILITIES.SELF_TUNING_META_QCSP, SHARED_CAPS.SELF_TUNING_META_QCSP);
+
+    // Domain-neutral aliases on GoldenQCSPHypervisor (nicheBank, getStratifiedNiches, fixedRootIdx, role='root', nicheCount)
+    const rootAxes = [
+        { name: 'topology_mode', role: 'root', channels: Array.from({ length: 4 }, (_, c) => ({ numeric: c, patch: { topology_mode: c } })) },
+        { name: 'phase_a', topology: 'periodic', channels: Array.from({ length: 8 }, (_, c) => ({ numeric: c, patch: { phase_a: c } })) },
+        { name: 'phase_b', topology: 'periodic', channels: Array.from({ length: 8 }, (_, c) => ({ numeric: c, patch: { phase_b: c } })) }
+    ];
+    const hvNeutral = new GoldenQCSPHypervisor({ axes: rootAxes, solverConfig: { wAction: 21 }, seed: 77 });
+    assert.equal(hvNeutral.axes[0].band, 'fixed');
+    assert.strictEqual(hvNeutral.nicheBank, hvNeutral.floraBank);
+    const pCpu = hvNeutral.propose({ fixedRootIdx: 2 });
+    assert.equal(pCpu.choices[0], 2);
+    const bCpu = hvNeutral.proposeBatch(3, { fixedRootIdx: 1 });
+    assert.ok(bCpu.every((pr) => pr.choices[0] === 1));
+    await hvNeutral.attachDevice(device);
+    const pGpu = await hvNeutral.proposeGPU({ fixedRootIdx: 3, targetCount: 32 });
+    assert.equal(pGpu.choices[0], 3);
+    const bGpu = await hvNeutral.proposeBatchGPU(3, { fixedRootIdx: 0, targetCount: 32 });
+    assert.ok(bGpu.every((pr) => pr.choices[0] === 0));
+    const rep = hvNeutral.recordOutcome(pCpu, { primaryScore: 88, certVerdict: KLEENE3.CONFIRMED, nicheSignature: 'mode_2' });
+    assert.equal(rep.nicheCount, 1);
+    assert.equal(rep.floraCount, 1);
+    assert.equal(hvNeutral.getStratifiedNiches().length, 1);
+
+    // fromState accepts domain-neutral state.nicheBank + preserves upstream a3bfdbd 12-axis pin override & device
+    assert.equal(QCSP_TUNABLE_SOLVER_AXES.length, 12);
+    assert.ok(QCSP_TUNABLE_SOLVER_AXES.includes('maxPairAxes'));
+    const exportedNeutral = JSON.parse(JSON.stringify(hvNeutral.exportState()));
+    const renamedNicheState = { ...exportedNeutral, nicheBank: exportedNeutral.floraBank };
+    delete renamedNicheState.floraBank;
+    const hvReloaded = GoldenQCSPHypervisor.fromState(renamedNicheState, {
+        axes: rootAxes,
+        solverConfig: { wAction: 34 },
+        device,
+        seed: 77
+    });
+    assert.equal(hvReloaded.nicheBank.size, 1);
+    assert.ok(hvReloaded.metaTuner?.metaHypervisor?.gpuSolver, 'fromState({ device }) must attach metaHypervisor.gpuSolver');
+    hvReloaded.propose();
+    assert.equal(hvReloaded.solverConfig.wAction, 34, 'fromState caller pin override must survive propose()');
+    hvNeutral.destroy();
+    hvReloaded.destroy();
+
+    // Upstream a3bfdbd unified wantsStructuralShear alignment on role='root' specs
+    const rootNoCollarSpec = defineGoldenProcess({
+        name: 'RootPeriodicPLL_NoCollar',
+        axes: [
+            { name: 'pll_bank', role: 'root', values: [0, 1, 2, 3] },
+            { name: 'clk_theta', topology: 'periodic', values: [0, 1, 2, 3, 4, 5, 6, 7] },
+            { name: 'clk_psi', topology: 'periodic', values: [0, 1, 2, 3, 4, 5, 6, 7] }
+        ],
+        evaluate: () => ({ primaryScore: 50 })
+    });
+    assert.equal(rootNoCollarSpec.axes[0].band, 'fixed');
+    const shearOffCtrl = new QcspSelfTuningController({ targetSpec: rootNoCollarSpec, seed: 99 });
+    assert.equal(shearOffCtrl.priors.features.hasNetworkAxis, true);
+    assert.equal(shearOffCtrl.activeProposal.config.wShear, 0);
+
+    const rootStableSpec = defineGoldenProcess({
+        name: 'RootPeriodicPLL_Stable',
+        axes: [
+            { name: 'pll_bank', role: 'root', values: [0, 1, 2, 3] },
+            { name: 'clk_theta', topology: 'periodic', values: [0, 1, 2, 3, 4, 5, 6, 7] },
+            { name: 'clk_psi', topology: 'periodic', values: [0, 1, 2, 3, 4, 5, 6, 7] }
+        ],
+        verifiers: [{ kind: 'attractor_stability', args: [], opts: { maxDrop: 10, penalty: 8 } }],
+        evaluate: () => ({ primaryScore: 50 })
+    });
+    const shearOnCtrl = new QcspSelfTuningController({ targetSpec: rootStableSpec, seed: 99 });
+    assert.equal(shearOnCtrl.priors.features.hasNetworkAxis, true);
+    assert.ok(shearOnCtrl.activeProposal.config.wShear > 0, `Expected wShear > 0 with attractor_stability, got ${shearOnCtrl.activeProposal.config.wShear}`);
+
+    // Domain-agnostic createLatentTransitionSpec + GoldenProcessRunner.toSolverIR()/solveWithIR() + stratifiedNiches
+    const baseEdaSpec = defineGoldenProcess({
+        name: 'PllRampBase',
+        axes: [
+            { name: 'vdd', bounds: [0, 1], count: 12 },
+            { name: 'freq', bounds: [0, 1], count: 12 },
+            { name: 'bias_i', bounds: [0, 1], count: 12 }
+        ],
+        constraints: { forbidEqual: [['vdd', 'freq']] },
+        evaluate: (cfg) => ({
+            primaryScore: Math.max(0, 100 - Math.abs(cfg.vdd - cfg.bias_i) * 40),
+            nicheSignature: `bin_${Math.floor(cfg.freq * 4)}`
+        })
+    });
+    const transSpec = createLatentTransitionSpec({
+        name: 'PllVoltageFreqRamp',
+        baseSpec: baseEdaSpec,
+        startLatent: [0.2, 0.2, 0.2],
+        targetLatent: [0.8, 0.7, 0.8],
+        stepsPerPhase: 4,
+        numPhases: 2,
+        phasePrefix: 'Ramp'
+    });
+    const runner = new GoldenProcessRunner(transSpec, { device, seed: 314, verifyGpuParityInline: true });
+    await runner.initGPU(device);
+    const runSum = await runner.runGPU({ batchSize: 4, targetCount: 64 });
+    assert.equal(runSum.parityMismatches, 0);
+    assert.strictEqual(runSum.stratifiedNiches, runSum.stratifiedFlora);
+    assert.strictEqual(runSum.selfTuner.niches, runSum.selfTuner.floraNiches);
+    const liftedViaRunner = await runner.toSolverIR();
+    assert.equal(liftedViaRunner.format, GOLDEN_SOLVER_IR_FORMAT);
+    const irSolved = await runner.solveWithIR({ requireExact: true });
+    assert.equal(irSolved.status, 'SAT');
+    assert.equal(irSolved.verdict, KLEENE3.CONFIRMED);
+    runner.destroy();
+
+    console.log(`[PASS] Suite 9: Domain-agnostic extraction (zero botanical coupling in Bridge & SolverIR, GoldenCapabilities === identity, neutral aliases, createLatentTransitionSpec, runner.solveWithIR=${irSolved.backend}, 12-axis autotune reload OK)`);
+    console.log('\nALL 9 PHASE-5, GOLDENSOLVERIR V3 & DOMAIN-AGNOSTIC SUITES PASSED.');
 }
 
 main().catch((err) => {

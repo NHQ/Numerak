@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { getOrInitRuntime } from '../../runtime_init.js';
 import { GLOAT16_UNIFORM_252 } from '../../codec/GoldenGloat.js';
 import { GoldenProcessRunner } from '../../deep_learning/GoldenProcessSpec.js';
-import { createBotanicalMorphogenesisSpec } from '../../deep_learning/BotanicalProcessSpecs.js';
+import {
+  createBotanicalMorphogenesisSpec,
+  createMetamorphicTorusSpec
+} from '../../deep_learning/BotanicalProcessSpecs.js';
 import { GoldenCausalTransformerWebGPU } from '../../deep_learning/GoldenCausalTransformerWebGPU.js';
 import {
   encodeSpecToFactoredASTTokens,
@@ -15,7 +18,6 @@ import {
   checkNeuralStabilityInvariants
 } from '../../deep_learning/GoldenASTTokenizer.js';
 import {
-  createMetamorphicTorusSpec,
   GoldenNeuralQCSPBridge
 } from '../../deep_learning/GoldenNeuralQCSPBridge.js';
 import {
@@ -39,6 +41,10 @@ describe('DSL v3 Stage-2: GPU Factored Causal Rollouts & Closed-Loop Morphogenet
       checkRightShifts: true,
       requireHeadlessGlobalsOnly: true
     });
+    assert.ok(
+      !/from\s+['"][^'"]*BotanicalProcessSpecs\.js['"]/.test(src),
+      'GoldenNeuralQCSPBridge.js must remain decoupled from BotanicalProcessSpecs.js'
+    );
   });
 
   it('trains GoldenCausalTransformerWebGPU at seqLen=96 (>64) & numClasses=256 (>32), preserves weights via swapDatasetsGPU, and executes A+(G+) generateGPU()', async () => {

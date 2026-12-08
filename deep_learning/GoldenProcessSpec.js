@@ -80,30 +80,14 @@ export {
     solveCspPAWSGloat252GPU
 };
 
+import { POSITIVE_CAPABILITIES, KLEENE3 } from './GoldenCapabilities.js';
+
+export { POSITIVE_CAPABILITIES, KLEENE3 };
+
 export const GOLDEN_PROCESS_SPEC_FORMAT = 'numerak-golden-process-spec-v2';
 export const GOLDEN_PROCESS_SPEC_V3_FORMAT = 'numerak-golden-process-spec-v3';
 export const GOLDEN_GAME_SPEC_FORMAT = 'numerak-golden-game-spec-v1';
 export const CASSINI_HISTORY_MODULI = CASSINI_ROTOR_MODULI;
-
-// Positive capability lattice (monotone join-semilattice inclusion; zero negative blacklist predicates)
-export const POSITIVE_CAPABILITIES = Object.freeze({
-    CORE_K3: 'core_k3',
-    GLOAT_UNIFORM_252: 'gloat_uniform_252',
-    GLOAT_UNIFORM_256_COMPAT: 'gloat_uniform_256_compat',
-    GLOAT_SUPER: 'gloat_super',
-    MWN_GLOG: 'mwn_glog',
-    CASSINI_ROTOR: 'cassini_rotor',
-    FIB_SUBDUCT: 'fib_subduct',
-    FIXPOINT_FUEL: 'fixpoint_fuel',
-    SYM_BITMASK: 'sym_bitmask',
-    HISTORY_EXACT: 'history_exact',
-    WGSL_LOWER: 'wgsl_lower',
-    B_PHI_LOGIC: 'b_phi_logic',
-    PAWS_GLOAT252: 'paws_gloat252',
-    BAND_CDCL_GLOAT252: 'band_cdcl_gloat252',
-    CONFLICT_DIRECTED_QCSP: 'conflict_directed_qcsp',
-    SELF_TUNING_META_QCSP: 'self_tuning_meta_qcsp'
-});
 
 export const QCSP_TUNABLE_SOLVER_AXES = Object.freeze([
     'wMarginal',
@@ -129,12 +113,6 @@ export const LUCAS_25_BIG = FIB_BIG[24] + FIB_BIG[26]; // 46368n + 121393n = 167
 export const GLOAT_SUBRUNGS_COMPAT_256 = 256;
 export const GLOAT_SUBRUNGS_PER_OCTAVE = GLOAT_GLOG_SUB; // Unified 252 = 2^2 * 3^2 * 7 (17.58x superior dyadic resonance vs 256)
 export const GLOAT_DELTA_STEP = 1.0 / GLOAT_SUBRUNGS_PER_OCTAVE;
-
-export const KLEENE3 = Object.freeze({
-    CONFIRMED: 'CONFIRMED',
-    INCONCLUSIVE: 'INCONCLUSIVE',
-    REFUTED: 'REFUTED'
-});
 
 // ---------------------------------------------------------------------------
 // 1. Base-Phi GoldenGloat Arithmetic & General Lattice Builders
@@ -1138,7 +1116,7 @@ export function defineGoldenProcess(rawSpec) {
             scale,
             bounds: Array.isArray(ax.bounds) ? [...ax.bounds] : null,
             role: ax.role || (idx === 0 && axName === 'species' ? 'network' : 'param'),
-            band: ax.band || (idx === 0 && (axName === 'species' || ax.role === 'network') ? 'fixed' : 'sampled'),
+            band: ax.band || (idx === 0 && (axName === 'species' || ax.role === 'network' || ax.role === 'root') ? 'fixed' : 'sampled'),
             featureKey: ax.featureKey || axName,
             channels
         };
@@ -2279,6 +2257,7 @@ export class GoldenProcessRunner {
         const checksum = this.hypervisor.extended
             ? computeExtendedQcspChecksum(this.hypervisor.table)
             : computeGeneralQcspChecksum(this.hypervisor.table);
+        const stratified = this.hypervisor.getStratifiedFlora();
         return {
             processName: this.spec.name,
             layoutMode: this.spec.layoutMode,
@@ -2287,7 +2266,8 @@ export class GoldenProcessRunner {
             trialsSeen: this.hypervisor.trialRows.length,
             bestConfirmed: this.hypervisor.bestTrial,
             eliteBank: this.hypervisor.eliteBank,
-            stratifiedFlora: this.hypervisor.getStratifiedFlora(),
+            stratifiedFlora: stratified,
+            stratifiedNiches: stratified,
             phaseHistory: this.phaseHistory,
             parityChecks: this.parityChecks,
             parityMismatches: this.parityMismatches,
@@ -2295,6 +2275,29 @@ export class GoldenProcessRunner {
             selfTuner: this.hypervisor.metaTuner ? this.hypervisor.metaTuner.getSummary() : null,
             checksum
         };
+    }
+
+    /**
+     * Lifts this runner's `GoldenProcessSpec` (`v2`) into the canonical standalone
+     * `GoldenSolverIR` (`v3`) AST via lazy ESM import (zero static coupling).
+     */
+    async toSolverIR() {
+        const { liftProcessSpecV2ToIR } = await import('./GoldenSolverIR.js');
+        return liftProcessSpecV2ToIR(this.spec);
+    }
+
+    /**
+     * Opt-in multi-backend dispatch via `GoldenSolverIR` (`paws_gpu`, `paws_cpu`,
+     * `stateword`, `cdcl`, etc.) using this runner's spec, device, and seed.
+     */
+    async solveWithIR(opts = {}) {
+        const { liftProcessSpecV2ToIR, solveGoldenIR } = await import('./GoldenSolverIR.js');
+        const ir = liftProcessSpecV2ToIR(this.spec);
+        return solveGoldenIR(ir, {
+            device: this.device ?? null,
+            seed: this.seed,
+            ...opts
+        });
     }
 }
 
@@ -3273,7 +3276,7 @@ export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [],
     const isGame = targetSpec?.kind === 'game';
     const targetAxes = isGame ? (targetSpec?.actionAxes || []) : (targetSpec?.axes || []);
     const hasNetworkAxis = !isGame && targetAxes.some(
-        (a, idx) => a.role === 'network' || (idx === 0 && a.name === 'species')
+        (a, idx) => a.role === 'network' || a.role === 'root' || (idx === 0 && a.name === 'species')
     );
     const periodicCount = targetAxes.filter((a) => a.topology === 'periodic').length;
     const explicitPairConstraints =
@@ -4084,6 +4087,7 @@ export class QcspSelfTuningController {
     }
 
     getSummary() {
+        const niches = this.metaHypervisor.getStratifiedNiches();
         return {
             specName: this.metaSpec.name,
             numMetaAxes: this.metaSpec.axes.length,
@@ -4094,7 +4098,8 @@ export class QcspSelfTuningController {
             activeConfig: this.activeProposal ? { ...this.activeProposal.config } : null,
             bestMetaConfig: this.metaHypervisor.bestTrial ? { ...this.metaHypervisor.bestTrial.config } : null,
             bestMetaScore: this.metaHypervisor.bestTrial ? this.metaHypervisor.bestTrial.primaryScore : null,
-            floraNiches: this.metaHypervisor.getStratifiedFlora(),
+            floraNiches: niches,
+            niches,
             structuralFeatures: this.priors.features,
             parityChecks: this.parityChecks,
             parityMismatches: this.parityMismatches,

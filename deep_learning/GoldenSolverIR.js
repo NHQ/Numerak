@@ -52,7 +52,9 @@ import {
 import {
     POSITIVE_CAPABILITIES,
     KLEENE3
-} from './GoldenProcessSpec.js';
+} from './GoldenCapabilities.js';
+
+export { POSITIVE_CAPABILITIES };
 
 export const GOLDEN_SOLVER_IR_FORMAT = 'numerak-golden-solver-ir-v3';
 
