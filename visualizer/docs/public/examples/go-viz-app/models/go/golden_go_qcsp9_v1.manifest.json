@@ -1,0 +1,125 @@
+{
+  "format": "numerak-golden-go-qcsp-v1",
+  "version": 2,
+  "createdAt": "2026-12-06T22:20:57.747Z",
+  "checksum": "55e7f78d",
+  "architecture": {
+    "kind": "tiled_9x9_adversarial_qcsp",
+    "tileSize": 9,
+    "searchDepthPlies": 3,
+    "quiescencePlies": 2,
+    "shapeTableSize": 65536,
+    "phaseTables": 3,
+    "diamondTableSize": 524288,
+    "numNodeFeatures": 32,
+    "totalWeights": 786432,
+    "weightTied": true,
+    "pureInteger": true,
+    "ladderSearchPlies": 14
+  },
+  "weightStats": {
+    "totalWeights": 786432,
+    "nonZeroWeights": 74303,
+    "sparsityPct": 90.6,
+    "base3x3Active": 8370,
+    "phase3x3Active": 18306,
+    "diamond12Active": 47627,
+    "diamondCapacity": 524288
+  },
+  "config": {
+    "swingWeight": 18,
+    "shapeWeight": 3,
+    "posWeight": 2,
+    "chainWeight": 16,
+    "cornerWeight": 16,
+    "overplayWeight": 16,
+    "valKneeScale": 16,
+    "imprintEndgames": 600,
+    "imprintBoardSize": 9,
+    "imprintSeed": 1597,
+    "diamondWeight": 12,
+    "phaseWeight": 8,
+    "tileSize": 9,
+    "ladderWeight": 16
+  },
+  "meta": {
+    "modelId": "numerak-golden-go-qcsp9-v1",
+    "displayName": "Numerak GPU Tiled 9x9 High-Capacity Golden QCSP9 v2",
+    "generation": 1,
+    "supportedBoardSizes": [
+      5,
+      7,
+      9,
+      13,
+      19
+    ],
+    "mctsDefaults": {
+      "cPuct": 600,
+      "batchLeaves": 4,
+      "tacticalPriorBlend": 1,
+      "gnnPriorWeight": 3,
+      "gnnValueWeight": 3,
+      "adaptiveHalt": true,
+      "reuseTree": true,
+      "seed": 1597
+    },
+    "imprintStats": {
+      "endgamesGenerated": 600,
+      "boardSize": 9,
+      "imprintedPatterns": 74303,
+      "base3x3Active": 8370,
+      "phase3x3Active": 18306,
+      "diamond12Active": 47627,
+      "imprintMs": 0,
+      "fromCheckpoint": true
+    },
+    "warmStartedFrom": {
+      "arch": "qcsp",
+      "generation": 41,
+      "checksum": "cb771843"
+    },
+    "difficultyPresets": {
+      "instant_1ply": {
+        "id": "instant_1ply",
+        "label": "Instant (Direct / 0-MCTS)",
+        "mode": "gnn_1ply",
+        "maxSims": 0,
+        "batchLeaves": 1,
+        "adaptiveHalt": true
+      },
+      "fast": {
+        "id": "fast",
+        "label": "Fast (24-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 24,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "standard": {
+        "id": "standard",
+        "label": "Standard (48-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 48,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "strong": {
+        "id": "strong",
+        "label": "Strong (96-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 96,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      },
+      "deep": {
+        "id": "deep",
+        "label": "Deep (192-Sim Batched PUCT)",
+        "mode": "mcts",
+        "maxSims": 192,
+        "batchLeaves": 4,
+        "adaptiveHalt": true
+      }
+    }
+  },
+  "checkpointFile": "golden_go_qcsp9_v1.json"
+}

@@ -21,6 +21,12 @@ const BUNDLED_MODELS = {
     fileName: 'golden_go_qcsp_v1.json',
     format: GOLDEN_QCSP_CHECKPOINT_FORMAT
   },
+  qcsp9: {
+    id: 'qcsp9',
+    label: 'GPU Tiled 9x9 QCSP9 (Ladders)',
+    fileName: 'golden_go_qcsp9_v1.json',
+    format: GOLDEN_QCSP_CHECKPOINT_FORMAT
+  },
   transformer: {
     id: 'transformer',
     label: 'Bidirectional DCA Transformer',
@@ -46,8 +52,12 @@ function modelUrlsForFile(fileName) {
   ]
 }
 
-function modelIdFromFormat(format) {
-  if (format === GOLDEN_QCSP_CHECKPOINT_FORMAT) return 'qcsp'
+function modelIdFromCheckpoint(ckptObj) {
+  const format = ckptObj?.format
+  if (format === GOLDEN_QCSP_CHECKPOINT_FORMAT) {
+    const tSz = ckptObj?.architecture?.tileSize ?? ckptObj?.config?.tileSize ?? 5
+    return tSz === 9 ? 'qcsp9' : 'qcsp'
+  }
   if (format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT) return 'transformer'
   if (format === GOLDEN_GNN_CHECKPOINT_FORMAT) return 'gnn'
   return DEFAULT_MODEL_ID
@@ -58,7 +68,10 @@ function describeEngineDepth(sess) {
   if (fmt === GOLDEN_QCSP_CHECKPOINT_FORMAT) {
     const d = sess.checkpoint?.architecture?.searchDepthPlies ?? 3
     const q = sess.checkpoint?.architecture?.quiescencePlies ?? 2
-    return `5x5 tile (${d}+${q} ply)`
+    const tSz = sess.checkpoint?.architecture?.tileSize ?? sess.checkpoint?.config?.tileSize ?? 5
+    return tSz === 9
+      ? `9x9 tile (${d}+${q} ply + Shicho)`
+      : `5x5 tile (${d}+${q} ply)`
   }
   if (fmt === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT) {
     return `${sess?.numHops ?? 3} layers`
@@ -641,9 +654,10 @@ export default function App() {
       sessionRef.current = sess
       const initState = sess.getState()
       const isQcsp = ckptObj.format === GOLDEN_QCSP_CHECKPOINT_FORMAT
+      const isTile9 = isQcsp && ((ckptObj.architecture?.tileSize ?? ckptObj.config?.tileSize ?? 5) === 9)
       const isTf = ckptObj.format === GOLDEN_BIDIR_TF_CHECKPOINT_FORMAT
-      const archTag = isQcsp ? '5x5 Tiled QCSP' : (isTf ? 'Bidir DCA TF' : 'Golden GNN')
-      setSelectedModelId(modelIdFromFormat(ckptObj.format))
+      const archTag = isQcsp ? (isTile9 ? '9x9 Tiled QCSP9' : '5x5 Tiled QCSP') : (isTf ? 'Bidir DCA TF' : 'Golden GNN')
+      setSelectedModelId(modelIdFromCheckpoint(ckptObj))
       setModelLoaded(true)
       setBootingDefault(false)
       setModelFileName(sourceLabel)
