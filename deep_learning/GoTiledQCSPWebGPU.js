@@ -700,6 +700,7 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
     for (let gi = 0; gi < records.length; gi++) {
         const rec = records[gi];
         if (!rec || !Array.isArray(rec.moves) || rec.moves.length === 0) continue;
+        const gameW = Math.max(1, Math.min(8, (rec.sampleWeight | 0) || 1));
         const N = rec.N | 0;
         const n2 = N * N;
         const komi = rec.komiHalfPts ?? defaultKomiHalfPts(N);
@@ -742,7 +743,7 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                 const topC = topMove % N;
                 const topPat = encode3x3Pattern16(board.cells, N, topR, topC, toPlay);
                 if (topPat !== 0) {
-                    const deltaW = sideWon ? (topW * wWin) : (topW * wLoss);
+                    const deltaW = (sideWon ? (topW * wWin) : (topW * wLoss)) * gameW;
                     if (sideWon) {
                         posAcc[topPat] += deltaW;
                         if (posPhase) posPhase[phaseIdx][topPat] += deltaW;
@@ -756,7 +757,7 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                             const rObj = runners[k];
                             const rPat = encode3x3Pattern16(board.cells, N, (rObj.m / N) | 0, rObj.m % N, toPlay);
                             if (rPat !== 0 && rPat !== topPat && topW > rObj.w) {
-                                const gap = (topW - rObj.w) * wMcts;
+                                const gap = (topW - rObj.w) * wMcts * gameW;
                                 posAcc[topPat] += gap;
                                 negAcc[rPat] += gap;
                                 if (posPhase) {
@@ -774,16 +775,16 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                     const topDia = encodeCanonicalDiamond24(board.cells, N, topR, topC, toPlay);
                     if (topDia !== 0) {
                         if (sideWon) {
-                            diaPos.set(topDia, (diaPos.get(topDia) || 0) + topW * wWin);
+                            diaPos.set(topDia, (diaPos.get(topDia) || 0) + topW * wWin * gameW);
                         } else {
-                            diaNeg.set(topDia, (diaNeg.get(topDia) || 0) + topW * wLoss);
+                            diaNeg.set(topDia, (diaNeg.get(topDia) || 0) + topW * wLoss * gameW);
                         }
                         if (wMcts > 0 && runners.length > 0) {
                             for (let k = 0; k < runners.length; k++) {
                                 const rObj = runners[k];
                                 const rDia = encodeCanonicalDiamond24(board.cells, N, (rObj.m / N) | 0, rObj.m % N, toPlay);
                                 if (rDia !== 0 && rDia !== topDia && topW > rObj.w) {
-                                    const gap = (topW - rObj.w) * wMcts;
+                                    const gap = (topW - rObj.w) * wMcts * gameW;
                                     diaPos.set(topDia, (diaPos.get(topDia) || 0) + gap);
                                     diaNeg.set(rDia, (diaNeg.get(rDia) || 0) + gap);
                                 }
@@ -805,28 +806,30 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
 
         if (wEnd > 0) {
             const winCol = rec.blackWins ? BLACK : WHITE;
+            const endPosW = 8 * wEnd * gameW;
+            const endNegW = 4 * wEnd * gameW;
             for (let r = 0; r < N; r++) {
                 for (let c = 0; c < N; c++) {
                     const v = board.cells[r * N + c];
                     if (v === winCol) {
                         const p = encode3x3Pattern16(board.cells, N, r, c, winCol);
                         if (p !== 0) {
-                            posAcc[p] += 8 * wEnd;
-                            if (posPhase) posPhase[2][p] += 8 * wEnd;
+                            posAcc[p] += endPosW;
+                            if (posPhase) posPhase[2][p] += endPosW;
                         }
                         if (diaPos) {
                             const d = encodeCanonicalDiamond24(board.cells, N, r, c, winCol);
-                            if (d !== 0) diaPos.set(d, (diaPos.get(d) || 0) + 8 * wEnd);
+                            if (d !== 0) diaPos.set(d, (diaPos.get(d) || 0) + endPosW);
                         }
                     } else if (v === EMPTY) {
                         const p = encode3x3Pattern16(board.cells, N, r, c, winCol);
                         if (p !== 0) {
-                            negAcc[p] += 4 * wEnd;
-                            if (negPhase) negPhase[2][p] += 4 * wEnd;
+                            negAcc[p] += endNegW;
+                            if (negPhase) negPhase[2][p] += endNegW;
                         }
                         if (diaNeg) {
                             const d = encodeCanonicalDiamond24(board.cells, N, r, c, winCol);
-                            if (d !== 0) diaNeg.set(d, (diaNeg.get(d) || 0) + 4 * wEnd);
+                            if (d !== 0) diaNeg.set(d, (diaNeg.get(d) || 0) + endNegW);
                         }
                     }
                 }
@@ -1021,6 +1024,61 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
     };
 }
 
+/**
+ * Pure-integer convex blend `(16 - eliteNum)/16 * primary + eliteNum/16 * elite` across all 3 QCSP
+ * memory tiers (base 3x3, phase-conditioned 3x3 residuals, and D4-canonical 12-point diamonds).
+ * Enables seamless branching and anti-forgetting priors from archived past title holders.
+ */
+export function blendQcspShapeTables(primaryTable, eliteTable, eliteNum = 4) {
+    const pUni = ensureUnifiedQcspTable(primaryTable);
+    if (!eliteTable) return new Int32Array(pUni);
+    const eUni = ensureUnifiedQcspTable(eliteTable);
+    const eNum = Math.max(1, Math.min(15, eliteNum | 0));
+    const pNum = 16 - eNum;
+    const out = new Int32Array(QCSP_UNIFIED_TABLE_WORDS);
+
+    for (let i = 0; i < QCSP_DIAMOND_OFFSET; i++) {
+        const pv = pUni[i] | 0;
+        const ev = eUni[i] | 0;
+        if (pv === 0 && ev === 0) continue;
+        const cap = i < QCSP_PHASE_TABLE_OFFSET ? 64 : 48;
+        const blended = Math.round((pv * pNum + ev * eNum) / 16);
+        out[i] = Math.max(-cap, Math.min(cap, blended)) | 0;
+    }
+
+    const mergedDia = new Map();
+    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+        const ent = pUni[i] >>> 0;
+        if (ent === 0) continue;
+        const key = ent >>> 8;
+        const pb = (ent & 255) - 128;
+        if (key !== 0 && pb !== 0) {
+            mergedDia.set(key, { key, pBias: pb, eBias: 0 });
+        }
+    }
+    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+        const ent = eUni[i] >>> 0;
+        if (ent === 0) continue;
+        const key = ent >>> 8;
+        const eb = (ent & 255) - 128;
+        if (key === 0 || eb === 0) continue;
+        const ex = mergedDia.get(key);
+        if (ex) ex.eBias = eb;
+        else mergedDia.set(key, { key, pBias: 0, eBias: eb });
+    }
+
+    const diaEntries = [];
+    for (const item of mergedDia.values()) {
+        if (isInnerTrueEyePattern16(item.key & 0xFFFF)) continue;
+        const b = Math.max(-48, Math.min(48, Math.round((item.pBias * pNum + item.eBias * eNum) / 16))) | 0;
+        if (b !== 0) {
+            diaEntries.push({ key: item.key, bias: b, support: Math.abs(item.pBias) * pNum + Math.abs(item.eBias) * eNum });
+        }
+    }
+    insertDiamondEntries(out, diaEntries);
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Shared Pure-Integer 5x5 Bitboard QCSP Physics (WGSL + Bit-Exact JS Mirror)
 // ---------------------------------------------------------------------------
@@ -1040,7 +1098,7 @@ struct QcspParams {
     val_knee_scale: i32,
     diamond_weight: i32,
     phase_weight: i32,
-    _pad0: u32,
+    ladder_weight: i32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -1947,6 +2005,1079 @@ fn qcsp_tiled_5x5_search(
 }
 
 // ---------------------------------------------------------------------------
+// Pass 2B: Massively Parallel Tiled 9x9 (vec3<u32>, 3 x 27 = 81 bits) Adversarial QCSP
+// with 14-Ply Iterative Ladder (Shicho) & Net (Geta) Bitboard Solver (qcsp9)
+// ---------------------------------------------------------------------------
+
+const MASK27: u32      = 0x07FFFFFFu;
+const NOT_COL0_27: u32 = 0x07FBFDFEu;
+const NOT_COL8_27: u32 = 0x03FDFEFFu;
+const ROW0_9: u32      = 0x000001FFu;
+const ROW2_9: u32      = 0x07FC0000u;
+const COL0_27: u32     = 0x00040201u;
+const COL8_27: u32     = 0x04020100u;
+
+fn bit9(pos: u32) -> vec3<u32> {
+    if (pos < 27u) { return vec3<u32>(1u << pos, 0u, 0u); }
+    if (pos < 54u) { return vec3<u32>(0u, 1u << (pos - 27u), 0u); }
+    if (pos < 81u) { return vec3<u32>(0u, 0u, 1u << (pos - 54u)); }
+    return vec3<u32>(0u);
+}
+
+fn any9(m: vec3<u32>) -> bool {
+    return (m.x | m.y | m.z) != 0u;
+}
+
+fn eq9(a: vec3<u32>, b: vec3<u32>) -> bool {
+    return ((a.x ^ b.x) | (a.y ^ b.y) | (a.z ^ b.z)) == 0u;
+}
+
+fn not9(m: vec3<u32>) -> vec3<u32> {
+    return vec3<u32>(MASK27 & (~m.x), MASK27 & (~m.y), MASK27 & (~m.z));
+}
+
+fn popcnt9(m: vec3<u32>) -> u32 {
+    return countOneBits(m.x) + countOneBits(m.y) + countOneBits(m.z);
+}
+
+fn ctz9(m: vec3<u32>) -> u32 {
+    if (m.x != 0u) { return countTrailingZeros(m.x); }
+    if (m.y != 0u) { return 27u + countTrailingZeros(m.y); }
+    if (m.z != 0u) { return 54u + countTrailingZeros(m.z); }
+    return 81u;
+}
+
+fn dilate9(m: vec3<u32>) -> vec3<u32> {
+    let east = (m & vec3<u32>(NOT_COL8_27)) << vec3<u32>(1u);
+    let west = (m & vec3<u32>(NOT_COL0_27)) >> vec3<u32>(1u);
+    let south = vec3<u32>(
+        (m.x << 9u) & MASK27,
+        ((m.y << 9u) | (m.x >> 18u)) & MASK27,
+        ((m.z << 9u) | (m.y >> 18u)) & MASK27
+    );
+    let north = vec3<u32>(
+        (m.x >> 9u) | ((m.y & ROW0_9) << 18u),
+        (m.y >> 9u) | ((m.z & ROW0_9) << 18u),
+        m.z >> 9u
+    );
+    return east | west | south | north;
+}
+
+fn diag9(m: vec3<u32>) -> vec3<u32> {
+    let h = ((m & vec3<u32>(NOT_COL8_27)) << vec3<u32>(1u)) | ((m & vec3<u32>(NOT_COL0_27)) >> vec3<u32>(1u));
+    let south_h = vec3<u32>(
+        (h.x << 9u) & MASK27,
+        ((h.y << 9u) | (h.x >> 18u)) & MASK27,
+        ((h.z << 9u) | (h.y >> 18u)) & MASK27
+    );
+    let north_h = vec3<u32>(
+        (h.x >> 9u) | ((h.y & ROW0_9) << 18u),
+        (h.y >> 9u) | ((h.z & ROW0_9) << 18u),
+        h.z >> 9u
+    );
+    return south_h | north_h;
+}
+
+fn flood9(seed: vec3<u32>, color_bb: vec3<u32>) -> vec3<u32> {
+    var g = seed & color_bb;
+    if (!any9(g)) { return vec3<u32>(0u); }
+    for (var it: u32 = 0u; it < 24u; it++) {
+        let nxt = g | (dilate9(g) & color_bb);
+        if (eq9(nxt, g)) { break; }
+        g = nxt;
+    }
+    return g;
+}
+
+fn chain_eff_libs9(g: vec3<u32>, empty_bb: vec3<u32>, anchor_bb: vec3<u32>, ext1_bb: vec3<u32>) -> u32 {
+    let internal = popcnt9(dilate9(g) & empty_bb);
+    if (any9(g & anchor_bb)) { return internal + 2u; }
+    if (any9(g & ext1_bb)) { return internal + 1u; }
+    return internal;
+}
+
+struct MoveRes9 {
+    own: vec3<u32>,
+    opp: vec3<u32>,
+    cap: i32,
+    ko_bit: vec3<u32>,
+    legal: u32,
+};
+
+fn play9(
+    pos: u32,
+    own_in: vec3<u32>,
+    opp_in: vec3<u32>,
+    wall: vec3<u32>,
+    a_own: vec3<u32>,
+    a_opp: vec3<u32>,
+    e1_own: vec3<u32>,
+    e1_opp: vec3<u32>,
+    big_opp: vec3<u32>,
+    ko_bit: vec3<u32>
+) -> MoveRes9 {
+    var res: MoveRes9;
+    res.own = own_in;
+    res.opp = opp_in;
+    res.cap = 0;
+    res.ko_bit = vec3<u32>(0u);
+    res.legal = 0u;
+
+    if (pos >= 81u) {
+        res.legal = 1u;
+        return res;
+    }
+    let b = bit9(pos);
+    if (any9((own_in | opp_in | wall | ko_bit) & b)) { return res; }
+
+    let own1 = own_in | b;
+    var opp1 = opp_in;
+    let empty_pre = not9(own1 | opp1 | wall);
+    var cap_stones: i32 = 0;
+    var cap_mask = vec3<u32>(0u);
+
+    var adj_opp = dilate9(b) & opp1;
+    while (any9(adj_opp)) {
+        let nb_idx = ctz9(adj_opp);
+        let g = flood9(bit9(nb_idx), opp1);
+        adj_opp = adj_opp & not9(g);
+        let elibs = chain_eff_libs9(g, empty_pre, a_opp, e1_opp);
+        if (elibs == 0u) {
+            opp1 = opp1 & not9(g);
+            cap_mask = cap_mask | g;
+            let cnt = i32(popcnt9(g));
+            let ext_bonus = select(0, 3, any9(g & big_opp));
+            cap_stones += cnt + ext_bonus;
+        }
+    }
+
+    let empty_post = not9(own1 | opp1 | wall);
+    let self_g = flood9(b, own1);
+    let self_libs = chain_eff_libs9(self_g, empty_post, a_own, e1_own);
+    if (self_libs == 0u) {
+        return res;
+    }
+
+    var next_ko = vec3<u32>(0u);
+    if (popcnt9(cap_mask) == 1u && popcnt9(self_g) == 1u && self_libs == 1u) {
+        next_ko = cap_mask;
+    }
+
+    res.own = own1;
+    res.opp = opp1;
+    res.cap = cap_stones;
+    res.ko_bit = next_ko;
+    res.legal = 1u;
+    return res;
+}
+
+// Checks whether any chaser group adjacent to runner group g has <= 1 liberty and can be counter-captured
+fn runner_can_counter_capture9(
+    g_runner: vec3<u32>,
+    runner_bb: vec3<u32>,
+    chaser_bb: vec3<u32>,
+    wall: vec3<u32>,
+    a_r: vec3<u32>,
+    a_c: vec3<u32>,
+    e1_r: vec3<u32>,
+    e1_c: vec3<u32>,
+    big_c: vec3<u32>,
+    ko: vec3<u32>
+) -> bool {
+    let empty = not9(runner_bb | chaser_bb | wall);
+    var adj_c = dilate9(g_runner) & chaser_bb;
+    while (any9(adj_c)) {
+        let ci = ctz9(adj_c);
+        let cg = flood9(bit9(ci), chaser_bb);
+        adj_c = adj_c & not9(cg);
+        if (any9(cg & a_c)) { continue; }
+        let clm = dilate9(cg) & empty;
+        let cel = popcnt9(clm) + select(0u, 1u, any9(cg & e1_c));
+        if (cel == 1u && any9(clm)) {
+            let cap_p = ctz9(clm);
+            let mr = play9(cap_p, runner_bb, chaser_bb, wall, a_r, a_c, e1_r, e1_c, big_c, ko);
+            if (mr.legal != 0u && mr.cap > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn prep_col9(p_base: u32, N: u32, r: i32, c: i32) -> u32 {
+    if (r < 0 || r >= i32(N) || c < 0 || c >= i32(N)) { return 3u; }
+    let gi = u32(r) * N + u32(c);
+    return u32(prep_buf[p_base + PREP_HEADER + gi * PREP_CELL_WORDS]) & 3u;
+}
+
+fn prep_libs9(p_base: u32, N: u32, r: i32, c: i32) -> u32 {
+    if (r < 0 || r >= i32(N) || c < 0 || c >= i32(N)) { return 0u; }
+    let gi = u32(r) * N + u32(c);
+    return u32(prep_buf[p_base + PREP_HEADER + gi * PREP_CELL_WORDS + 1u]) & 255u;
+}
+
+// Exact 6-diagonal Shicho corridor continuation across N x N (13x13 / 19x19) once a 2-lib staircase exits the 9x9 tile.
+fn shicho_corridor_continuation9(
+    p_base: u32,
+    N: u32,
+    top_r: i32,
+    top_c: i32,
+    s0_dr: i32,
+    s0_dc: i32,
+    esc_dr: i32,
+    esc_dc: i32,
+    g_after: vec3<u32>,
+    runner_col: u32
+) -> i32 {
+    if (abs(esc_dr - s0_dr) < 1 || abs(esc_dc - s0_dc) < 1) { return 0; }
+    let vr: i32 = select(-1, 1, esc_dr >= s0_dr);
+    let vc: i32 = select(-1, 1, esc_dc >= s0_dc);
+    let chaser_col: u32 = 3u - runner_col;
+
+    let prev_r_dr = esc_dr - vr;
+    let has_prev_r = (prev_r_dr >= 0 && prev_r_dr < 9) && any9(bit9(u32(prev_r_dr * 9 + esc_dc)) & g_after);
+
+    var cur_r: i32 = top_r + esc_dr;
+    var cur_c: i32 = top_c + esc_dc;
+    var step_c_next: bool = has_prev_r;
+
+    for (var k: u32 = 0u; k < 36u; k++) {
+        var atk_r: i32;
+        var atk_c: i32;
+        var nxt_r: i32;
+        var nxt_c: i32;
+        var out1_r: i32;
+        var out1_c: i32;
+        var out2_r: i32;
+        var out2_c: i32;
+
+        if (step_c_next) {
+            atk_r = cur_r + vr; atk_c = cur_c;
+            nxt_r = cur_r;      nxt_c = cur_c + vc;
+            out1_r = atk_r + vr; out1_c = atk_c;
+            out2_r = atk_r;      out2_c = atk_c - vc;
+        } else {
+            atk_r = cur_r;      atk_c = cur_c + vc;
+            nxt_r = cur_r + vr; nxt_c = cur_c;
+            out1_r = atk_r;      out1_c = atk_c + vc;
+            out2_r = atk_r - vr; out2_c = atk_c;
+        }
+
+        let acol = prep_col9(p_base, N, atk_r, atk_c);
+        if (acol == runner_col) { return 0; }
+        if (acol == 0u) {
+            let o1 = prep_col9(p_base, N, out1_r, out1_c);
+            let o2 = prep_col9(p_base, N, out2_r, out2_c);
+            if (o1 != chaser_col && o2 != chaser_col && (o1 == runner_col || o2 == runner_col)) {
+                return 0;
+            }
+        }
+
+        let ncol = prep_col9(p_base, N, nxt_r, nxt_c);
+        if (ncol == 3u || ncol == chaser_col) { return 1; }
+        if (ncol == runner_col) { return 0; }
+
+        cur_r = nxt_r;
+        cur_c = nxt_c;
+        step_c_next = !step_c_next;
+    }
+    return 1;
+}
+
+// Iterative 16-step Shicho / Geta bitboard solver across the 9x9 tile + full-board corridor continuation.
+// Returns 1 if chaser captures the runner group at seed_pos, 0 if runner escapes or breaks the ladder.
+fn ladder_captured9(
+    seed_pos: u32,
+    chaser_in: vec3<u32>,
+    runner_in: vec3<u32>,
+    wall: vec3<u32>,
+    open_mask: vec3<u32>,
+    a_c: vec3<u32>,
+    a_r: vec3<u32>,
+    e1_c: vec3<u32>,
+    e1_r: vec3<u32>,
+    big_c: vec3<u32>,
+    big_r: vec3<u32>,
+    ko_in: vec3<u32>,
+    chaser_turn_first: bool,
+    p_base: u32,
+    N: u32,
+    top_r: i32,
+    top_c: i32,
+    runner_col: u32
+) -> i32 {
+    var chaser = chaser_in;
+    var runner = runner_in;
+    var ko = ko_in;
+    var seed = seed_pos;
+    var turn_c = chaser_turn_first;
+    let s0_dr = i32(seed_pos / 9u);
+    let s0_dc = i32(seed_pos % 9u);
+
+    for (var step: u32 = 0u; step < 16u; step++) {
+        let g = flood9(bit9(seed), runner);
+        if (!any9(g)) { return 1; }
+        if (any9(g & a_r)) { return 0; }
+        let empty = not9(chaser | runner | wall);
+        let lm = dilate9(g) & empty;
+        let el = popcnt9(lm) + select(0u, 1u, any9(g & e1_r));
+        if (el == 0u) { return 1; }
+        if (el >= 3u) { return 0; }
+
+        if (!turn_c) {
+            if (runner_can_counter_capture9(g, runner, chaser, wall, a_r, a_c, e1_r, e1_c, big_c, ko)) {
+                return 0;
+            }
+            if (el >= 2u) { return 0; }
+            if (!any9(lm)) { return 0; }
+            let esc_p = ctz9(lm);
+            let mr = play9(esc_p, runner, chaser, wall, a_r, a_c, e1_r, e1_c, big_c, ko);
+            if (mr.legal == 0u) { return 1; }
+            if (mr.cap > 0) { return 0; }
+            runner = mr.own;
+            chaser = mr.opp;
+            ko = mr.ko_bit;
+            seed = esc_p;
+            let g2 = flood9(bit9(seed), runner);
+            if (any9(g2 & a_r)) { return 0; }
+            let el2 = chain_eff_libs9(g2, not9(chaser | runner | wall), a_r, e1_r);
+            if (el2 >= 3u) { return 0; }
+            if (el2 <= 1u) {
+                if (any9(bit9(esc_p) & open_mask) && !any9(g2 & e1_r)) {
+                    let edr = i32(esc_p / 9u);
+                    let edc = i32(esc_p % 9u);
+                    let rre = top_r + edr;
+                    let cce = top_c + edc;
+                    var ext_l: u32 = 0u;
+                    if (edr == 0 && top_r > 0) {
+                        let oc = prep_col9(p_base, N, rre - 1, cce);
+                        if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre - 1, cce)); }
+                    }
+                    if (edr == 8 && top_r + 8 < i32(N) - 1) {
+                        let oc = prep_col9(p_base, N, rre + 1, cce);
+                        if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre + 1, cce)); }
+                    }
+                    if (edc == 0 && top_c > 0) {
+                        let oc = prep_col9(p_base, N, rre, cce - 1);
+                        if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre, cce - 1)); }
+                    }
+                    if (edc == 8 && top_c + 8 < i32(N) - 1) {
+                        let oc = prep_col9(p_base, N, rre, cce + 1);
+                        if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre, cce + 1)); }
+                    }
+                    if (el2 + ext_l >= 3u) { return 0; }
+                    if (el2 + ext_l == 2u) {
+                        return shicho_corridor_continuation9(p_base, N, top_r, top_c, s0_dr, s0_dc, edr, edc, g2, runner_col);
+                    }
+                }
+                return 1;
+            }
+            turn_c = true;
+            continue;
+        }
+
+        // Chaser's turn
+        if (el == 1u) {
+            if (!any9(lm)) { return 0; }
+            let cap_p = ctz9(lm);
+            let mr = play9(cap_p, chaser, runner, wall, a_c, a_r, e1_c, e1_r, big_r, ko);
+            if (mr.legal != 0u && !any9(flood9(bit9(seed), mr.opp))) { return 1; }
+            return 0;
+        }
+
+        // el == 2u: test both internal liberties (l0, l1) with 1-pair lookahead
+        if (popcnt9(lm) < 2u) { return 0; }
+        let l0 = ctz9(lm);
+        let l1 = ctz9(lm & not9(bit9(l0)));
+
+        var best_dir: i32 = -1;
+        var best_c_libs: u32 = 0u;
+        var next_runner = runner;
+        var next_chaser = chaser;
+        var next_ko = ko;
+        var next_seed = seed;
+
+        for (var d: u32 = 0u; d < 2u; d++) {
+            let atk = select(l1, l0, d == 0u);
+            let esc = select(l0, l1, d == 0u);
+            let mr_c = play9(atk, chaser, runner, wall, a_c, a_r, e1_c, e1_r, big_r, ko);
+            if (mr_c.legal == 0u) { continue; }
+            let g_mid = flood9(bit9(seed), mr_c.opp);
+            if (!any9(g_mid)) { return 1; }
+            let emp_mid = not9(mr_c.own | mr_c.opp | wall);
+            let cg = flood9(bit9(atk), mr_c.own);
+            let c_libs = chain_eff_libs9(cg, emp_mid, a_c, e1_c);
+            if (c_libs <= 1u) { continue; }
+            if (runner_can_counter_capture9(g_mid, mr_c.opp, mr_c.own, wall, a_r, a_c, e1_r, e1_c, big_c, mr_c.ko_bit)) {
+                continue;
+            }
+            let mr_r = play9(esc, mr_c.opp, mr_c.own, wall, a_r, a_c, e1_r, e1_c, big_c, mr_c.ko_bit);
+            if (mr_r.legal == 0u) { return 1; }
+            if (mr_r.cap > 0) { continue; }
+            let g_after = flood9(bit9(esc), mr_r.own);
+            if (any9(g_after & a_r)) { continue; }
+            let el_after = chain_eff_libs9(g_after, not9(mr_r.own | mr_r.opp | wall), a_r, e1_r);
+
+            if (any9(bit9(esc) & open_mask) && !any9(g_after & e1_r)) {
+                let edr = i32(esc / 9u);
+                let edc = i32(esc % 9u);
+                let rre = top_r + edr;
+                let cce = top_c + edc;
+                var ext_l: u32 = 0u;
+                if (edr == 0 && top_r > 0) {
+                    let oc = prep_col9(p_base, N, rre - 1, cce);
+                    if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre - 1, cce)); }
+                }
+                if (edr == 8 && top_r + 8 < i32(N) - 1) {
+                    let oc = prep_col9(p_base, N, rre + 1, cce);
+                    if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre + 1, cce)); }
+                }
+                if (edc == 0 && top_c > 0) {
+                    let oc = prep_col9(p_base, N, rre, cce - 1);
+                    if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre, cce - 1)); }
+                }
+                if (edc == 8 && top_c + 8 < i32(N) - 1) {
+                    let oc = prep_col9(p_base, N, rre, cce + 1);
+                    if (oc == 0u) { ext_l += 1u; } else if (oc == runner_col) { ext_l += min(2u, prep_libs9(p_base, N, rre, cce + 1)); }
+                }
+                let tot_el = el_after + ext_l;
+                if (tot_el <= 1u) { return 1; }
+                if (tot_el >= 3u) { continue; }
+                if (ext_l >= 1u) {
+                    if (shicho_corridor_continuation9(p_base, N, top_r, top_c, s0_dr, s0_dc, edr, edc, g_after, runner_col) == 1) {
+                        return 1;
+                    }
+                    continue;
+                }
+            }
+
+            if (el_after <= 1u) { return 1; }
+            if (el_after == 2u && (best_dir < 0 || c_libs > best_c_libs)) {
+                best_dir = i32(d);
+                best_c_libs = c_libs;
+                next_runner = mr_r.own;
+                next_chaser = mr_r.opp;
+                next_ko = mr_r.ko_bit;
+                next_seed = esc;
+            }
+        }
+
+        if (best_dir < 0) { return 0; }
+        runner = next_runner;
+        chaser = next_chaser;
+        ko = next_ko;
+        seed = next_seed;
+        turn_c = true;
+    }
+    return 0;
+}
+
+fn eval9(
+    own: vec3<u32>,
+    opp: vec3<u32>,
+    wall: vec3<u32>,
+    open_mask: vec3<u32>,
+    a_own: vec3<u32>,
+    a_opp: vec3<u32>,
+    e1_own: vec3<u32>,
+    e1_opp: vec3<u32>,
+    big_own: vec3<u32>,
+    big_opp: vec3<u32>,
+    core3: vec3<u32>,
+    core5: vec3<u32>,
+    cap_diff: i32
+) -> i32 {
+    let empty = not9(own | opp | wall);
+    var leak = empty & (open_mask | not9(core5));
+    if (any9(leak)) {
+        for (var it: u32 = 0u; it < 16u; it++) {
+            let nl = leak | (dilate9(leak) & empty);
+            if (eq9(nl, leak)) { break; }
+            leak = nl;
+        }
+    }
+    let enclosed = (empty & core5) & not9(leak);
+
+    var r_own = own;
+    var r_opp = opp;
+    if (any9(enclosed)) {
+        for (var it: u32 = 0u; it < 16u; it++) {
+            let no = r_own | (dilate9(r_own) & enclosed);
+            let np = r_opp | (dilate9(r_opp) & enclosed);
+            if (eq9(no, r_own) && eq9(np, r_opp)) { break; }
+            r_own = no;
+            r_opp = np;
+        }
+    }
+    let own_terr = (r_own & enclosed) & not9(r_opp);
+    let opp_terr = (r_opp & enclosed) & not9(r_own);
+
+    let open_emp = (empty & core5) & leak;
+    let own_adj = dilate9(own) & open_emp;
+    let opp_adj = dilate9(opp) & open_emp;
+    let own_ctrl = i32(popcnt9(own_adj & not9(opp_adj)));
+    let opp_ctrl = i32(popcnt9(opp_adj & not9(own_adj)));
+
+    let own_area = i32(popcnt9(own | own_terr));
+    let opp_area = i32(popcnt9(opp | opp_terr));
+    let ctrl_diff = own_ctrl - opp_ctrl;
+    let ctrl_half = select(ctrl_diff >> 1u, -((-ctrl_diff) >> 1u), ctrl_diff < 0);
+    var score: i32 = 2 * (own_area - opp_area) + ctrl_half + 4 * cap_diff;
+
+    var rem_o = own & not9(a_own);
+    while (any9(rem_o)) {
+        let idx = ctz9(rem_o);
+        let g = flood9(bit9(idx), own);
+        rem_o = rem_o & not9(g);
+        if (any9(g & a_own)) { continue; }
+        let el = chain_eff_libs9(g, empty, a_own, e1_own);
+        let sz = i32(popcnt9(g)) + select(0, 2, any9(g & big_own));
+        if (el == 1u) { score -= select(sz * 2, 1, any9(g & e1_own)); }
+        else if (el >= 3u) { score += 1; }
+    }
+    var rem_p = opp & not9(a_opp);
+    while (any9(rem_p)) {
+        let idx = ctz9(rem_p);
+        let g = flood9(bit9(idx), opp);
+        rem_p = rem_p & not9(g);
+        if (any9(g & a_opp)) { continue; }
+        let el = chain_eff_libs9(g, empty, a_opp, e1_opp);
+        let sz = i32(popcnt9(g)) + select(0, 2, any9(g & big_opp));
+        if (el == 1u) { score += select(sz * 2, 1, any9(g & e1_opp)); }
+        else if (el >= 3u) { score -= 1; }
+    }
+
+    let core_o = i32(popcnt9((own | own_terr) & core3));
+    let core_p = i32(popcnt9((opp | opp_terr) & core3));
+    score += (core_o - core_p);
+    return score;
+}
+
+// Top-4 Move Selector inside 9x9 bitboard (packed 7 bits/move: [0..6]=m0, [7..13]=m1, [14..20]=m2, [21..27]=m3, [28..31]=cnt)
+fn pick_top4_moves9(
+    mover: vec3<u32>,
+    enemy: vec3<u32>,
+    wall: vec3<u32>,
+    a_m: vec3<u32>,
+    a_e: vec3<u32>,
+    e1_m: vec3<u32>,
+    e1_e: vec3<u32>,
+    ko_bit: vec3<u32>,
+    focus_mask: vec3<u32>,
+    core5: vec3<u32>
+) -> u32 {
+    let empty = not9(mover | enemy | wall | ko_bit);
+    var cand_mask = empty & ((dilate9(mover | enemy) & core5) | (diag9(mover | enemy) & core5) | focus_mask);
+    if (!any9(cand_mask)) { return 0u; }
+
+    var cap_pts = vec3<u32>(0u);
+    var atari_pts = vec3<u32>(0u);
+    var rem_e = enemy & not9(a_e);
+    while (any9(rem_e)) {
+        let idx = ctz9(rem_e);
+        let g = flood9(bit9(idx), enemy);
+        rem_e = rem_e & not9(g);
+        if (any9(g & a_e)) { continue; }
+        let lm = dilate9(g) & empty;
+        let el = popcnt9(lm) + select(0u, 1u, any9(g & e1_e));
+        if (el == 1u) { cap_pts = cap_pts | lm; }
+        else if (el == 2u) { atari_pts = atari_pts | lm; }
+    }
+    var save_pts = vec3<u32>(0u);
+    var rem_m = mover & not9(a_m);
+    while (any9(rem_m)) {
+        let idx = ctz9(rem_m);
+        let g = flood9(bit9(idx), mover);
+        rem_m = rem_m & not9(g);
+        if (any9(g & a_m)) { continue; }
+        let lm = dilate9(g) & empty;
+        let el = popcnt9(lm) + select(0u, 1u, any9(g & e1_m));
+        if (el == 1u) { save_pts = save_pts | lm; }
+    }
+    cand_mask = cand_mask | (empty & ((cap_pts | save_pts) & core5));
+
+    var m0: u32 = 81u; var r0: i32 = 999;
+    var m1: u32 = 81u; var r1: i32 = 999;
+    var m2: u32 = 81u; var r2: i32 = 999;
+    var m3: u32 = 81u; var r3: i32 = 999;
+    var cnt: u32 = 0u;
+
+    let adj_all = dilate9(mover | enemy);
+    let adj_enemy = dilate9(enemy);
+    let adj_mover = dilate9(mover);
+
+    while (any9(cand_mask)) {
+        let p = ctz9(cand_mask);
+        let b = bit9(p);
+        cand_mask = cand_mask & not9(b);
+
+        var ray: i32 = 16;
+        if (any9(cap_pts & b)) { ray = 0; }
+        else if (any9(save_pts & b)) { ray = 2; }
+        else if (any9(atari_pts & b)) { ray = 4; }
+        else if (any9(adj_enemy & b) && any9(adj_mover & b)) { ray = 6; }
+        else if (any9(adj_all & b)) { ray = 9; }
+        else { ray = 13; }
+
+        if (any9(focus_mask & b)) { ray -= 1; }
+        let nb = dilate9(b);
+        if (!any9(nb & (empty | enemy)) && !any9(cap_pts & b)) {
+            ray += 14;
+        }
+
+        if (ray < r0) {
+            m3 = m2; r3 = r2; m2 = m1; r2 = r1; m1 = m0; r1 = r0; m0 = p; r0 = ray;
+            cnt = min(4u, cnt + 1u);
+        } else if (ray < r1) {
+            m3 = m2; r3 = r2; m2 = m1; r2 = r1; m1 = p; r1 = ray;
+            cnt = min(4u, cnt + 1u);
+        } else if (ray < r2) {
+            m3 = m2; r3 = r2; m2 = p; r2 = ray;
+            cnt = min(4u, cnt + 1u);
+        } else if (ray < r3) {
+            m3 = p; r3 = ray;
+            cnt = min(4u, cnt + 1u);
+        }
+    }
+    return m0 | (m1 << 7u) | (m2 << 14u) | (m3 << 21u) | (cnt << 28u);
+}
+
+fn quiesce9(
+    own_in: vec3<u32>,
+    opp_in: vec3<u32>,
+    wall: vec3<u32>,
+    open_mask: vec3<u32>,
+    a_own: vec3<u32>,
+    a_opp: vec3<u32>,
+    e1_own: vec3<u32>,
+    e1_opp: vec3<u32>,
+    big_own: vec3<u32>,
+    big_opp: vec3<u32>,
+    core3: vec3<u32>,
+    core5: vec3<u32>,
+    ko_in: vec3<u32>,
+    cap_diff_in: i32,
+    to_move_is_own: bool
+) -> i32 {
+    var own = own_in;
+    var opp = opp_in;
+    var ko = ko_in;
+    var cap_diff = cap_diff_in;
+    var best = eval9(own, opp, wall, open_mask, a_own, a_opp, e1_own, e1_opp, big_own, big_opp, core3, core5, cap_diff);
+    var turn_own = to_move_is_own;
+
+    for (var qply: u32 = 0u; qply < 2u; qply++) {
+        let empty = not9(own | opp | wall | ko);
+        var cap_pos: u32 = 81u;
+        var best_cap_sz: u32 = 0u;
+
+        if (turn_own) {
+            var rem = opp & not9(a_opp);
+            while (any9(rem)) {
+                let idx = ctz9(rem);
+                let g = flood9(bit9(idx), opp);
+                rem = rem & not9(g);
+                if (any9(g & a_opp)) { continue; }
+                let lm = dilate9(g) & empty;
+                let el = popcnt9(lm) + select(0u, 1u, any9(g & e1_opp));
+                if (el == 1u && any9(lm)) {
+                    let sz = popcnt9(g) + select(0u, 3u, any9(g & big_opp));
+                    if (sz > best_cap_sz) { best_cap_sz = sz; cap_pos = ctz9(lm); }
+                }
+            }
+            if (cap_pos >= 81u) { break; }
+            let mr = play9(cap_pos, own, opp, wall, a_own, a_opp, e1_own, e1_opp, big_opp, ko);
+            if (mr.legal == 0u) { break; }
+            own = mr.own; opp = mr.opp; ko = mr.ko_bit; cap_diff += mr.cap;
+            let sc = eval9(own, opp, wall, open_mask, a_own, a_opp, e1_own, e1_opp, big_own, big_opp, core3, core5, cap_diff);
+            if (sc > best) { best = sc; }
+        } else {
+            var rem = own & not9(a_own);
+            while (any9(rem)) {
+                let idx = ctz9(rem);
+                let g = flood9(bit9(idx), own);
+                rem = rem & not9(g);
+                if (any9(g & a_own)) { continue; }
+                let lm = dilate9(g) & empty;
+                let el = popcnt9(lm) + select(0u, 1u, any9(g & e1_own));
+                if (el == 1u && any9(lm)) {
+                    let sz = popcnt9(g) + select(0u, 3u, any9(g & big_own));
+                    if (sz > best_cap_sz) { best_cap_sz = sz; cap_pos = ctz9(lm); }
+                }
+            }
+            if (cap_pos >= 81u) { break; }
+            let mr = play9(cap_pos, opp, own, wall, a_opp, a_own, e1_opp, e1_own, big_own, ko);
+            if (mr.legal == 0u) { break; }
+            opp = mr.own; own = mr.opp; ko = mr.ko_bit; cap_diff -= mr.cap;
+            let sc = eval9(own, opp, wall, open_mask, a_own, a_opp, e1_own, e1_opp, big_own, big_opp, core3, core5, cap_diff);
+            if (sc < best) { best = sc; }
+        }
+        turn_own = !turn_own;
+    }
+    return best;
+}
+
+@compute @workgroup_size(64)
+fn qcsp_tiled_9x9_search(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>
+) {
+    let m = wid.x * 64u + lid.x;
+    let s = wid.y;
+    let N = P.board_n;
+    let n2 = P.num_cells;
+    if (m >= n2 || s >= P.batch_size) { return; }
+
+    let p_base = s * PREP_STRIDE;
+    let t_base = s * TILE_STRIDE + m * TILE_CELL_WORDS;
+    let meta_m = u32(prep_buf[p_base + PREP_HEADER + m * PREP_CELL_WORDS]);
+    let col_m = meta_m & 3u;
+    let is_legal = (meta_m & 4u) != 0u;
+
+    if (col_m != 0u || !is_legal) {
+        tile_buf[t_base + 0u] = -1000000;
+        tile_buf[t_base + 1u] = 0;
+        tile_buf[t_base + 2u] = 0;
+        tile_buf[t_base + 3u] = select(0, select(-128, 128, col_m == 1u), col_m != 0u);
+        return;
+    }
+
+    let r0 = i32(m / N);
+    let c0 = i32(m % N);
+    let max_top = max(0, i32(N) - 9);
+    let top_r = clamp(r0 - 4, 0, max_top);
+    let top_c = clamp(c0 - 4, 0, max_top);
+    let root_pos = u32((r0 - top_r) * 9 + (c0 - top_c));
+    let root_b = bit9(root_pos);
+    let cross_mask = root_b | dilate9(root_b);
+    let core3 = cross_mask | diag9(root_b);
+    let core5 = core3 | dilate9(core3) | diag9(core3);
+
+    var bb_own = vec3<u32>(0u);
+    var bb_opp = vec3<u32>(0u);
+    var bb_wall = vec3<u32>(0u);
+    var bb_big_own = vec3<u32>(0u);
+    var bb_big_opp = vec3<u32>(0u);
+
+    for (var dr: i32 = 0; dr < 9; dr++) {
+        let rr = top_r + dr;
+        for (var dc: i32 = 0; dc < 9; dc++) {
+            let cc = top_c + dc;
+            let pos = u32(dr * 9 + dc);
+            let b = bit9(pos);
+            if (rr < 0 || rr >= i32(N) || cc < 0 || cc >= i32(N)) {
+                bb_wall = bb_wall | b;
+                continue;
+            }
+            let gi = u32(rr) * N + u32(cc);
+            let co = p_base + PREP_HEADER + gi * PREP_CELL_WORDS;
+            let gmeta = u32(prep_buf[co + 0u]);
+            let gcol = gmeta & 3u;
+            let ls = u32(prep_buf[co + 1u]);
+            let gsz = (ls >> 8u) & 255u;
+            if (gcol == 1u) {
+                bb_own = bb_own | b;
+                if (gsz >= 4u) { bb_big_own = bb_big_own | b; }
+            } else if (gcol == 2u) {
+                bb_opp = bb_opp | b;
+                if (gsz >= 4u) { bb_big_opp = bb_big_opp | b; }
+            }
+        }
+    }
+
+    if (!any9((bb_own | bb_opp) & core5) && !any9(bb_own | bb_opp)) {
+        tile_buf[t_base + 0u] = 0;
+        tile_buf[t_base + 1u] = 0;
+        tile_buf[t_base + 2u] = 0;
+        tile_buf[t_base + 3u] = 0;
+        return;
+    }
+
+    let empty0 = not9(bb_own | bb_opp | bb_wall);
+    var a_own = vec3<u32>(0u);
+    var a_opp = vec3<u32>(0u);
+    var e1_own = vec3<u32>(0u);
+    var e1_opp = vec3<u32>(0u);
+
+    let ring_outer9 = vec3<u32>(0x040603FFu, 0x04060301u, 0x07FE0301u);
+    var ring_stones = (bb_own | bb_opp) & ring_outer9;
+    while (any9(ring_stones)) {
+        let p = ctz9(ring_stones);
+        let b = bit9(p);
+        ring_stones = ring_stones & not9(b);
+        let dr = i32(p / 9u);
+        let dc = i32(p % 9u);
+        let gi = u32(top_r + dr) * N + u32(top_c + dc);
+        let ls = u32(prep_buf[p_base + PREP_HEADER + gi * PREP_CELL_WORDS + 1u]);
+        let glibs = ls & 255u;
+        let is_o = any9(bb_own & b);
+        let g = flood9(b, select(bb_opp, bb_own, is_o));
+        let int_libs = popcnt9(dilate9(g) & empty0);
+        let ext_libs = select(0u, glibs - int_libs, glibs > int_libs);
+        if (ext_libs >= 2u) {
+            if (is_o) { a_own = a_own | b; } else { a_opp = a_opp | b; }
+        } else if (ext_libs == 1u) {
+            if (is_o) { e1_own = e1_own | b; } else { e1_opp = e1_opp | b; }
+        }
+    }
+
+    var open_mask = vec3<u32>(0u);
+    if (top_r > 0) { open_mask.x |= ROW0_9; }
+    if (top_r + 8 < i32(N) - 1) { open_mask.z |= ROW2_9; }
+    if (top_c > 0) { open_mask = open_mask | vec3<u32>(COL0_27); }
+    if (top_c + 8 < i32(N) - 1) { open_mask = open_mask | vec3<u32>(COL8_27); }
+    open_mask = open_mask & not9(bb_wall);
+
+    let v_static = eval9(bb_own, bb_opp, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp, bb_big_own, bb_big_opp, core3, core5, 0);
+
+    // Pre-move inspection around root_pos for 1-lib own atari rescue & 2-lib pre-atari ladder defense
+    var was_saving_own_atari: bool = false;
+    var pre_dead_own2_sz: i32 = 0;
+    var adj_own_pre = dilate9(root_b) & bb_own;
+    while (any9(adj_own_pre)) {
+        let op = ctz9(adj_own_pre);
+        let og = flood9(bit9(op), bb_own);
+        adj_own_pre = adj_own_pre & not9(og);
+        if (any9(og & a_own)) { continue; }
+        let oel = chain_eff_libs9(og, empty0, a_own, e1_own);
+        if (oel == 1u) {
+            was_saving_own_atari = true;
+        } else if (oel == 2u) {
+            if (ladder_captured9(op, bb_opp, bb_own, bb_wall, open_mask, a_opp, a_own, e1_opp, e1_own, bb_big_opp, bb_big_own, vec3<u32>(0u), true, p_base, N, top_r, top_c, 1u) == 1) {
+                pre_dead_own2_sz = max(pre_dead_own2_sz, i32(popcnt9(og)) + select(0, 3, any9(og & bb_big_own)));
+            }
+        }
+    }
+
+    let root_r = play9(root_pos, bb_own, bb_opp, bb_wall, a_own, a_opp, e1_own, e1_opp, bb_big_opp, vec3<u32>(0u));
+    if (root_r.legal == 0u) {
+        tile_buf[t_base + 0u] = -1000000;
+        tile_buf[t_base + 1u] = 0;
+        tile_buf[t_base + 2u] = 0;
+        tile_buf[t_base + 3u] = 0;
+        return;
+    }
+
+    var v_play = quiesce9(
+        root_r.own, root_r.opp, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+        bb_big_own, bb_big_opp, core3, core5, root_r.ko_bit, root_r.cap, true
+    );
+    var opp_answered: i32 = 0;
+
+    let opp_pack = pick_top4_moves9(
+        root_r.opp, root_r.own, bb_wall, a_opp, a_own, e1_opp, e1_own,
+        root_r.ko_bit, core3, core5
+    );
+    let opp_cnt = (opp_pack >> 28u) & 7u;
+
+    for (var i1: u32 = 0u; i1 < opp_cnt; i1++) {
+        let p1 = (opp_pack >> (i1 * 7u)) & 127u;
+        let mr1 = play9(p1, root_r.opp, root_r.own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, root_r.ko_bit);
+        if (mr1.legal == 0u) { continue; }
+        let o1 = mr1.opp;
+        let e1 = mr1.own;
+        let cd1 = root_r.cap - mr1.cap;
+
+        var best_own2 = quiesce9(
+            o1, e1, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+            bb_big_own, bb_big_opp, core3, core5, mr1.ko_bit, cd1, false
+        );
+        if (best_own2 < v_play) {
+            let own2_pack = pick_top4_moves9(
+                o1, e1, bb_wall, a_own, a_opp, e1_own, e1_opp,
+                mr1.ko_bit, core3, core5
+            );
+            let own2_cnt = min(3u, (own2_pack >> 28u) & 7u);
+            for (var i2: u32 = 0u; i2 < own2_cnt; i2++) {
+                let p2 = (own2_pack >> (i2 * 7u)) & 127u;
+                let mr2 = play9(p2, o1, e1, bb_wall, a_own, a_opp, e1_own, e1_opp, bb_big_opp, mr1.ko_bit);
+                if (mr2.legal == 0u) { continue; }
+                let sc2 = quiesce9(
+                    mr2.own, mr2.opp, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+                    bb_big_own, bb_big_opp, core3, core5, mr2.ko_bit, cd1 + mr2.cap, false
+                );
+                if (sc2 > best_own2) { best_own2 = sc2; }
+                if (best_own2 >= v_play) { break; }
+            }
+        }
+        if (best_own2 < v_play) {
+            v_play = best_own2;
+            opp_answered = 1;
+        }
+    }
+
+    var v_opp = v_static;
+    let opp0_pack = pick_top4_moves9(
+        bb_opp, bb_own, bb_wall, a_opp, a_own, e1_opp, e1_own,
+        vec3<u32>(0u), cross_mask, core5
+    );
+    let opp0_cnt = (opp0_pack >> 28u) & 7u;
+
+    for (var j1: u32 = 0u; j1 <= opp0_cnt; j1++) {
+        let q1 = select((opp0_pack >> ((j1 - 1u) * 7u)) & 127u, root_pos, j1 == 0u);
+        if (j1 > 0u && q1 == root_pos) { continue; }
+        if (!any9(bit9(q1) & cross_mask)) { continue; }
+        let mr1 = play9(q1, bb_opp, bb_own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, vec3<u32>(0u));
+        if (mr1.legal == 0u) { continue; }
+        let o1 = mr1.opp;
+        let e1 = mr1.own;
+        let cd1 = -mr1.cap;
+
+        var best_own2 = quiesce9(
+            o1, e1, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+            bb_big_own, bb_big_opp, core3, core5, mr1.ko_bit, cd1, false
+        );
+        if (best_own2 < v_opp) {
+            let own2_pack = pick_top4_moves9(
+                o1, e1, bb_wall, a_own, a_opp, e1_own, e1_opp,
+                mr1.ko_bit, core3, core5
+            );
+            let own2_cnt = min(3u, (own2_pack >> 28u) & 7u);
+            for (var j2: u32 = 0u; j2 < own2_cnt; j2++) {
+                let q2 = (own2_pack >> (j2 * 7u)) & 127u;
+                let mr2 = play9(q2, o1, e1, bb_wall, a_own, a_opp, e1_own, e1_opp, bb_big_opp, mr1.ko_bit);
+                if (mr2.legal == 0u) { continue; }
+                let sc2 = quiesce9(
+                    mr2.own, mr2.opp, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+                    bb_big_own, bb_big_opp, core3, core5, mr2.ko_bit, cd1 + mr2.cap, false
+                );
+                if (sc2 > best_own2) { best_own2 = sc2; }
+                if (best_own2 >= v_opp) { break; }
+            }
+        }
+        if (best_own2 < v_opp) { v_opp = best_own2; }
+    }
+
+    // --- 16-Step Ladder (Shicho), Net (Geta) & 19x19 Corridor Evaluation ---
+    var ladder_delta: i32 = 0;
+    var broken_chase: bool = false;
+    let empty_post = not9(root_r.own | root_r.opp | bb_wall);
+    let self_g = flood9(root_b, root_r.own);
+    let self_libs = chain_eff_libs9(self_g, empty_post, a_own, e1_own);
+    let self_sz = i32(popcnt9(self_g)) + select(0, 3, any9(self_g & bb_big_own));
+
+    // 1. Self-ladder check (exempting winning snapback / throw-in sacrifices where v_play - v_static >= 10)
+    if (!any9(self_g & a_own) && (self_libs == 1u || self_libs == 2u)) {
+        let self_dies = ladder_captured9(
+            root_pos, root_r.opp, root_r.own, bb_wall, open_mask, a_opp, a_own, e1_opp, e1_own,
+            bb_big_opp, bb_big_own, root_r.ko_bit, true, p_base, N, top_r, top_c, 1u
+        );
+        if (self_dies == 1) {
+            if (v_play - v_static < 10) {
+                if (was_saving_own_atari) {
+                    ladder_delta -= (self_sz * 10 + 18);
+                } else {
+                    ladder_delta -= (self_sz * 6 + 8);
+                }
+            }
+        } else {
+            if (was_saving_own_atari) {
+                ladder_delta += min(16, self_sz * 3);
+            }
+            if (pre_dead_own2_sz > 0) {
+                ladder_delta += min(24, pre_dead_own2_sz * 5 + 6);
+            }
+        }
+    } else if (pre_dead_own2_sz > 0 && self_libs >= 3u) {
+        ladder_delta += min(24, pre_dead_own2_sz * 5 + 6);
+    }
+
+    // 2. Attacking ladder & double-atari fork check on enemy groups directly ataried by root_b
+    var adj_opp_post = dilate9(root_b) & root_r.opp;
+    var atari_group_cnt: u32 = 0u;
+    var atari_libs_union = vec3<u32>(0u);
+    var min_atari_sz: i32 = 999;
+    var broken_cnt: u32 = 0u;
+    while (any9(adj_opp_post)) {
+        let ep = ctz9(adj_opp_post);
+        let eg = flood9(bit9(ep), root_r.opp);
+        adj_opp_post = adj_opp_post & not9(eg);
+        if (any9(eg & a_opp)) { continue; }
+        let elm = dilate9(eg) & empty_post;
+        let eel = popcnt9(elm) + select(0u, 1u, any9(eg & e1_opp));
+        if (eel == 1u) {
+            let esz = i32(popcnt9(eg)) + select(0, 3, any9(eg & bb_big_opp));
+            atari_group_cnt += 1u;
+            atari_libs_union = atari_libs_union | elm;
+            min_atari_sz = min(min_atari_sz, esz);
+            let opp_dies = ladder_captured9(
+                ep, root_r.own, root_r.opp, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp,
+                bb_big_own, bb_big_opp, root_r.ko_bit, false, p_base, N, top_r, top_c, 2u
+            );
+            if (opp_dies == 1) {
+                ladder_delta += min(32, esz * 6 + 8);
+            } else if (
+                root_r.cap == 0 &&
+                !any9(eg & e1_opp) &&
+                !was_saving_own_atari &&
+                pre_dead_own2_sz == 0 &&
+                self_libs <= 3u &&
+                popcnt9(self_g) <= 2u
+            ) {
+                broken_cnt += 1u;
+            }
+        }
+    }
+    if (atari_group_cnt >= 2u && popcnt9(atari_libs_union) >= 2u && self_libs >= 2u) {
+        // Simultaneous double-atari fork: opponent cannot rescue two distinct last liberties at once
+        ladder_delta += min(28, min_atari_sz * 6 + 10);
+        broken_chase = false;
+    } else if (broken_cnt > 0u && ladder_delta <= 0) {
+        // Chasing a single broken/losing ladder leaves a thin cuttable stone behind
+        ladder_delta -= 18;
+        broken_chase = true;
+    }
+
+    // 3. Geta (Net) check on nearby 2-liberty enemy groups newly netted by root_b
+    var near_opp = root_r.opp & core3 & not9(a_opp);
+    while (any9(near_opp)) {
+        let np = ctz9(near_opp);
+        let ng = flood9(bit9(np), root_r.opp);
+        near_opp = near_opp & not9(ng);
+        if (any9(ng & a_opp)) { continue; }
+        let nlm = dilate9(ng) & empty_post;
+        let nel = popcnt9(nlm) + select(0u, 1u, any9(ng & e1_opp));
+        if (
+            nel == 2u &&
+            popcnt9(nlm) == 2u &&
+            !any9(dilate9(root_b) & ng) &&
+            any9((dilate9(nlm) | diag9(nlm)) & root_b)
+        ) {
+            let nl0 = ctz9(nlm);
+            let nl1 = ctz9(nlm & not9(bit9(nl0)));
+            let ex0 = play9(nl0, root_r.opp, root_r.own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, root_r.ko_bit);
+            let ex1 = play9(nl1, root_r.opp, root_r.own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, root_r.ko_bit);
+            let d0 = select(1, ladder_captured9(nl0, ex0.opp, ex0.own, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp, bb_big_own, bb_big_opp, ex0.ko_bit, true, p_base, N, top_r, top_c, 2u), ex0.legal != 0u && ex0.cap == 0);
+            let d1 = select(1, ladder_captured9(nl1, ex1.opp, ex1.own, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp, bb_big_own, bb_big_opp, ex1.ko_bit, true, p_base, N, top_r, top_c, 2u), ex1.legal != 0u && ex1.cap == 0);
+            if (d0 == 1 && d1 == 1) {
+                let pex0 = play9(nl0, bb_opp, bb_own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, vec3<u32>(0u));
+                let pex1 = play9(nl1, bb_opp, bb_own, bb_wall, a_opp, a_own, e1_opp, e1_own, bb_big_own, vec3<u32>(0u));
+                let pd0 = select(1, ladder_captured9(nl0, pex0.opp, pex0.own, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp, bb_big_own, bb_big_opp, pex0.ko_bit, true, p_base, N, top_r, top_c, 2u), pex0.legal != 0u && pex0.cap == 0);
+                let pd1 = select(1, ladder_captured9(nl1, pex1.opp, pex1.own, bb_wall, open_mask, a_own, a_opp, e1_own, e1_opp, bb_big_own, bb_big_opp, pex1.ko_bit, true, p_base, N, top_r, top_c, 2u), pex1.legal != 0u && pex1.cap == 0);
+                if (pd0 == 0 || pd1 == 0) {
+                    let nsz = i32(popcnt9(ng)) + select(0, 3, any9(ng & bb_big_opp));
+                    ladder_delta += min(28, nsz * 5 + 8);
+                }
+            }
+        }
+    }
+
+    let gain_play = v_play - v_static;
+    let urgency = v_static - v_opp;
+    let sente_b = select(0, 3, opp_answered != 0 && gain_play > 0 && !broken_chase);
+    let ladder_scaled = (ladder_delta * P.ladder_weight) >> 4u;
+    let swing_score = gain_play * 2 + urgency * 2 + sente_b + ladder_scaled;
+
+    let eq_mid = (v_play + v_opp) >> 1u;
+    let center_own = clamp(eq_mid * 8, -128, 128);
+
+    tile_buf[t_base + 0u] = swing_score;
+    tile_buf[t_base + 1u] = v_play;
+    tile_buf[t_base + 2u] = v_opp;
+    tile_buf[t_base + 3u] = center_own;
+}
+
+// ---------------------------------------------------------------------------
 // Pass 3: Global Policy, Dead-Stone-Aware Value & Ownership Aggregation
 // Dispatch: (B, 1, 1) with @workgroup_size(64)
 // ---------------------------------------------------------------------------
@@ -2430,6 +3561,861 @@ function quiesce5JS(ownIn, oppIn, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigO
 }
 
 // ---------------------------------------------------------------------------
+// 3B. Bit-Exact JS CPU Mirror of 9x9 Bitboard + 14-Ply Ladder Solver (`qcsp9`)
+// ---------------------------------------------------------------------------
+
+const MASK27_JS      = 0x07FFFFFF;
+const NOT_COL0_27_JS = 0x07FBFDFE;
+const NOT_COL8_27_JS = 0x03FDFEFF;
+const ROW0_9_JS      = 0x000001FF;
+const ROW2_9_JS      = 0x07FC0000;
+const COL0_27_JS     = 0x00040201;
+const COL8_27_JS     = 0x04020100;
+const RING_OUTER9_JS = [0x040603FF, 0x04060301, 0x07FE0301];
+const CORE9_3X3_JS   = [0, 0x00E07038, 0];
+const CORE9_5X5_JS   = [0x01F00000, 0x01F0F87C, 0x0000007C];
+const CENTER9_JS     = [0, 8192, 0];
+const ZERO9_JS       = [0, 0, 0];
+
+function bit9JS(pos) {
+    const p = pos >>> 0;
+    if (p < 27) return [(1 << p) >>> 0, 0, 0];
+    if (p < 54) return [0, (1 << (p - 27)) >>> 0, 0];
+    if (p < 81) return [0, 0, (1 << (p - 54)) >>> 0];
+    return [0, 0, 0];
+}
+
+function any9JS(m) {
+    return ((m[0] | m[1] | m[2]) >>> 0) !== 0;
+}
+
+function eq9JS(a, b) {
+    return (((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2])) >>> 0) === 0;
+}
+
+function or9JS(a, b) {
+    return [(a[0] | b[0]) >>> 0, (a[1] | b[1]) >>> 0, (a[2] | b[2]) >>> 0];
+}
+
+function and9JS(a, b) {
+    return [(a[0] & b[0]) >>> 0, (a[1] & b[1]) >>> 0, (a[2] & b[2]) >>> 0];
+}
+
+function not9JS(m) {
+    return [(MASK27_JS & ~m[0]) >>> 0, (MASK27_JS & ~m[1]) >>> 0, (MASK27_JS & ~m[2]) >>> 0];
+}
+
+function andNot9JS(a, b) {
+    return [(a[0] & ~b[0]) >>> 0, (a[1] & ~b[1]) >>> 0, (a[2] & ~b[2]) >>> 0];
+}
+
+function popcnt9JS(m) {
+    return popcnt32(m[0]) + popcnt32(m[1]) + popcnt32(m[2]);
+}
+
+function ctz9JS(m) {
+    if (m[0] !== 0) return ctz32(m[0]);
+    if (m[1] !== 0) return 27 + ctz32(m[1]);
+    if (m[2] !== 0) return 54 + ctz32(m[2]);
+    return 81;
+}
+
+function dilate9JS(m) {
+    const x = m[0] >>> 0, y = m[1] >>> 0, z = m[2] >>> 0;
+    const ex = ((x & NOT_COL8_27_JS) << 1) >>> 0;
+    const ey = ((y & NOT_COL8_27_JS) << 1) >>> 0;
+    const ez = ((z & NOT_COL8_27_JS) << 1) >>> 0;
+    const wx = (x & NOT_COL0_27_JS) >>> 1;
+    const wy = (y & NOT_COL0_27_JS) >>> 1;
+    const wz = (z & NOT_COL0_27_JS) >>> 1;
+    const sx = ((x << 9) & MASK27_JS) >>> 0;
+    const sy = (((y << 9) | (x >>> 18)) & MASK27_JS) >>> 0;
+    const sz = (((z << 9) | (y >>> 18)) & MASK27_JS) >>> 0;
+    const nx = ((x >>> 9) | ((y & ROW0_9_JS) << 18)) >>> 0;
+    const ny = ((y >>> 9) | ((z & ROW0_9_JS) << 18)) >>> 0;
+    const nz = z >>> 9;
+    return [(ex | wx | sx | nx) >>> 0, (ey | wy | sy | ny) >>> 0, (ez | wz | sz | nz) >>> 0];
+}
+
+function diag9JS(m) {
+    const hx = (((m[0] & NOT_COL8_27_JS) << 1) | ((m[0] & NOT_COL0_27_JS) >>> 1)) >>> 0;
+    const hy = (((m[1] & NOT_COL8_27_JS) << 1) | ((m[1] & NOT_COL0_27_JS) >>> 1)) >>> 0;
+    const hz = (((m[2] & NOT_COL8_27_JS) << 1) | ((m[2] & NOT_COL0_27_JS) >>> 1)) >>> 0;
+    const sx = ((hx << 9) & MASK27_JS) >>> 0;
+    const sy = (((hy << 9) | (hx >>> 18)) & MASK27_JS) >>> 0;
+    const sz = (((hz << 9) | (hy >>> 18)) & MASK27_JS) >>> 0;
+    const nx = ((hx >>> 9) | ((hy & ROW0_9_JS) << 18)) >>> 0;
+    const ny = ((hy >>> 9) | ((hz & ROW0_9_JS) << 18)) >>> 0;
+    const nz = hz >>> 9;
+    return [(sx | nx) >>> 0, (sy | ny) >>> 0, (sz | nz) >>> 0];
+}
+
+function flood9JS(seed, colorBb) {
+    let g = and9JS(seed, colorBb);
+    if (!any9JS(g)) return [0, 0, 0];
+    for (let it = 0; it < 24; it++) {
+        const nxt = or9JS(g, and9JS(dilate9JS(g), colorBb));
+        if (eq9JS(nxt, g)) break;
+        g = nxt;
+    }
+    return g;
+}
+
+function chainEffLibs9JS(g, emptyBb, anchorBb, ext1Bb) {
+    const internal = popcnt9JS(and9JS(dilate9JS(g), emptyBb));
+    if (any9JS(and9JS(g, anchorBb))) return internal + 2;
+    if (any9JS(and9JS(g, ext1Bb))) return internal + 1;
+    return internal;
+}
+
+function play9JS(pos, ownIn, oppIn, wall, aOwn, aOpp, e1Own, e1Opp, bigOpp, koBit) {
+    if (pos >= 81) return { own: ownIn, opp: oppIn, cap: 0, koBit: ZERO9_JS, legal: 1 };
+    const b = bit9JS(pos);
+    if (any9JS(and9JS(or9JS(or9JS(ownIn, oppIn), or9JS(wall, koBit)), b))) {
+        return { own: ownIn, opp: oppIn, cap: 0, koBit: ZERO9_JS, legal: 0 };
+    }
+    const own1 = or9JS(ownIn, b);
+    let opp1 = oppIn;
+    const emptyPre = not9JS(or9JS(or9JS(own1, opp1), wall));
+    let capStones = 0;
+    let capMask = ZERO9_JS;
+
+    let adjOpp = and9JS(dilate9JS(b), opp1);
+    while (any9JS(adjOpp)) {
+        const nbIdx = ctz9JS(adjOpp);
+        const g = flood9JS(bit9JS(nbIdx), opp1);
+        adjOpp = andNot9JS(adjOpp, g);
+        const elibs = chainEffLibs9JS(g, emptyPre, aOpp, e1Opp);
+        if (elibs === 0) {
+            opp1 = andNot9JS(opp1, g);
+            capMask = or9JS(capMask, g);
+            const cnt = popcnt9JS(g);
+            const extBonus = any9JS(and9JS(g, bigOpp)) ? 3 : 0;
+            capStones += cnt + extBonus;
+        }
+    }
+
+    const emptyPost = not9JS(or9JS(or9JS(own1, opp1), wall));
+    const selfG = flood9JS(b, own1);
+    const selfLibs = chainEffLibs9JS(selfG, emptyPost, aOwn, e1Own);
+    if (selfLibs === 0) return { own: ownIn, opp: oppIn, cap: 0, koBit: ZERO9_JS, legal: 0 };
+
+    let nextKo = ZERO9_JS;
+    if (popcnt9JS(capMask) === 1 && popcnt9JS(selfG) === 1 && selfLibs === 1) {
+        nextKo = capMask;
+    }
+    return { own: own1, opp: opp1, cap: capStones, koBit: nextKo, legal: 1 };
+}
+
+function runnerCanCounterCapture9JS(gRunner, runnerBb, chaserBb, wall, aR, aC, e1R, e1C, bigC, ko) {
+    const empty = not9JS(or9JS(or9JS(runnerBb, chaserBb), wall));
+    let adjC = and9JS(dilate9JS(gRunner), chaserBb);
+    while (any9JS(adjC)) {
+        const ci = ctz9JS(adjC);
+        const cg = flood9JS(bit9JS(ci), chaserBb);
+        adjC = andNot9JS(adjC, cg);
+        if (any9JS(and9JS(cg, aC))) continue;
+        const clm = and9JS(dilate9JS(cg), empty);
+        const cel = popcnt9JS(clm) + (any9JS(and9JS(cg, e1C)) ? 1 : 0);
+        if (cel === 1 && any9JS(clm)) {
+            const capP = ctz9JS(clm);
+            const mr = play9JS(capP, runnerBb, chaserBb, wall, aR, aC, e1R, e1C, bigC, ko);
+            if (mr.legal !== 0 && mr.cap > 0) return true;
+        }
+    }
+    return false;
+}
+
+function prepCol9JS(cell, N, r, c) {
+    if (r < 0 || r >= N || c < 0 || c >= N) return 3;
+    return cell[r * N + c] & 3;
+}
+
+function prepLibs9JS(libs, N, r, c) {
+    if (r < 0 || r >= N || c < 0 || c >= N) return 0;
+    return Math.min(255, libs[r * N + c]);
+}
+
+function shichoCorridorContinuation9JS(cell, N, topR, topC, s0Dr, s0Dc, escDr, escDc, gAfter, runnerCol) {
+    if (Math.abs(escDr - s0Dr) < 1 || Math.abs(escDc - s0Dc) < 1) return 0;
+    const vr = escDr >= s0Dr ? 1 : -1;
+    const vc = escDc >= s0Dc ? 1 : -1;
+    const chaserCol = 3 - runnerCol;
+
+    const prevRDr = escDr - vr;
+    const hasPrevR = (prevRDr >= 0 && prevRDr < 9) && any9JS(and9JS(bit9JS(prevRDr * 9 + escDc), gAfter));
+
+    let curR = topR + escDr;
+    let curC = topC + escDc;
+    let stepCNext = hasPrevR;
+
+    for (let k = 0; k < 36; k++) {
+        let atkR, atkC, nxtR, nxtC, out1R, out1C, out2R, out2C;
+        if (stepCNext) {
+            atkR = curR + vr; atkC = curC;
+            nxtR = curR;      nxtC = curC + vc;
+            out1R = atkR + vr; out1C = atkC;
+            out2R = atkR;      out2C = atkC - vc;
+        } else {
+            atkR = curR;      atkC = curC + vc;
+            nxtR = curR + vr; nxtC = curC;
+            out1R = atkR;      out1C = atkC + vc;
+            out2R = atkR - vr; out2C = atkC;
+        }
+
+        const acol = prepCol9JS(cell, N, atkR, atkC);
+        if (acol === runnerCol) return 0;
+        if (acol === 0) {
+            const o1 = prepCol9JS(cell, N, out1R, out1C);
+            const o2 = prepCol9JS(cell, N, out2R, out2C);
+            if (o1 !== chaserCol && o2 !== chaserCol && (o1 === runnerCol || o2 === runnerCol)) {
+                return 0;
+            }
+        }
+
+        const ncol = prepCol9JS(cell, N, nxtR, nxtC);
+        if (ncol === 3 || ncol === chaserCol) return 1;
+        if (ncol === runnerCol) return 0;
+
+        curR = nxtR;
+        curC = nxtC;
+        stepCNext = !stepCNext;
+    }
+    return 1;
+}
+
+function ladderCaptured9JS(
+    seedPos, chaserIn, runnerIn, wall, openMask, aC, aR, e1C, e1R, bigC, bigR,
+    koIn, chaserTurnFirst, cell, libs, N, topR, topC, runnerCol
+) {
+    let chaser = chaserIn;
+    let runner = runnerIn;
+    let ko = koIn;
+    let seed = seedPos >>> 0;
+    let turnC = Boolean(chaserTurnFirst);
+    const s0Dr = (seed / 9) | 0;
+    const s0Dc = seed % 9;
+
+    for (let step = 0; step < 16; step++) {
+        const g = flood9JS(bit9JS(seed), runner);
+        if (!any9JS(g)) return 1;
+        if (any9JS(and9JS(g, aR))) return 0;
+        const empty = not9JS(or9JS(or9JS(chaser, runner), wall));
+        const lm = and9JS(dilate9JS(g), empty);
+        const el = popcnt9JS(lm) + (any9JS(and9JS(g, e1R)) ? 1 : 0);
+        if (el === 0) return 1;
+        if (el >= 3) return 0;
+
+        if (!turnC) {
+            if (runnerCanCounterCapture9JS(g, runner, chaser, wall, aR, aC, e1R, e1C, bigC, ko)) return 0;
+            if (el >= 2) return 0;
+            if (!any9JS(lm)) return 0;
+            const escP = ctz9JS(lm);
+            const mr = play9JS(escP, runner, chaser, wall, aR, aC, e1R, e1C, bigC, ko);
+            if (mr.legal === 0) return 1;
+            if (mr.cap > 0) return 0;
+            runner = mr.own;
+            chaser = mr.opp;
+            ko = mr.koBit;
+            seed = escP;
+            const g2 = flood9JS(bit9JS(seed), runner);
+            if (any9JS(and9JS(g2, aR))) return 0;
+            const el2 = chainEffLibs9JS(g2, not9JS(or9JS(or9JS(chaser, runner), wall)), aR, e1R);
+            if (el2 >= 3) return 0;
+            if (el2 <= 1) {
+                if (any9JS(and9JS(bit9JS(escP), openMask)) && !any9JS(and9JS(g2, e1R))) {
+                    const edr = (escP / 9) | 0;
+                    const edc = escP % 9;
+                    const rre = topR + edr;
+                    const cce = topC + edc;
+                    let extL = 0;
+                    if (edr === 0 && topR > 0) {
+                        const oc = prepCol9JS(cell, N, rre - 1, cce);
+                        if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre - 1, cce));
+                    }
+                    if (edr === 8 && topR + 8 < N - 1) {
+                        const oc = prepCol9JS(cell, N, rre + 1, cce);
+                        if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre + 1, cce));
+                    }
+                    if (edc === 0 && topC > 0) {
+                        const oc = prepCol9JS(cell, N, rre, cce - 1);
+                        if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre, cce - 1));
+                    }
+                    if (edc === 8 && topC + 8 < N - 1) {
+                        const oc = prepCol9JS(cell, N, rre, cce + 1);
+                        if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre, cce + 1));
+                    }
+                    if (el2 + extL >= 3) return 0;
+                    if (el2 + extL === 2) {
+                        return shichoCorridorContinuation9JS(cell, N, topR, topC, s0Dr, s0Dc, edr, edc, g2, runnerCol);
+                    }
+                }
+                return 1;
+            }
+            turnC = true;
+            continue;
+        }
+
+        if (el === 1) {
+            if (!any9JS(lm)) return 0;
+            const capP = ctz9JS(lm);
+            const mr = play9JS(capP, chaser, runner, wall, aC, aR, e1C, e1R, bigR, ko);
+            if (mr.legal !== 0 && !any9JS(flood9JS(bit9JS(seed), mr.opp))) return 1;
+            return 0;
+        }
+
+        if (popcnt9JS(lm) < 2) return 0;
+        const l0 = ctz9JS(lm);
+        const l1 = ctz9JS(andNot9JS(lm, bit9JS(l0)));
+
+        let bestDir = -1;
+        let bestCLibs = 0;
+        let nextRunner = runner;
+        let nextChaser = chaser;
+        let nextKo = ko;
+        let nextSeed = seed;
+
+        for (let d = 0; d < 2; d++) {
+            const atk = d === 0 ? l0 : l1;
+            const esc = d === 0 ? l1 : l0;
+            const mrC = play9JS(atk, chaser, runner, wall, aC, aR, e1C, e1R, bigR, ko);
+            if (mrC.legal === 0) continue;
+            const gMid = flood9JS(bit9JS(seed), mrC.opp);
+            if (!any9JS(gMid)) return 1;
+            const empMid = not9JS(or9JS(or9JS(mrC.own, mrC.opp), wall));
+            const cg = flood9JS(bit9JS(atk), mrC.own);
+            const cLibs = chainEffLibs9JS(cg, empMid, aC, e1C);
+            if (cLibs <= 1) continue;
+            if (runnerCanCounterCapture9JS(gMid, mrC.opp, mrC.own, wall, aR, aC, e1R, e1C, bigC, mrC.koBit)) continue;
+            const mrR = play9JS(esc, mrC.opp, mrC.own, wall, aR, aC, e1R, e1C, bigC, mrC.koBit);
+            if (mrR.legal === 0) return 1;
+            if (mrR.cap > 0) continue;
+            const gAfter = flood9JS(bit9JS(esc), mrR.own);
+            if (any9JS(and9JS(gAfter, aR))) continue;
+            const elAfter = chainEffLibs9JS(gAfter, not9JS(or9JS(or9JS(mrR.own, mrR.opp), wall)), aR, e1R);
+
+            if (any9JS(and9JS(bit9JS(esc), openMask)) && !any9JS(and9JS(gAfter, e1R))) {
+                const edr = (esc / 9) | 0;
+                const edc = esc % 9;
+                const rre = topR + edr;
+                const cce = topC + edc;
+                let extL = 0;
+                if (edr === 0 && topR > 0) {
+                    const oc = prepCol9JS(cell, N, rre - 1, cce);
+                    if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre - 1, cce));
+                }
+                if (edr === 8 && topR + 8 < N - 1) {
+                    const oc = prepCol9JS(cell, N, rre + 1, cce);
+                    if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre + 1, cce));
+                }
+                if (edc === 0 && topC > 0) {
+                    const oc = prepCol9JS(cell, N, rre, cce - 1);
+                    if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre, cce - 1));
+                }
+                if (edc === 8 && topC + 8 < N - 1) {
+                    const oc = prepCol9JS(cell, N, rre, cce + 1);
+                    if (oc === 0) extL += 1; else if (oc === runnerCol) extL += Math.min(2, prepLibs9JS(libs, N, rre, cce + 1));
+                }
+                const totEl = elAfter + extL;
+                if (totEl <= 1) return 1;
+                if (totEl >= 3) continue;
+                if (extL >= 1) {
+                    if (shichoCorridorContinuation9JS(cell, N, topR, topC, s0Dr, s0Dc, edr, edc, gAfter, runnerCol) === 1) {
+                        return 1;
+                    }
+                    continue;
+                }
+            }
+
+            if (elAfter <= 1) return 1;
+            if (elAfter === 2 && (bestDir < 0 || cLibs > bestCLibs)) {
+                bestDir = d;
+                bestCLibs = cLibs;
+                nextRunner = mrR.own;
+                nextChaser = mrR.opp;
+                nextKo = mrR.koBit;
+                nextSeed = esc;
+            }
+        }
+
+        if (bestDir < 0) return 0;
+        runner = nextRunner;
+        chaser = nextChaser;
+        ko = nextKo;
+        seed = nextSeed;
+        turnC = true;
+    }
+    return 0;
+}
+
+function eval9JS(own, opp, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigOwn, bigOpp, core3, core5, capDiff) {
+    const empty = not9JS(or9JS(or9JS(own, opp), wall));
+    let leak = and9JS(empty, or9JS(openMask, not9JS(core5)));
+    if (any9JS(leak)) {
+        for (let it = 0; it < 16; it++) {
+            const nl = or9JS(leak, and9JS(dilate9JS(leak), empty));
+            if (eq9JS(nl, leak)) break;
+            leak = nl;
+        }
+    }
+    const enclosed = andNot9JS(and9JS(empty, core5), leak);
+
+    let rOwn = own, rOpp = opp;
+    if (any9JS(enclosed)) {
+        for (let it = 0; it < 16; it++) {
+            const no = or9JS(rOwn, and9JS(dilate9JS(rOwn), enclosed));
+            const np = or9JS(rOpp, and9JS(dilate9JS(rOpp), enclosed));
+            if (eq9JS(no, rOwn) && eq9JS(np, rOpp)) break;
+            rOwn = no; rOpp = np;
+        }
+    }
+    const ownTerr = andNot9JS(and9JS(rOwn, enclosed), rOpp);
+    const oppTerr = andNot9JS(and9JS(rOpp, enclosed), rOwn);
+
+    const openEmp = and9JS(and9JS(empty, core5), leak);
+    const ownAdj = and9JS(dilate9JS(own), openEmp);
+    const oppAdj = and9JS(dilate9JS(opp), openEmp);
+    const ownCtrl = popcnt9JS(andNot9JS(ownAdj, oppAdj));
+    const oppCtrl = popcnt9JS(andNot9JS(oppAdj, ownAdj));
+
+    const ownArea = popcnt9JS(or9JS(own, ownTerr));
+    const oppArea = popcnt9JS(or9JS(opp, oppTerr));
+    const ctrlDiff = ownCtrl - oppCtrl;
+    const ctrlHalf = Math.trunc(ctrlDiff / 2) | 0;
+    let score = (2 * (ownArea - oppArea) + ctrlHalf + 4 * capDiff) | 0;
+
+    let remO = andNot9JS(own, aOwn);
+    while (any9JS(remO)) {
+        const idx = ctz9JS(remO);
+        const g = flood9JS(bit9JS(idx), own);
+        remO = andNot9JS(remO, g);
+        if (any9JS(and9JS(g, aOwn))) continue;
+        const el = chainEffLibs9JS(g, empty, aOwn, e1Own);
+        const sz = popcnt9JS(g) + (any9JS(and9JS(g, bigOwn)) ? 2 : 0);
+        if (el === 1) score -= any9JS(and9JS(g, e1Own)) ? 1 : (sz * 2);
+        else if (el >= 3) score += 1;
+    }
+    let remP = andNot9JS(opp, aOpp);
+    while (any9JS(remP)) {
+        const idx = ctz9JS(remP);
+        const g = flood9JS(bit9JS(idx), opp);
+        remP = andNot9JS(remP, g);
+        if (any9JS(and9JS(g, aOpp))) continue;
+        const el = chainEffLibs9JS(g, empty, aOpp, e1Opp);
+        const sz = popcnt9JS(g) + (any9JS(and9JS(g, bigOpp)) ? 2 : 0);
+        if (el === 1) score += any9JS(and9JS(g, e1Opp)) ? 1 : (sz * 2);
+        else if (el >= 3) score -= 1;
+    }
+
+    const coreO = popcnt9JS(and9JS(or9JS(own, ownTerr), core3));
+    const coreP = popcnt9JS(and9JS(or9JS(opp, oppTerr), core3));
+    score += (coreO - coreP);
+    return score | 0;
+}
+
+function pickTop4Moves9JS(mover, enemy, wall, aM, aE, e1M, e1E, koBit, focusMask, core5) {
+    const empty = not9JS(or9JS(or9JS(mover, enemy), or9JS(wall, koBit)));
+    const stones = or9JS(mover, enemy);
+    let candMask = and9JS(
+        empty,
+        or9JS(or9JS(and9JS(dilate9JS(stones), core5), and9JS(diag9JS(stones), core5)), focusMask)
+    );
+    if (!any9JS(candMask)) return 0;
+
+    let capPts = ZERO9_JS, atariPts = ZERO9_JS;
+    let remE = andNot9JS(enemy, aE);
+    while (any9JS(remE)) {
+        const idx = ctz9JS(remE);
+        const g = flood9JS(bit9JS(idx), enemy);
+        remE = andNot9JS(remE, g);
+        if (any9JS(and9JS(g, aE))) continue;
+        const lm = and9JS(dilate9JS(g), empty);
+        const el = popcnt9JS(lm) + (any9JS(and9JS(g, e1E)) ? 1 : 0);
+        if (el === 1) capPts = or9JS(capPts, lm);
+        else if (el === 2) atariPts = or9JS(atariPts, lm);
+    }
+    let savePts = ZERO9_JS;
+    let remM = andNot9JS(mover, aM);
+    while (any9JS(remM)) {
+        const idx = ctz9JS(remM);
+        const g = flood9JS(bit9JS(idx), mover);
+        remM = andNot9JS(remM, g);
+        if (any9JS(and9JS(g, aM))) continue;
+        const lm = and9JS(dilate9JS(g), empty);
+        const el = popcnt9JS(lm) + (any9JS(and9JS(g, e1M)) ? 1 : 0);
+        if (el === 1) savePts = or9JS(savePts, lm);
+    }
+    candMask = or9JS(candMask, and9JS(empty, and9JS(or9JS(capPts, savePts), core5)));
+
+    let m0 = 81, r0 = 999;
+    let m1 = 81, r1 = 999;
+    let m2 = 81, r2 = 999;
+    let m3 = 81, r3 = 999;
+    let cnt = 0;
+
+    const adjAll = dilate9JS(stones);
+    const adjEnemy = dilate9JS(enemy);
+    const adjMover = dilate9JS(mover);
+    const emptyOrEnemy = or9JS(empty, enemy);
+
+    while (any9JS(candMask)) {
+        const p = ctz9JS(candMask);
+        const b = bit9JS(p);
+        candMask = andNot9JS(candMask, b);
+
+        let ray = 16;
+        if (any9JS(and9JS(capPts, b))) ray = 0;
+        else if (any9JS(and9JS(savePts, b))) ray = 2;
+        else if (any9JS(and9JS(atariPts, b))) ray = 4;
+        else if (any9JS(and9JS(adjEnemy, b)) && any9JS(and9JS(adjMover, b))) ray = 6;
+        else if (any9JS(and9JS(adjAll, b))) ray = 9;
+        else ray = 13;
+
+        if (any9JS(and9JS(focusMask, b))) ray -= 1;
+        const nb = dilate9JS(b);
+        if (!any9JS(and9JS(nb, emptyOrEnemy)) && !any9JS(and9JS(capPts, b))) ray += 14;
+
+        if (ray < r0) { m3 = m2; r3 = r2; m2 = m1; r2 = r1; m1 = m0; r1 = r0; m0 = p; r0 = ray; cnt = Math.min(4, cnt + 1); }
+        else if (ray < r1) { m3 = m2; r3 = r2; m2 = m1; r2 = r1; m1 = p; r1 = ray; cnt = Math.min(4, cnt + 1); }
+        else if (ray < r2) { m3 = m2; r3 = r2; m2 = p; r2 = ray; cnt = Math.min(4, cnt + 1); }
+        else if (ray < r3) { m3 = p; r3 = ray; cnt = Math.min(4, cnt + 1); }
+    }
+    return ((m0 | (m1 << 7) | (m2 << 14) | (m3 << 21) | (cnt << 28)) >>> 0);
+}
+
+function quiesce9JS(ownIn, oppIn, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigOwn, bigOpp, core3, core5, koIn, capDiffIn, toMoveIsOwn) {
+    let own = ownIn, opp = oppIn, ko = koIn, capDiff = capDiffIn;
+    let best = eval9JS(own, opp, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigOwn, bigOpp, core3, core5, capDiff);
+    let turnOwn = Boolean(toMoveIsOwn);
+
+    for (let qply = 0; qply < 2; qply++) {
+        const empty = not9JS(or9JS(or9JS(own, opp), or9JS(wall, ko)));
+        let capPos = 81, bestCapSz = 0;
+        if (turnOwn) {
+            let rem = andNot9JS(opp, aOpp);
+            while (any9JS(rem)) {
+                const idx = ctz9JS(rem);
+                const g = flood9JS(bit9JS(idx), opp);
+                rem = andNot9JS(rem, g);
+                if (any9JS(and9JS(g, aOpp))) continue;
+                const lm = and9JS(dilate9JS(g), empty);
+                const el = popcnt9JS(lm) + (any9JS(and9JS(g, e1Opp)) ? 1 : 0);
+                if (el === 1 && any9JS(lm)) {
+                    const sz = popcnt9JS(g) + (any9JS(and9JS(g, bigOpp)) ? 3 : 0);
+                    if (sz > bestCapSz) { bestCapSz = sz; capPos = ctz9JS(lm); }
+                }
+            }
+            if (capPos >= 81) break;
+            const mr = play9JS(capPos, own, opp, wall, aOwn, aOpp, e1Own, e1Opp, bigOpp, ko);
+            if (!mr.legal) break;
+            own = mr.own; opp = mr.opp; ko = mr.koBit; capDiff += mr.cap;
+            const sc = eval9JS(own, opp, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigOwn, bigOpp, core3, core5, capDiff);
+            if (sc > best) best = sc;
+        } else {
+            let rem = andNot9JS(own, aOwn);
+            while (any9JS(rem)) {
+                const idx = ctz9JS(rem);
+                const g = flood9JS(bit9JS(idx), own);
+                rem = andNot9JS(rem, g);
+                if (any9JS(and9JS(g, aOwn))) continue;
+                const lm = and9JS(dilate9JS(g), empty);
+                const el = popcnt9JS(lm) + (any9JS(and9JS(g, e1Own)) ? 1 : 0);
+                if (el === 1 && any9JS(lm)) {
+                    const sz = popcnt9JS(g) + (any9JS(and9JS(g, bigOwn)) ? 3 : 0);
+                    if (sz > bestCapSz) { bestCapSz = sz; capPos = ctz9JS(lm); }
+                }
+            }
+            if (capPos >= 81) break;
+            const mr = play9JS(capPos, opp, own, wall, aOpp, aOwn, e1Opp, e1Own, bigOwn, ko);
+            if (!mr.legal) break;
+            opp = mr.own; own = mr.opp; ko = mr.koBit; capDiff -= mr.cap;
+            const sc = eval9JS(own, opp, wall, openMask, aOwn, aOpp, e1Own, e1Opp, bigOwn, bigOpp, core3, core5, capDiff);
+            if (sc < best) best = sc;
+        }
+        turnOwn = !turnOwn;
+    }
+    return best;
+}
+
+function evalTile9x9JS(cell, libs, size, N, m, ladderWeight) {
+    const r0 = (m / N) | 0;
+    const c0 = m % N;
+    const maxTop = Math.max(0, N - 9);
+    const topR = Math.max(0, Math.min(maxTop, r0 - 4));
+    const topC = Math.max(0, Math.min(maxTop, c0 - 4));
+    const rootPos = (r0 - topR) * 9 + (c0 - topC);
+    const rootB = bit9JS(rootPos);
+    const crossMask = or9JS(rootB, dilate9JS(rootB));
+    const core3 = or9JS(crossMask, diag9JS(rootB));
+    const core5 = or9JS(or9JS(core3, dilate9JS(core3)), diag9JS(core3));
+
+    let bbOwn = [0, 0, 0];
+    let bbOpp = [0, 0, 0];
+    let bbWall = [0, 0, 0];
+    let bbBigOwn = [0, 0, 0];
+    let bbBigOpp = [0, 0, 0];
+
+    for (let dr = 0; dr < 9; dr++) {
+        const rr = topR + dr;
+        for (let dc = 0; dc < 9; dc++) {
+            const cc = topC + dc;
+            const pos = dr * 9 + dc;
+            const b = bit9JS(pos);
+            if (rr < 0 || rr >= N || cc < 0 || cc >= N) {
+                bbWall = or9JS(bbWall, b);
+                continue;
+            }
+            const gi = rr * N + cc;
+            const gc = cell[gi] & 3;
+            const gsz = Math.min(255, size[gi]);
+            if (gc === 1) {
+                bbOwn = or9JS(bbOwn, b);
+                if (gsz >= 4) bbBigOwn = or9JS(bbBigOwn, b);
+            } else if (gc === 2) {
+                bbOpp = or9JS(bbOpp, b);
+                if (gsz >= 4) bbBigOpp = or9JS(bbBigOpp, b);
+            }
+        }
+    }
+
+    if (!any9JS(and9JS(or9JS(bbOwn, bbOpp), core5)) && !any9JS(or9JS(bbOwn, bbOpp))) {
+        return { swing: 0, vPlay: 0, vOpp: 0, tileOwn: 0 };
+    }
+
+    const empty0 = not9JS(or9JS(or9JS(bbOwn, bbOpp), bbWall));
+    let aOwn = [0, 0, 0], aOpp = [0, 0, 0], e1Own = [0, 0, 0], e1Opp = [0, 0, 0];
+    let ringStones = and9JS(or9JS(bbOwn, bbOpp), RING_OUTER9_JS);
+    while (any9JS(ringStones)) {
+        const p = ctz9JS(ringStones);
+        const b = bit9JS(p);
+        ringStones = andNot9JS(ringStones, b);
+        const dr = (p / 9) | 0;
+        const dc = p % 9;
+        const gi = (topR + dr) * N + (topC + dc);
+        const glibs = Math.min(255, libs[gi]);
+        const isO = any9JS(and9JS(bbOwn, b));
+        const g = flood9JS(b, isO ? bbOwn : bbOpp);
+        const intLibs = popcnt9JS(and9JS(dilate9JS(g), empty0));
+        const extLibs = glibs > intLibs ? (glibs - intLibs) : 0;
+        if (extLibs >= 2) {
+            if (isO) aOwn = or9JS(aOwn, b); else aOpp = or9JS(aOpp, b);
+        } else if (extLibs === 1) {
+            if (isO) e1Own = or9JS(e1Own, b); else e1Opp = or9JS(e1Opp, b);
+        }
+    }
+
+    let openMask = [0, 0, 0];
+    if (topR > 0) openMask[0] = (openMask[0] | ROW0_9_JS) >>> 0;
+    if (topR + 8 < N - 1) openMask[2] = (openMask[2] | ROW2_9_JS) >>> 0;
+    if (topC > 0) openMask = or9JS(openMask, [COL0_27_JS, COL0_27_JS, COL0_27_JS]);
+    if (topC + 8 < N - 1) openMask = or9JS(openMask, [COL8_27_JS, COL8_27_JS, COL8_27_JS]);
+    openMask = andNot9JS(openMask, bbWall);
+
+    const vStatic = eval9JS(bbOwn, bbOpp, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, core3, core5, 0);
+
+    let wasSavingOwnAtari = false;
+    let preDeadOwn2Sz = 0;
+    let adjOwnPre = and9JS(dilate9JS(rootB), bbOwn);
+    while (any9JS(adjOwnPre)) {
+        const op = ctz9JS(adjOwnPre);
+        const og = flood9JS(bit9JS(op), bbOwn);
+        adjOwnPre = andNot9JS(adjOwnPre, og);
+        if (any9JS(and9JS(og, aOwn))) continue;
+        const oel = chainEffLibs9JS(og, empty0, aOwn, e1Own);
+        if (oel === 1) {
+            wasSavingOwnAtari = true;
+        } else if (oel === 2) {
+            if (ladderCaptured9JS(op, bbOpp, bbOwn, bbWall, openMask, aOpp, aOwn, e1Opp, e1Own, bbBigOpp, bbBigOwn, ZERO9_JS, true, cell, libs, N, topR, topC, 1) === 1) {
+                const osz = popcnt9JS(og) + (any9JS(and9JS(og, bbBigOwn)) ? 3 : 0);
+                if (osz > preDeadOwn2Sz) preDeadOwn2Sz = osz;
+            }
+        }
+    }
+
+    const rootR = play9JS(rootPos, bbOwn, bbOpp, bbWall, aOwn, aOpp, e1Own, e1Opp, bbBigOpp, ZERO9_JS);
+    if (!rootR.legal) {
+        return { swing: -1000000, vPlay: 0, vOpp: 0, tileOwn: 0 };
+    }
+
+    let vPlay = quiesce9JS(
+        rootR.own, rootR.opp, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp,
+        bbBigOwn, bbBigOpp, core3, core5, rootR.koBit, rootR.cap, true
+    );
+    let oppAnswered = 0;
+    const oppPack = pickTop4Moves9JS(
+        rootR.opp, rootR.own, bbWall, aOpp, aOwn, e1Opp, e1Own,
+        rootR.koBit, core3, core5
+    );
+    const oppCnt = (oppPack >>> 28) & 7;
+
+    for (let i1 = 0; i1 < oppCnt; i1++) {
+        const p1 = (oppPack >>> (i1 * 7)) & 127;
+        const mr1 = play9JS(p1, rootR.opp, rootR.own, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, rootR.koBit);
+        if (!mr1.legal) continue;
+        const o1 = mr1.opp, e1 = mr1.own, cd1 = rootR.cap - mr1.cap;
+        let bestOwn2 = quiesce9JS(o1, e1, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, core3, core5, mr1.koBit, cd1, false);
+        if (bestOwn2 < vPlay) {
+            const own2Pack = pickTop4Moves9JS(o1, e1, bbWall, aOwn, aOpp, e1Own, e1Opp, mr1.koBit, core3, core5);
+            const own2Cnt = Math.min(3, (own2Pack >>> 28) & 7);
+            for (let i2 = 0; i2 < own2Cnt; i2++) {
+                const p2 = (own2Pack >>> (i2 * 7)) & 127;
+                const mr2 = play9JS(p2, o1, e1, bbWall, aOwn, aOpp, e1Own, e1Opp, bbBigOpp, mr1.koBit);
+                if (!mr2.legal) continue;
+                const sc2 = quiesce9JS(mr2.own, mr2.opp, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, core3, core5, mr2.koBit, cd1 + mr2.cap, false);
+                if (sc2 > bestOwn2) bestOwn2 = sc2;
+                if (bestOwn2 >= vPlay) break;
+            }
+        }
+        if (bestOwn2 < vPlay) { vPlay = bestOwn2; oppAnswered = 1; }
+    }
+
+    let vOpp = vStatic;
+    const opp0Pack = pickTop4Moves9JS(bbOpp, bbOwn, bbWall, aOpp, aOwn, e1Opp, e1Own, ZERO9_JS, crossMask, core5);
+    const opp0Cnt = (opp0Pack >>> 28) & 7;
+    for (let j1 = 0; j1 <= opp0Cnt; j1++) {
+        const q1 = j1 === 0 ? rootPos : ((opp0Pack >>> ((j1 - 1) * 7)) & 127);
+        if (j1 > 0 && q1 === rootPos) continue;
+        if (!any9JS(and9JS(bit9JS(q1), crossMask))) continue;
+        const mr1 = play9JS(q1, bbOpp, bbOwn, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, ZERO9_JS);
+        if (!mr1.legal) continue;
+        const o1 = mr1.opp, e1 = mr1.own, cd1 = -mr1.cap;
+        let bestOwn2 = quiesce9JS(o1, e1, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, core3, core5, mr1.koBit, cd1, false);
+        if (bestOwn2 < vOpp) {
+            const own2Pack = pickTop4Moves9JS(o1, e1, bbWall, aOwn, aOpp, e1Own, e1Opp, mr1.koBit, core3, core5);
+            const own2Cnt = Math.min(3, (own2Pack >>> 28) & 7);
+            for (let j2 = 0; j2 < own2Cnt; j2++) {
+                const q2 = (own2Pack >>> (j2 * 7)) & 127;
+                const mr2 = play9JS(q2, o1, e1, bbWall, aOwn, aOpp, e1Own, e1Opp, bbBigOpp, mr1.koBit);
+                if (!mr2.legal) continue;
+                const sc2 = quiesce9JS(mr2.own, mr2.opp, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, core3, core5, mr2.koBit, cd1 + mr2.cap, false);
+                if (sc2 > bestOwn2) bestOwn2 = sc2;
+                if (bestOwn2 >= vOpp) break;
+            }
+        }
+        if (bestOwn2 < vOpp) vOpp = bestOwn2;
+    }
+
+    let ladderDelta = 0;
+    let brokenChase = false;
+    const emptyPost = not9JS(or9JS(or9JS(rootR.own, rootR.opp), bbWall));
+    const selfG = flood9JS(rootB, rootR.own);
+    const selfLibs = chainEffLibs9JS(selfG, emptyPost, aOwn, e1Own);
+    const selfSz = popcnt9JS(selfG) + (any9JS(and9JS(selfG, bbBigOwn)) ? 3 : 0);
+
+    if (!any9JS(and9JS(selfG, aOwn)) && (selfLibs === 1 || selfLibs === 2)) {
+        const selfDies = ladderCaptured9JS(
+            rootPos, rootR.opp, rootR.own, bbWall, openMask, aOpp, aOwn, e1Opp, e1Own,
+            bbBigOpp, bbBigOwn, rootR.koBit, true, cell, libs, N, topR, topC, 1
+        );
+        if (selfDies === 1) {
+            if (vPlay - vStatic < 10) {
+                if (wasSavingOwnAtari) ladderDelta -= (selfSz * 10 + 18);
+                else ladderDelta -= (selfSz * 6 + 8);
+            }
+        } else {
+            if (wasSavingOwnAtari) ladderDelta += Math.min(16, selfSz * 3);
+            if (preDeadOwn2Sz > 0) ladderDelta += Math.min(24, preDeadOwn2Sz * 5 + 6);
+        }
+    } else if (preDeadOwn2Sz > 0 && selfLibs >= 3) {
+        ladderDelta += Math.min(24, preDeadOwn2Sz * 5 + 6);
+    }
+
+    let adjOppPost = and9JS(dilate9JS(rootB), rootR.opp);
+    let atariGroupCnt = 0;
+    let atariLibsUnion = ZERO9_JS;
+    let minAtariSz = 999;
+    let brokenCnt = 0;
+    while (any9JS(adjOppPost)) {
+        const ep = ctz9JS(adjOppPost);
+        const eg = flood9JS(bit9JS(ep), rootR.opp);
+        adjOppPost = andNot9JS(adjOppPost, eg);
+        if (any9JS(and9JS(eg, aOpp))) continue;
+        const elm = and9JS(dilate9JS(eg), emptyPost);
+        const eel = popcnt9JS(elm) + (any9JS(and9JS(eg, e1Opp)) ? 1 : 0);
+        if (eel === 1) {
+            const esz = popcnt9JS(eg) + (any9JS(and9JS(eg, bbBigOpp)) ? 3 : 0);
+            atariGroupCnt += 1;
+            atariLibsUnion = or9JS(atariLibsUnion, elm);
+            if (esz < minAtariSz) minAtariSz = esz;
+            const oppDies = ladderCaptured9JS(
+                ep, rootR.own, rootR.opp, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp,
+                bbBigOwn, bbBigOpp, rootR.koBit, false, cell, libs, N, topR, topC, 2
+            );
+            if (oppDies === 1) {
+                ladderDelta += Math.min(32, esz * 6 + 8);
+            } else if (
+                rootR.cap === 0 &&
+                !any9JS(and9JS(eg, e1Opp)) &&
+                !wasSavingOwnAtari &&
+                preDeadOwn2Sz === 0 &&
+                selfLibs <= 3 &&
+                popcnt9JS(selfG) <= 2
+            ) {
+                brokenCnt += 1;
+            }
+        }
+    }
+    if (atariGroupCnt >= 2 && popcnt9JS(atariLibsUnion) >= 2 && selfLibs >= 2) {
+        ladderDelta += Math.min(28, minAtariSz * 6 + 10);
+        brokenChase = false;
+    } else if (brokenCnt > 0 && ladderDelta <= 0) {
+        ladderDelta -= 18;
+        brokenChase = true;
+    }
+
+    let nearOpp = andNot9JS(and9JS(rootR.opp, core3), aOpp);
+    while (any9JS(nearOpp)) {
+        const np = ctz9JS(nearOpp);
+        const ng = flood9JS(bit9JS(np), rootR.opp);
+        nearOpp = andNot9JS(nearOpp, ng);
+        if (any9JS(and9JS(ng, aOpp))) continue;
+        const nlm = and9JS(dilate9JS(ng), emptyPost);
+        const nel = popcnt9JS(nlm) + (any9JS(and9JS(ng, e1Opp)) ? 1 : 0);
+        if (
+            nel === 2 &&
+            popcnt9JS(nlm) === 2 &&
+            !any9JS(and9JS(dilate9JS(rootB), ng)) &&
+            any9JS(and9JS(or9JS(dilate9JS(nlm), diag9JS(nlm)), rootB))
+        ) {
+            const nl0 = ctz9JS(nlm);
+            const nl1 = ctz9JS(andNot9JS(nlm, bit9JS(nl0)));
+            const ex0 = play9JS(nl0, rootR.opp, rootR.own, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, rootR.koBit);
+            const ex1 = play9JS(nl1, rootR.opp, rootR.own, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, rootR.koBit);
+            const d0 = (ex0.legal !== 0 && ex0.cap === 0)
+                ? ladderCaptured9JS(nl0, ex0.opp, ex0.own, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, ex0.koBit, true, cell, libs, N, topR, topC, 2)
+                : 1;
+            const d1 = (ex1.legal !== 0 && ex1.cap === 0)
+                ? ladderCaptured9JS(nl1, ex1.opp, ex1.own, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, ex1.koBit, true, cell, libs, N, topR, topC, 2)
+                : 1;
+            if (d0 === 1 && d1 === 1) {
+                const pex0 = play9JS(nl0, bbOpp, bbOwn, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, ZERO9_JS);
+                const pex1 = play9JS(nl1, bbOpp, bbOwn, bbWall, aOpp, aOwn, e1Opp, e1Own, bbBigOwn, ZERO9_JS);
+                const pd0 = (pex0.legal !== 0 && pex0.cap === 0)
+                    ? ladderCaptured9JS(nl0, pex0.opp, pex0.own, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, pex0.koBit, true, cell, libs, N, topR, topC, 2)
+                    : 1;
+                const pd1 = (pex1.legal !== 0 && pex1.cap === 0)
+                    ? ladderCaptured9JS(nl1, pex1.opp, pex1.own, bbWall, openMask, aOwn, aOpp, e1Own, e1Opp, bbBigOwn, bbBigOpp, pex1.koBit, true, cell, libs, N, topR, topC, 2)
+                    : 1;
+                if (pd0 === 0 || pd1 === 0) {
+                    const nsz = popcnt9JS(ng) + (any9JS(and9JS(ng, bbBigOpp)) ? 3 : 0);
+                    ladderDelta += Math.min(28, nsz * 5 + 8);
+                }
+            }
+        }
+    }
+
+    const gainPlay = vPlay - vStatic;
+    const urgency = vStatic - vOpp;
+    const senteB = (oppAnswered !== 0 && gainPlay > 0 && !brokenChase) ? 3 : 0;
+    const ladderScaled = (ladderDelta * (ladderWeight | 0)) >> 4;
+    const swing = (gainPlay * 2 + urgency * 2 + senteB + ladderScaled) | 0;
+    const eqMid = (vPlay + vOpp) >> 1;
+    const tileOwn = Math.max(-128, Math.min(128, eqMid * 8));
+
+    return { swing, vPlay, vOpp, tileOwn };
+}
+
+// ---------------------------------------------------------------------------
 // 4. Shared Sample / Board Packer (Works directly with GoEngineNxN samples & GoBoardNxN)
 // ---------------------------------------------------------------------------
 
@@ -2522,6 +4508,12 @@ export const DEFAULT_TILED_QCSP_CONFIG = {
     maxEvalChunk: 256
 };
 
+export const DEFAULT_TILED_QCSP9_CONFIG = {
+    ...DEFAULT_TILED_QCSP_CONFIG,
+    tileSize: 9,
+    ladderWeight: 16
+};
+
 export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONFIG) {
     let h = 2166136261 >>> 0;
     const mix = (v) => {
@@ -2582,6 +4574,13 @@ export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONF
                 mix(diaPairs[i]);
             }
         }
+    }
+    const tileSz = (config.tileSize ?? 5) | 0;
+    const ladW = (config.ladderWeight ?? 16) | 0;
+    if (tileSz === 9 || ladW !== 16) {
+        mix(0x51C50009);
+        mix(tileSz);
+        mix(ladW);
     }
     return (h >>> 0).toString(16).padStart(8, '0');
 }
@@ -2675,6 +4674,9 @@ export function decodeQcspShapeTableFromCheckpoint(checkpoint) {
     }
 
     const cfg = { ...DEFAULT_TILED_QCSP_CONFIG, ...(checkpoint.config || {}) };
+    if (checkpoint.architecture?.tileSize === 9 && cfg.tileSize === undefined) {
+        cfg.tileSize = 9;
+    }
     if (checkpoint.checksum) {
         const expected = computeQcspChecksum(table, cfg);
         if (expected !== checkpoint.checksum) {
@@ -2687,6 +4689,8 @@ export function decodeQcspShapeTableFromCheckpoint(checkpoint) {
 export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
     const unified = ensureUnifiedQcspTable(shapeTable);
     const cfg = { ...DEFAULT_TILED_QCSP_CONFIG, ...config };
+    const isTile9 = ((cfg.tileSize ?? 5) | 0) === 9;
+    const ladW = (cfg.ladderWeight ?? 16) | 0;
     const shapeEntries = encodeQcspShapeTableSparse(unified, 0, QCSP_SHAPE_TABLE_SIZE);
     const phaseShapeEntries = [
         encodeQcspShapeTableSparse(unified, QCSP_PHASE_TABLE_OFFSET + 0 * QCSP_SHAPE_TABLE_SIZE, QCSP_SHAPE_TABLE_SIZE),
@@ -2726,25 +4730,42 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
         configObj.diamondWeight = (cfg.diamondWeight ?? 12) | 0;
         configObj.phaseWeight = (cfg.phaseWeight ?? 8) | 0;
     }
+    if (isTile9 || ladW !== 16) {
+        configObj.tileSize = isTile9 ? 9 : ((cfg.tileSize ?? 5) | 0);
+        configObj.ladderWeight = ladW;
+    }
+
+    const archObj = {
+        kind: isTile9 ? 'tiled_9x9_adversarial_qcsp' : 'tiled_5x5_adversarial_qcsp',
+        tileSize: isTile9 ? 9 : 5,
+        searchDepthPlies: 3,
+        quiescencePlies: 2,
+        shapeTableSize: QCSP_SHAPE_TABLE_SIZE,
+        phaseTables: tStats.isHighCapacity ? QCSP_PHASE_COUNT : 0,
+        diamondTableSize: tStats.isHighCapacity ? QCSP_DIAMOND_TABLE_SIZE : 0,
+        numNodeFeatures: 32,
+        totalWeights: tStats.totalWeights,
+        weightTied: true,
+        pureInteger: true
+    };
+    if (isTile9) {
+        archObj.ladderSearchPlies = 14;
+    }
+
+    const defaultDisplayName = isTile9
+        ? (tStats.isHighCapacity
+            ? 'Numerak GPU Tiled 9x9 High-Capacity Golden QCSP9 v2'
+            : 'Numerak GPU Tiled 9x9 Adversarial Golden QCSP9 v1')
+        : (tStats.isHighCapacity
+            ? 'Numerak GPU Tiled 5x5 High-Capacity Golden QCSP v2'
+            : 'Numerak GPU Tiled 5x5 Adversarial Golden QCSP v1');
 
     return {
         format: GOLDEN_QCSP_CHECKPOINT_FORMAT,
         version: tStats.isHighCapacity ? 2 : 1,
         createdAt: new Date().toISOString(),
         checksum,
-        architecture: {
-            kind: 'tiled_5x5_adversarial_qcsp',
-            tileSize: 5,
-            searchDepthPlies: 3,
-            quiescencePlies: 2,
-            shapeTableSize: QCSP_SHAPE_TABLE_SIZE,
-            phaseTables: tStats.isHighCapacity ? QCSP_PHASE_COUNT : 0,
-            diamondTableSize: tStats.isHighCapacity ? QCSP_DIAMOND_TABLE_SIZE : 0,
-            numNodeFeatures: 32,
-            totalWeights: tStats.totalWeights,
-            weightTied: true,
-            pureInteger: true
-        },
+        architecture: archObj,
         weightStats: {
             totalWeights: tStats.totalWeights,
             nonZeroWeights: tStats.nonZeroWeights,
@@ -2756,10 +4777,8 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
         },
         config: configObj,
         meta: {
-            modelId: 'numerak-golden-go-qcsp-v1',
-            displayName: tStats.isHighCapacity
-                ? 'Numerak GPU Tiled 5x5 High-Capacity Golden QCSP v2'
-                : 'Numerak GPU Tiled 5x5 Adversarial Golden QCSP v1',
+            modelId: isTile9 ? 'numerak-golden-go-qcsp9-v1' : 'numerak-golden-go-qcsp-v1',
+            displayName: defaultDisplayName,
             generation: 1,
             supportedBoardSizes: [5, 7, 9, 13, 19],
             mctsDefaults: {
@@ -2886,6 +4905,8 @@ export class GoTiledQCSPCPUInference {
         const vkS = (this.config.valKneeScale ?? 16) | 0;
         const diaW = (this.config.diamondWeight ?? 12) | 0;
         const phW = (this.config.phaseWeight ?? 8) | 0;
+        const isTile9 = ((this.config.tileSize ?? 5) | 0) === 9;
+        const ladW = (this.config.ladderWeight ?? 16) | 0;
 
         for (let s = 0; s < B; s++) {
             const bBase = s * QCSP_BOARD_STRIDE;
@@ -3034,7 +5055,13 @@ export class GoTiledQCSPCPUInference {
 
                 let swing = -1000000, vPlay = 0, vOpp = 0, tileOwn = col === 1 ? 128 : (col === 2 ? -128 : 0);
 
-                if (col === 0 && isLegal) {
+                if (col === 0 && isLegal && isTile9) {
+                    const t9 = evalTile9x9JS(cell, libs, size, N, m, ladW);
+                    swing = t9.swing;
+                    vPlay = t9.vPlay;
+                    vOpp = t9.vOpp;
+                    tileOwn = t9.tileOwn;
+                } else if (col === 0 && isLegal) {
                     const r0 = (m / N) | 0;
                     const c0 = m % N;
                     let bbOwn = 0, bbOpp = 0, bbWall = 0, bbBigOwn = 0, bbBigOpp = 0;
@@ -3371,10 +5398,14 @@ export class GoTiledQCSPWebGPU {
             layout: pl,
             compute: { module: mod, entryPoint }
         });
+        const search5 = mk('qcsp_tiled_5x5_search');
+        const search9 = mk('qcsp_tiled_9x9_search');
         this._pipelines = {
             bgl,
             prep: mk('qcsp_board_prep'),
-            search: mk('qcsp_tiled_5x5_search'),
+            search: search5,
+            search5,
+            search9,
             agg: mk('qcsp_global_aggregate')
         };
 
@@ -3459,6 +5490,8 @@ export class GoTiledQCSPWebGPU {
         const b = this._buffers;
         const paramsHost = new Int32Array(16);
         const paramsU32 = new Uint32Array(paramsHost.buffer);
+        const isTile9 = ((this.config.tileSize ?? 5) | 0) === 9;
+        const searchPipeline = isTile9 ? p.search9 : p.search5;
 
         for (let start = 0; start < total; start += chunkMax) {
             const curB = Math.min(chunkMax, total - start);
@@ -3478,7 +5511,7 @@ export class GoTiledQCSPWebGPU {
             paramsHost[10] = (this.config.valKneeScale ?? 16) | 0;
             paramsHost[11] = (this.config.diamondWeight ?? 12) | 0;
             paramsHost[12] = (this.config.phaseWeight ?? 8) | 0;
-            paramsU32[13] = 0;
+            paramsHost[13] = (this.config.ladderWeight ?? 16) | 0;
             paramsU32[14] = 0;
             paramsU32[15] = 0;
 
@@ -3493,8 +5526,8 @@ export class GoTiledQCSPWebGPU {
             pass.setPipeline(p.prep);
             pass.dispatchWorkgroups(curB, 1, 1);
 
-            // Pass 2: Parallel 5x5 adversarial bitboard QCSP per (board, move)
-            pass.setPipeline(p.search);
+            // Pass 2: Parallel 5x5 or 9x9 adversarial bitboard QCSP per (board, move)
+            pass.setPipeline(searchPipeline);
             pass.dispatchWorkgroups(Math.ceil(n2 / 64), curB, 1);
 
             // Pass 3: Global policy, value, ownership aggregation

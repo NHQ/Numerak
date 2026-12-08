@@ -2956,14 +2956,23 @@ export class GoldenQCSPHypervisor {
         }
         const expectedNames = axes.map((a) => a.name);
         const expectedCounts = axes.map((a) => a.channels.length);
-        if (
-            !Array.isArray(state.axisNames) ||
-            state.axisNames.length !== expectedNames.length ||
-            state.axisNames.some((n, i) => n !== expectedNames[i]) ||
-            (Array.isArray(state.axisChannelCounts) && state.axisChannelCounts.some((c, i) => c !== expectedCounts[i]))
-        ) {
+        const savedLen = Array.isArray(state.axisNames) ? state.axisNames.length : -1;
+        const isPrefixCompatible =
+            savedLen > 0 &&
+            savedLen <= expectedNames.length &&
+            state.axisNames.every((n, i) => n === expectedNames[i]) &&
+            (!Array.isArray(state.axisChannelCounts) ||
+                state.axisChannelCounts.every((c, i) => c === expectedCounts[i]));
+        if (!isPrefixCompatible) {
             return hv;
         }
+        const padChoices = (arr) => {
+            if (!Array.isArray(arr) || arr.length !== savedLen) return null;
+            if (savedLen === axes.length) return [...arr];
+            const out = [...arr];
+            while (out.length < axes.length) out.push(0);
+            return out;
+        };
 
         const L = hv.layout;
         const t = state.tables || {};
@@ -3015,13 +3024,18 @@ export class GoldenQCSPHypervisor {
 
         hv._nextProposalId = state.nextProposalId ?? 1;
         hv._stepCount = state.stepCount ?? 0;
-        if (Array.isArray(state.curChoices) && state.curChoices.length === axes.length) hv._curChoices = [...state.curChoices];
-        if (Array.isArray(state.prevChoices) && state.prevChoices.length === axes.length) hv._prevChoices = [...state.prevChoices];
-        if (Array.isArray(state.frontierChoices) && state.frontierChoices.length === axes.length) hv._frontierChoices = [...state.frontierChoices];
+        const curCh = padChoices(state.curChoices);
+        const prevCh = padChoices(state.prevChoices);
+        const frontCh = padChoices(state.frontierChoices);
+        if (curCh) hv._curChoices = curCh;
+        if (prevCh) hv._prevChoices = prevCh;
+        if (frontCh) hv._frontierChoices = frontCh;
         if (Number.isFinite(state.frontierScore)) hv._frontierScore = state.frontierScore;
         if (Number.isFinite(state.rollingBestScore)) hv._rollingBestScore = state.rollingBestScore;
         if (Number.isFinite(state.rollingLowScore)) hv._rollingLowScore = state.rollingLowScore;
-        if (Array.isArray(state.velocity) && state.velocity.length === axes.length) hv._velocity.set(state.velocity);
+        if (Array.isArray(state.velocity) && state.velocity.length <= axes.length) {
+            hv._velocity.set(state.velocity.slice(0, axes.length));
+        }
         hv._lastActionClass = (state.lastActionClass ?? 0) & 7;
         hv._curRegime = (state.curRegime ?? 0) & 63;
         hv._scoreEma = state.scoreEma ?? null;
@@ -3035,11 +3049,23 @@ export class GoldenQCSPHypervisor {
         if (Array.isArray(state.metaQ) && state.metaQ.length === META_PROFILES.length) hv._metaQ.set(state.metaQ);
         if (Array.isArray(state.metaPulls) && state.metaPulls.length === META_PROFILES.length) hv._metaPulls.set(state.metaPulls);
         if (Array.isArray(state.actCounts) && state.actCounts.length === QCSP_GEN_NUM_ACTIONS) hv._actCounts.set(state.actCounts);
-        hv.bestTrial = state.bestTrial ?? null;
-        hv.eliteBank = Array.isArray(state.eliteBank) ? state.eliteBank : [];
+        if (state.bestTrial) {
+            hv.bestTrial = {
+                ...state.bestTrial,
+                choices: padChoices(state.bestTrial.choices) || state.bestTrial.choices
+            };
+        }
+        hv.eliteBank = Array.isArray(state.eliteBank)
+            ? state.eliteBank.map((e) => ({ ...e, choices: padChoices(e.choices) || e.choices }))
+            : [];
         if (Array.isArray(state.floraBank)) {
             for (const fl of state.floraBank) {
-                if (fl && fl.nicheSignature) hv.floraBank.set(String(fl.nicheSignature), fl);
+                if (fl && fl.nicheSignature) {
+                    hv.floraBank.set(String(fl.nicheSignature), {
+                        ...fl,
+                        choices: padChoices(fl.choices) || fl.choices
+                    });
+                }
             }
         }
         if (Array.isArray(state.weightBanks)) {
