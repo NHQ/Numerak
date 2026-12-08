@@ -571,7 +571,7 @@ function evalEllipticTorusSDFQ24(px, py, pz, majorR, minorR, poloidalB) {
     return hypot2Q24(qx, qy) - minorR;
 }
 
-function evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche = 'standard') {
+function evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche = 'standard', extChannels = null) {
     const apical = clampBig(ch[CHANNEL_LAYOUT_40.CLIFFORD_B] - fracQ24(30, 100), 0n, fracQ24(125, 100));
     const peel = clampBig(ch[CHANNEL_LAYOUT_40.ALPHA4], 0n, Q24_ONE);
     const leaf = clampBig(divQ24(ch[CHANNEL_LAYOUT_40.BRAID_TWIST], fracQ24(16, 10)), 0n, Q24_ONE);
@@ -783,6 +783,17 @@ function evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche = 's
         );
     }
 
+    let extHarmonyBonus = 0n;
+    if (extChannels && extChannels.length >= 64) {
+        const hExt = (extChannels[CHANNEL_LAYOUT_64.HARMONIC_EXT_0] + extChannels[CHANNEL_LAYOUT_64.HARMONIC_EXT_1] +
+            extChannels[CHANNEL_LAYOUT_64.HARMONIC_EXT_2] + extChannels[CHANNEL_LAYOUT_64.HARMONIC_EXT_3]) >> 2n;
+        const phExt = extChannels[CHANNEL_LAYOUT_64.PHASE_EXT_0] - extChannels[CHANNEL_LAYOUT_64.PHASE_EXT_1];
+        const phRes = (Q24_ONE + sinCosQ24(mulQ24(TWO_PI_Q24, phExt)).cos) >> 1n;
+        const colExt = extChannels[CHANNEL_LAYOUT_64.COLLAR_EXT_0] + extChannels[CHANNEL_LAYOUT_64.COLLAR_EXT_1];
+        const colTerm = maxBig(0n, Q24_ONE - absBig(colExt - fracQ24(28, 100)));
+        extHarmonyBonus = 8n * hExt + 6n * phRes + 6n * colTerm;
+    }
+
     const eikonalBonus = 10n * maxBig(0n, Q24_ONE - absBig(minGradNorm - Q24_ONE));
     const primaryScore = (
         organRichness +
@@ -790,6 +801,7 @@ function evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche = 's
         10n * cassiniHarmony +
         6n * phaseCoherence +
         eikonalBonus +
+        extHarmonyBonus +
         stageBonus +
         nicheBonus
     );
@@ -800,7 +812,13 @@ function evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche = 's
         (niche === 'emerald_fern_cascade' && (peel < fracQ24(55, 100) || leaf < fracQ24(55, 100)))
     );
     const collapsed = nicheViolated || !(minPoloidalB > fracQ24(40, 100) && allFinite && absBig(subductionDelta) <= SUBDUCTION_CAP_Q24);
-    const nicheSignature = roles.join('|');
+    const sTier = apical >= fracQ24(82, 100) ? 'T' : apical >= fracQ24(42, 100) ? 'M' : 'D';
+    const bTier = branchCount >= 3 ? 'H' : branchCount >= 1 ? 'L' : '0';
+    const lTier = leafCount >= 6 ? 'H' : leafCount >= 2 ? 'L' : '0';
+    const pTier = petalCount >= 6 ? 'H' : petalCount >= 1 ? 'L' : '0';
+    const rTier = rootCount >= 5 ? 'H' : rootCount >= 1 ? 'L' : '0';
+    const tTier = tendrilCount >= 2 ? 'H' : tendrilCount >= 1 ? 'L' : '0';
+    const nicheSignature = `${roles.join('|')}|TIER:${sTier}_${bTier}_${lTier}_${pTier}_${rTier}_${tTier}`;
 
     return {
         primaryScore,
@@ -826,7 +844,18 @@ export function evalToroidalBotanicalSpecimenQ16(channelsQ16, { targetStage = nu
             ? (BigInt(channelsQ16[i] | 0) << Q24_TO_Q16_SHIFT) // @pg4 CODEC_PACK
             : BOUNDS_Q24_64[i].midQ24;
     }
-    const r = evalToroidalBotanicalSpecimenQ24(ch, true, targetStage, niche);
+    let extChannels = null;
+    if (len >= 64) {
+        extChannels = new Array(64);
+        for (let i = 0; i < 64; i++) {
+            extChannels[i] = i < 40
+                ? ch[i]
+                : (channelsQ16[i] !== undefined
+                    ? (BigInt(channelsQ16[i] | 0) << Q24_TO_Q16_SHIFT)
+                    : BOUNDS_Q24_64[i].midQ24);
+        }
+    }
+    const r = evalToroidalBotanicalSpecimenQ24(ch, true, targetStage, niche, extChannels);
     return {
         primaryScoreQ16: q24ToQ16(r.primaryScore),
         secondaryScoreQ16: q24ToQ16(r.secondaryScore),
@@ -863,7 +892,26 @@ export function evalToroidalBotanicalSpecimen(channels, { targetStage = null, ni
             ch[i] = BOUNDS_Q24_64[i].midQ24;
         }
     }
-    const r = evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche);
+    let extChannels = null;
+    if (len >= 64) {
+        extChannels = new Array(64);
+        for (let i = 0; i < 64; i++) {
+            if (i < 40) {
+                extChannels[i] = ch[i];
+            } else if (channels[i] !== undefined) {
+                const parsed = numToQ24(channels[i]);
+                if (parsed === null) {
+                    allFinite = false;
+                    extChannels[i] = BOUNDS_Q24_64[i].midQ24;
+                } else {
+                    extChannels[i] = parsed;
+                }
+            } else {
+                extChannels[i] = BOUNDS_Q24_64[i].midQ24;
+            }
+        }
+    }
+    const r = evalToroidalBotanicalSpecimenQ24(ch, allFinite, targetStage, niche, extChannels);
     return {
         primaryScore: q24ToNum(r.primaryScore),
         secondaryScore: q24ToNum(r.secondaryScore),
@@ -1045,3 +1093,272 @@ export function createBotanicalMorphogenesisSpec({
         }
     });
 }
+
+function clampF(v, lo, hi) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return lo;
+    return n < lo ? lo : n > hi ? hi : n;
+}
+
+function absF(v) {
+    return v < 0 ? -v : v;
+}
+
+function roundDec(v, decimals = 3) {
+    const s = decimals === 4 ? 10000 : decimals === 2 ? 100 : 1000;
+    const x = v * s;
+    return (x >= 0 ? ((x + 0.5) | 0) : ((x - 0.5) | 0)) / s;
+}
+
+const CORE_SLIDER_CHANNEL_SET = new Set([
+    CHANNEL_LAYOUT_40.CLIFFORD_B,
+    CHANNEL_LAYOUT_40.ALPHA4,
+    CHANNEL_LAYOUT_40.BRAID_TWIST,
+    CHANNEL_LAYOUT_40.CASSINI_0,
+    CHANNEL_LAYOUT_40.PISANO_0,
+    CHANNEL_LAYOUT_40.CHEB_T5,
+    CHANNEL_LAYOUT_40.ALBEDO_R,
+    CHANNEL_LAYOUT_40.ALBEDO_G,
+    CHANNEL_LAYOUT_40.ALBEDO_B
+]);
+
+function formatMorphogenLabel(rawName) {
+    const map = {
+        gamma4: 'Stem Torsion (Gamma4)',
+        shell_count: 'Branch Tier Shell Count',
+        shell_spacing: 'Shell Arch Spacing',
+        smooth_k: 'Surface Smoothness (Tau)',
+        braid_turns: 'Phyllotaxis Braid Turns',
+        lucas_dyadic_amp: 'Lucas Dyadic Amplitude',
+        lucas_dyadic_phase: 'Lucas Dyadic Phase',
+        pinch_amp: 'Pinch Wall Amplitude',
+        pinch_order: 'Pinch Singularity Order',
+        cheb_t3: 'Stem Spiral (Cheb T3)',
+        cusp_shaver_amp: 'Blade Cusp Shaver',
+        cusp_sharpness: 'Blade Cusp Sharpness',
+        subduction_gain: 'Huygens Subduction Gain',
+        collar_seam_radius: 'Collar Seam Gauge',
+        fh16_coupling: 'FH16 Manifold Coupling',
+        membrane_transmittance: 'Membrane Translucency'
+    };
+    if (map[rawName]) return map[rawName];
+    if (rawName.startsWith('aspect_')) return `Leaf Aspect Mode ${rawName.slice(7)}`;
+    if (rawName.startsWith('pisano_')) return `Corolla Harmonic P${rawName.slice(7)}`;
+    if (rawName.startsWith('cassini_')) return `Cassini Root Orbit ${rawName.slice(8)}`;
+    if (rawName.startsWith('harmonic_ext_')) return `64D Harmonic Wave ${rawName.slice(13)}`;
+    if (rawName.startsWith('phase_ext_')) return `64D Phase Shift ${rawName.slice(10)}`;
+    if (rawName.startsWith('collar_ext_')) return `64D Collar Gauge ${rawName.slice(11)}`;
+    return rawName;
+}
+
+export function extractMorphologicalTraits(channels, evalRes = null) {
+    const chLen = channels ? channels.length : 0;
+    const val = (idx) => {
+        if (idx < chLen && Number.isFinite(Number(channels[idx]))) return Number(channels[idx]);
+        return q24ToNum(BOUNDS_Q24_64[idx].midQ24);
+    };
+
+    const apical = clampF(val(CHANNEL_LAYOUT_40.CLIFFORD_B) - 0.30, 0, 1.25);
+    const peel = clampF(val(CHANNEL_LAYOUT_40.ALPHA4), 0, 1);
+    const leaf = clampF(val(CHANNEL_LAYOUT_40.BRAID_TWIST) / 1.6, 0, 1);
+    const root = clampF(val(CHANNEL_LAYOUT_40.CASSINI_0), 0, 1);
+    const bloom = clampF(val(CHANNEL_LAYOUT_40.PISANO_0), 0, 1);
+    const tendril = clampF(val(CHANNEL_LAYOUT_40.CHEB_T5), 0, 1);
+
+    const branchCount = peel >= 0.45 ? clampInt(1 + (((peel - 0.45) * 6) | 0), 1, 8) : 0;
+    const leafCount = leaf >= 0.38 ? clampInt(2 + (((leaf - 0.38) * 14) | 0), 2, 16) : 0;
+    const rootCount = root >= 0.35 ? clampInt(2 + (((root - 0.35) * 7) | 0), 2, 7) : 1;
+    const petalCount = bloom >= 0.52 ? clampInt(3 + (((bloom - 0.52) * 16) | 0), 3, 13) : 0;
+    const tendrilCount = tendril >= 0.58 ? clampInt(1 + (((tendril - 0.58) * 4) | 0), 1, 3) : 0;
+
+    const r = clampF(val(CHANNEL_LAYOUT_40.ALBEDO_R), 0, 1);
+    const g = clampF(val(CHANNEL_LAYOUT_40.ALBEDO_G), 0, 1);
+    const b = clampF(val(CHANNEL_LAYOUT_40.ALBEDO_B), 0, 1);
+    const maxRgb = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minRgb = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    let hueFamily = 'Emerald';
+    if (maxRgb - minRgb < 0.08) hueFamily = maxRgb > 0.65 ? 'Ivory' : 'Silver';
+    else if (r >= g && r >= b) hueFamily = g > b + 0.18 ? 'Amber' : (b > g + 0.14 ? 'Magenta' : 'Crimson');
+    else if (g >= r && g >= b) hueFamily = b > r + 0.16 ? 'Jade' : 'Emerald';
+    else hueFamily = r > g + 0.16 ? 'Violet' : 'Sapphire';
+
+    let habit = 'Flora';
+    if (apical < 0.25 && branchCount === 0 && petalCount === 0) habit = 'Seedling';
+    else if (branchCount === 0 && leafCount >= 6 && apical < 0.45) habit = 'Rosette';
+    else if (tendrilCount >= 2 && apical >= 0.68) habit = 'Vine';
+    else if (root >= 0.78 && rootCount >= 5 && apical < 0.58) habit = 'Kelp';
+    else if (branchCount >= 4 && leafCount >= 6 && bloom < 0.45) habit = 'Cascade';
+    else if (apical >= 0.85 && branchCount >= 3) habit = 'Spire';
+    else if (petalCount >= 8 && branchCount >= 2) habit = 'Umbel';
+    else if (petalCount >= 5 && tendrilCount >= 1) habit = 'Chalice';
+    else if (petalCount >= 5) habit = 'Lotus';
+
+    const memTrans = clampF(val(CHANNEL_LAYOUT_40.MEMBRANE_TRANSMITTANCE), 0, 1);
+    const diaphanous = memTrans > 0.56;
+    const cuspSharpness = roundDec(val(CHANNEL_LAYOUT_40.CUSP_SHARPNESS), 2);
+    const smoothK = roundDec(val(CHANNEL_LAYOUT_40.SMOOTH_K), 4);
+    const z6Estimate = [
+        roundDec(clampF(val(CHANNEL_LAYOUT_40.CLIFFORD_B), 0.18, 1.38), 4),
+        roundDec(clampF(peel, 0.05, 1.0), 4),
+        roundDec(clampF(leaf, 0.05, 1.0), 4),
+        roundDec(clampF(root, 0.05, 1.0), 4),
+        roundDec(clampF(bloom, 0.02, 1.0), 4),
+        roundDec(clampF(tendril, 0.02, 1.0), 4)
+    ];
+
+    return {
+        nicheSignature: evalRes?.nicheSignature || null,
+        branchCount,
+        leafCount,
+        rootCount,
+        petalCount,
+        tendrilCount,
+        hueFamily,
+        habit,
+        diaphanous,
+        memTrans: roundDec(memTrans, 2),
+        cuspSharpness,
+        smoothK,
+        apical: roundDec(apical, 2),
+        z6Estimate
+    };
+}
+
+export function synthesizeBotanicalSpeciesIdentity(channels, evalRes = null, {
+    niche = null,
+    existingSlugs = null,
+    existingNames = null
+} = {}) {
+    const tr = extractMorphologicalTraits(channels, evalRes);
+    const prefix = tr.diaphanous ? 'Diaphanous' : (tr.apical >= 0.82 ? 'Towering' : (tr.cuspSharpness >= 0.68 ? 'Razor' : tr.hueFamily));
+    const mid = prefix === tr.hueFamily ? (tr.petalCount >= 8 ? `${tr.petalCount}-Petal` : `${tr.leafCount}-Blade`) : tr.hueFamily;
+    let displayName = `${prefix} ${mid} ${tr.habit}`;
+
+    if (existingNames && existingNames.has(displayName)) {
+        const alt = tr.tendrilCount > 0 ? 'Helix' : (tr.rootCount >= 5 ? 'Cassini' : `T${tr.branchCount}L${tr.leafCount}`);
+        displayName = `${displayName} (${alt})`;
+    }
+    let idxSuffix = 2;
+    while (existingNames && existingNames.has(displayName)) {
+        displayName = `${prefix} ${mid} ${tr.habit} #${idxSuffix++}`;
+    }
+    if (existingNames) existingNames.add(displayName);
+
+    const rawSlug = niche || `discovered_${tr.hueFamily.toLowerCase()}_${tr.habit.toLowerCase()}_b${tr.branchCount}p${tr.petalCount}`;
+    let slug = rawSlug;
+    let slugN = 2;
+    while (existingSlugs && existingSlugs.has(slug)) {
+        slug = `${rawSlug}_${slugN++}`;
+    }
+    if (existingSlugs) existingSlugs.add(slug);
+
+    const parts = [
+        `${tr.branchCount} branch${tr.branchCount === 1 ? '' : 'es'}`,
+        `${tr.leafCount} crossing leaves`
+    ];
+    if (tr.petalCount > 0) parts.push(`${tr.petalCount} corolla petals`);
+    if (tr.tendrilCount > 0) parts.push(`${tr.tendrilCount} helical tendril${tr.tendrilCount === 1 ? '' : 's'}`);
+    parts.push(`${tr.rootCount} Cassini roots`);
+
+    const subD = evalRes?.telemetry?.subductionDelta !== undefined
+        ? `, subduction ${roundDec(evalRes.telemetry.subductionDelta, 3)}`
+        : '';
+    const dimTag = channels && channels.length >= 64 ? '64D extended' : '40D';
+    const description = `${tr.diaphanous ? 'Diaphanous ' : ''}${tr.hueFamily.toLowerCase()} ${tr.habit.toLowerCase()} (${dimTag}): ${parts.join(', ')} (cusp ${tr.cuspSharpness}, trans ${tr.memTrans}${subD}).`;
+
+    return {
+        slug,
+        shortName: tr.habit,
+        displayName,
+        description,
+        traits: tr
+    };
+}
+
+export function discoverSpeciesMorphogens(channels, {
+    allSpecimens = [],
+    maxSpeciesAxes = 5,
+    maxGlobalAxes = 4
+} = {}) {
+    const chLen = channels && channels.length >= 64 ? 64 : 40;
+    const candidateSpecs = [];
+    for (let idx = 0; idx < chLen; idx++) {
+        if (CORE_SLIDER_CHANNEL_SET.has(idx)) continue;
+        const b = BOTANICAL_CHANNEL_BOUNDS_64[idx];
+        const mid = (b.min + b.max) * 0.5;
+        const span = b.max - b.min > 1e-6 ? b.max - b.min : 1;
+        const val = channels[idx] !== undefined && Number.isFinite(Number(channels[idx])) ? Number(channels[idx]) : mid;
+        const dev = absF(val - mid) / span;
+        const isExt64 = idx >= 40;
+        const rawName = CHANNEL_NAMES_64[idx];
+
+        let popSpread = 0;
+        if (allSpecimens.length >= 2) {
+            let mn = 1e9;
+            let mx = -1e9;
+            for (const sp of allSpecimens) {
+                const arr = sp.channels64 || sp.channels40;
+                if (!arr || arr.length <= idx) continue;
+                const v = Number(arr[idx]);
+                if (!Number.isFinite(v)) continue;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+            if (mx >= mn) popSpread = (mx - mn) / span;
+        }
+
+        const weightBoost = isExt64 ? 1.25 : 1.0;
+        candidateSpecs.push({
+            channelIndex: idx,
+            channelName: rawName,
+            label: formatMorphogenLabel(rawName),
+            min: roundDec(b.min, 3),
+            max: roundDec(b.max, 3),
+            step: span <= 0.05 ? 0.001 : 0.01,
+            value: roundDec(clampF(val, b.min, b.max), span <= 0.05 ? 4 : 3),
+            defaultValue: roundDec(clampF(val, b.min, b.max), span <= 0.05 ? 4 : 3),
+            speciesScore: dev * weightBoost + (isExt64 ? 0.08 : 0),
+            globalScore: popSpread * (isExt64 ? 1.35 : 1.0)
+        });
+    }
+
+    const bySpecies = candidateSpecs
+        .slice()
+        .sort((a, b) => b.speciesScore - a.speciesScore)
+        .slice(0, maxSpeciesAxes)
+        .map((m) => ({
+            id: `morph_${m.channelName}`,
+            scope: 'species',
+            label: m.label,
+            channelIndex: m.channelIndex,
+            channelName: m.channelName,
+            min: m.min,
+            max: m.max,
+            step: m.step,
+            value: m.value,
+            defaultValue: m.defaultValue,
+            importance: roundDec(m.speciesScore, 3)
+        }));
+
+    const pickedSet = new Set(bySpecies.map((m) => m.channelIndex));
+    const byGlobal = candidateSpecs
+        .filter((m) => !pickedSet.has(m.channelIndex))
+        .sort((a, b) => b.globalScore - a.globalScore || b.channelIndex - a.channelIndex)
+        .slice(0, maxGlobalAxes)
+        .map((m) => ({
+            id: `morph_${m.channelName}`,
+            scope: 'global',
+            label: m.label,
+            channelIndex: m.channelIndex,
+            channelName: m.channelName,
+            min: m.min,
+            max: m.max,
+            step: m.step,
+            value: m.value,
+            defaultValue: m.defaultValue,
+            importance: roundDec(m.globalScore, 3)
+        }));
+
+    return [...bySpecies, ...byGlobal];
+}
+

@@ -3,15 +3,17 @@
   "backend": "webgpu",
   "modelsDir": "models/botanical",
   "extended": true,
-  "steps": 6,
+  "steps": 10,
   "wireConfig": {
     "width": 18,
     "pBits": 10,
     "codecProfile": "sub252_harmonic"
   },
-  "ontogenySteps": 0,
-  "learnedAttractorsCount": 8,
+  "ontogenySteps": 10,
+  "learnedAttractorsCount": 11,
   "files": [
+    "botanical_latent_34plus6_checkpoint.json",
+    "ontogeny_trajectory_v1.json",
     "checkpoints/qcsp_bridge_succulent_rosette_v1.json",
     "phenotypes/succulent_rosette.nmt6",
     "checkpoints/qcsp_bridge_sapphire_lotus_v1.json",
@@ -28,6 +30,9 @@
     "phenotypes/emerald_fern_cascade.nmt6",
     "checkpoints/qcsp_bridge_crystal_diaphanous_chalice_v1.json",
     "phenotypes/crystal_diaphanous_chalice.nmt6",
+    "phenotypes/discovered_amber_lotus_b3p6.nmt6",
+    "phenotypes/discovered_emerald_flora_b1p0.nmt6",
+    "phenotypes/discovered_emerald_seedling_b0p0.nmt6",
     "niche_attractors_v1.json",
     "botanical_manifest.json"
   ]
