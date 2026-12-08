@@ -9,6 +9,17 @@ import {
   gloatSqrt,
   gloatRsqrt,
   gloatAdd,
+  gloatSub,
+  gloatGLog,
+  gloatGExp,
+  gloatELog,
+  gloatEExp,
+  gloatHLog,
+  gloatHExp,
+  gloatFLog,
+  gloatFExp,
+  ugloatSwarRecipU32,
+  ugloatAdd,
   projectLowBitsAndPrimes
 } from '../../codec/GoldenGloat.js';
 import {
@@ -29,11 +40,20 @@ export const GLOAT_GPU_OPCODES = Object.freeze({
   ADD: 7,
   VIEW2_PRIMES: 8,
   UGLOAT_SWAR_RECIP: 9,
-  UGLOAT_ADD: 18,
   SOFTFP16_RECIP: 10,
   SOFTFP16_MUL: 11,
   SOFTFP16_RSQRT: 12,
-  SOFTFP16_ADD: 13
+  SOFTFP16_ADD: 13,
+  SUB: 14,
+  GLOG: 15,
+  GEXP: 16,
+  ELOG: 17,
+  UGLOAT_ADD: 18,
+  EEXP: 19,
+  HLOG: 20,
+  HEXP: 21,
+  FLOG: 22,
+  FEXP: 23
 });
 
 const MODE_CODE_MAP = Object.freeze({
@@ -166,6 +186,17 @@ export class GoldenGloatProcess extends Process {
         case GLOAT_GPU_OPCODES.SQRT: out[i] = gloatSqrt(a, cfg); break;
         case GLOAT_GPU_OPCODES.RSQRT: out[i] = gloatRsqrt(a, cfg); break;
         case GLOAT_GPU_OPCODES.ADD: out[i] = gloatAdd(a, b, cfg); break;
+        case GLOAT_GPU_OPCODES.SUB: out[i] = gloatSub(a, b, cfg); break;
+        case GLOAT_GPU_OPCODES.GLOG: out[i] = gloatGLog(a, cfg); break;
+        case GLOAT_GPU_OPCODES.GEXP: out[i] = gloatGExp(a, cfg); break;
+        case GLOAT_GPU_OPCODES.ELOG: out[i] = gloatELog(a, cfg); break;
+        case GLOAT_GPU_OPCODES.EEXP: out[i] = gloatEExp(a, cfg); break;
+        case GLOAT_GPU_OPCODES.HLOG: out[i] = gloatHLog(a, cfg); break;
+        case GLOAT_GPU_OPCODES.HEXP: out[i] = gloatHExp(a, cfg); break;
+        case GLOAT_GPU_OPCODES.FLOG: out[i] = gloatFLog(a, cfg); break;
+        case GLOAT_GPU_OPCODES.FEXP: out[i] = gloatFExp(a, cfg); break;
+        case GLOAT_GPU_OPCODES.UGLOAT_SWAR_RECIP: out[i] = ugloatSwarRecipU32(a); break;
+        case GLOAT_GPU_OPCODES.UGLOAT_ADD: out[i] = ugloatAdd(a, b, cfg); break;
         case GLOAT_GPU_OPCODES.VIEW2_PRIMES: {
           const p = projectLowBitsAndPrimes(a).primeResidues;
           out[i] = ((p[89] & 0xff) | ((p[233] & 0xff) << 8) | ((p[1597] & 0xfff) << 16)) >>> 0;
@@ -205,6 +236,16 @@ export class GoldenGloatProcess extends Process {
       bodyExpr = `acc = mwn_gloat_rsqrt((acc & ${cfg.quarter - 1}u) + ${cfg.quarter >> 1}u, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
     } else if (opCode === GLOAT_GPU_OPCODES.ADD) {
       bodyExpr = `acc = mwn_gloat_add(acc, b_val, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
+    } else if (opCode === GLOAT_GPU_OPCODES.SUB) {
+      bodyExpr = `acc = mwn_gloat_sub(acc, b_val, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
+    } else if (opCode === GLOAT_GPU_OPCODES.GLOG) {
+      bodyExpr = `acc = mwn_gloat_glog((acc & ${cfg.quarter - 1}u) + ${cfg.quarter >> 1}u, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
+    } else if (opCode === GLOAT_GPU_OPCODES.ELOG) {
+      bodyExpr = `acc = mwn_gloat_elog((acc & ${cfg.quarter - 1}u) + ${cfg.quarter >> 1}u, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
+    } else if (opCode === GLOAT_GPU_OPCODES.HLOG) {
+      bodyExpr = `acc = mwn_gloat_hlog((acc & ${cfg.quarter - 1}u) + ${cfg.quarter >> 1}u, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
+    } else if (opCode === GLOAT_GPU_OPCODES.FLOG) {
+      bodyExpr = `acc = mwn_gloat_flog((acc & ${cfg.quarter - 1}u) + ${cfg.quarter >> 1}u, ${cfg.width}u, ${cfg.pBits}u, ${modeCode}u);`;
     } else if (opCode === GLOAT_GPU_OPCODES.UGLOAT_SWAR_RECIP) {
       bodyExpr = 'acc = mwn_ugloat_swar_recip(acc ^ b_val);';
     } else if (opCode === GLOAT_GPU_OPCODES.UGLOAT_ADD) {
