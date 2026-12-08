@@ -1081,22 +1081,51 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   const ch = Float64Array.from({ length: 40 }, (_, i) => Number(channels40?.[i] ?? 0.5));
   const presetName = opts.presetName ?? 'decoded_botanical_organ_dag';
 
-  const apicalSignal = Math.min(1, Math.max(0, (ch[CHANNEL_LAYOUT.CLIFFORD_B] - 0.30) / 1.0));
-  const peelSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.ALPHA4]));
-  const leafSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.BRAID_TWIST] / 1.6));
-  const rootSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.CASSINI_0]));
-  const bloomSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.PISANO_0]));
-  const tendrilSignal = Math.min(1, Math.max(0, ch[CHANNEL_LAYOUT.CHEB_T5]));
+  const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.5));
+  const apicalSignal = clamp01((ch[CHANNEL_LAYOUT.CLIFFORD_B] - 0.30) / 1.0);
+  const peelSignal = clamp01(ch[CHANNEL_LAYOUT.ALPHA4]);
+  const gammaSignal = clamp01(ch[CHANNEL_LAYOUT.GAMMA4]);
+  const shellCountSignal = clamp01(ch[CHANNEL_LAYOUT.SHELL_COUNT]);
+  const shellSpaceSignal = clamp01(ch[CHANNEL_LAYOUT.SHELL_SPACING]);
+  const leafSignal = clamp01(ch[CHANNEL_LAYOUT.BRAID_TWIST] / 1.6);
+  const braidTurnsSignal = clamp01(ch[CHANNEL_LAYOUT.BRAID_TURNS]);
+  const aspect0Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_0]);
+  const aspect1Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_1]);
+  const aspect2Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_2]);
+  const aspect4Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_4]);
+  const aspect5Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_5]);
+  const aspect6Signal = clamp01(ch[CHANNEL_LAYOUT.ASPECT_6]);
+  const bloomSignal = clamp01(ch[CHANNEL_LAYOUT.PISANO_0]);
+  const pisano1Signal = clamp01(ch[CHANNEL_LAYOUT.PISANO_1]);
+  const pisano2Signal = clamp01(ch[CHANNEL_LAYOUT.PISANO_2]);
+  const chebT3Signal = clamp01(ch[CHANNEL_LAYOUT.CHEB_T3]);
+  const tendrilSignal = clamp01(ch[CHANNEL_LAYOUT.CHEB_T5]);
+  const lucasAmpSignal = clamp01(ch[CHANNEL_LAYOUT.LUCAS_DYADIC_AMP] / 1.45);
+  const pinchOrderSignal = clamp01(ch[CHANNEL_LAYOUT.PINCH_ORDER]);
+  const cuspSharpSignal = clamp01(ch[CHANNEL_LAYOUT.CUSP_SHARPNESS]);
+  const rootSignal = clamp01(ch[CHANNEL_LAYOUT.CASSINI_0]);
+  const cassini1Signal = clamp01(ch[CHANNEL_LAYOUT.CASSINI_1]);
+  const cassini2Signal = clamp01(ch[CHANNEL_LAYOUT.CASSINI_2]);
+  const subductionSignal = clamp01(ch[CHANNEL_LAYOUT.SUBDUCTION_GAIN]);
+  const collarSeamSignal = clamp01((ch[CHANNEL_LAYOUT.COLLAR_SEAM_RADIUS] - 0.03) / 0.07);
+  const albR = clamp01(ch[CHANNEL_LAYOUT.ALBEDO_R]);
+  const albG = clamp01(ch[CHANNEL_LAYOUT.ALBEDO_G]);
+  const albB = clamp01(ch[CHANNEL_LAYOUT.ALBEDO_B]);
 
-  const stemHeight = 0.34 + 0.78 * apicalSignal;
-  const b0 = 1.75 + 0.25 * apicalSignal;
-  const r0 = 0.18;
+  const stemHeight = 0.24 + 0.94 * apicalSignal;
+  const b0 = 1.65 + 0.38 * apicalSignal;
+  const r0 = 0.16 + 0.04 * collarSeamSignal;
+  const stemWall = 0.034 + 0.024 * collarSeamSignal;
 
   const nodes = [];
   const dagEdges = [];
   let nextId = 0;
 
-  const stemAlbedo = [0.20, 0.58 + 0.10 * apicalSignal, 0.22];
+  const stemAlbedo = [
+    0.16 + 0.22 * (1 - albG) + 0.10 * albR,
+    0.48 + 0.28 * albG,
+    0.18 + 0.16 * albB
+  ];
   const stemNode = makePeelingMeridianNode({
     id: nextId++,
     parentId: -1,
@@ -1107,116 +1136,163 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
     majorR: 0.52,
     minorR: r0,
     poloidalB: b0,
-    wallThick: 0.044,
+    wallThick: stemWall,
     spanMin: -0.02,
     spanMax: stemHeight,
-    sectorHalfRad: 0.068,
+    sectorHalfRad: gammaSignal > 0.72 ? 0.082 : 0.068,
     taperWeight: 0.04,
     collarMode: 1,
-    torsionKappa: 0.05 * apicalSignal,
+    torsionKappa: (gammaSignal > 0.72 ? 0.075 : 0.05) * apicalSignal,
     omegaTwist: 0,
     albedo: stemAlbedo
   });
   nodes.push(stemNode);
   const stemId = stemNode.id;
 
-  const branchCount = peelSignal >= 0.45 ? 4 : 0;
-  const peelGamma = 0.48 + 0.18 * peelSignal;
+  // Continuous-plateau branching (0 rosette; 2..8 branches stable across training plateaus, 8 via independent SHELL_COUNT)
+  const branchCount = peelSignal < 0.35
+    ? 0
+    : shellCountSignal > 0.92 && Math.abs(shellCountSignal - peelSignal) > 0.12
+      ? 8
+      : peelSignal < 0.55
+        ? 2
+        : peelSignal < 0.76
+          ? 4
+          : 6;
+  const peelGamma = 0.46 + 0.20 * peelSignal;
   const branchNodes = [];
+  const azStepBranch = GOLDEN_ANGLE_RAD * (0.72 + 0.56 * pinchOrderSignal);
 
   for (let k = 1; k <= branchCount; k++) {
-    const az = k * GOLDEN_ANGLE_RAD + 0.38;
+    const az = k * azStepBranch + 0.38;
     const rk = r0 * (1.35 + 0.22 * k);
     const bk = b0 * (PHI_CONST ** (-peelGamma * k));
-    const yAttach = stemHeight * (0.20 + 0.145 * k);
+    const yFrac = 0.18 + 0.62 * (k / (branchCount + 0.6));
+    const yAttach = stemHeight * yFrac;
     const attachPos = evalMeridianSpineWorldPoint(stemNode, yAttach);
-    const branchSpan = Math.min(bk * 0.74, 0.32 + 0.07 * (5 - k) * apicalSignal);
+    const branchSpan = Math.min(
+      bk * 0.72,
+      0.24 + 0.06 * (branchCount + 1 - k) * (0.55 + 0.45 * apicalSignal) + 0.12 * shellSpaceSignal
+    );
+    const bPitch = 0.40 + 0.56 * shellSpaceSignal + 0.05 * k;
     const bNode = makePeelingMeridianNode({
       id: nextId++,
       parentId: stemId,
       role: ORGAN_ROLES.PEELING_BRANCH,
       azimuthRad: az,
       baseWorldPos: attachPos,
-      outwardPitchRad: 0.56 + 0.09 * k,
+      outwardPitchRad: Math.min(1.18, bPitch),
       majorR: rk + 0.26,
       minorR: rk,
       poloidalB: bk,
-      wallThick: 0.030,
+      wallThick: 0.026 + 0.008 * collarSeamSignal,
       spanMin: -0.02,
       spanMax: branchSpan,
       sectorHalfRad: 0.056,
       taperWeight: 0.06,
       collarMode: 1,
-      torsionKappa: 0.10 * (k % 2 === 0 ? 1 : -1),
+      torsionKappa: (0.08 + 0.14 * gammaSignal) * (k % 2 === 0 ? 1 : -1),
       omegaTwist: 0,
-      albedo: [0.24, 0.64, 0.25]
+      albedo: [
+        0.18 + 0.20 * albR * (1 - albG),
+        0.54 + 0.24 * albG,
+        0.20 + 0.18 * albB
+      ]
     });
     nodes.push(bNode);
     dagEdges.push([stemId, bNode.id]);
     branchNodes.push(bNode);
   }
 
-  let leafCount = 2;
-  if (leafSignal >= 0.32) {
-    leafCount = 6;
-  }
-  const omegaLeaf = 0.65 + 1.15 * leafSignal;
+  // Leaf rosette vs canopy foliage (plateau-stable at anchors; up to 16 when BRAID_TURNS / ASPECT channels diverge)
+  const leafCount = leafSignal < 0.22
+    ? 2
+    : braidTurnsSignal > 0.92 && (braidTurnsSignal - leafSignal) > 0.12
+      ? 16
+      : braidTurnsSignal > 0.90 && leafSignal > 0.90
+        ? 12
+        : leafSignal < 0.52
+          ? 6
+          : 10;
+  const omegaLeaf = 0.25 + 2.45 * leafSignal * (0.45 + 0.65 * braidTurnsSignal);
+  const isRosette = apicalSignal < 0.44 && branchCount === 0;
+  const azStepLeaf = GOLDEN_ANGLE_RAD * (0.76 + 0.48 * aspect2Signal);
 
   for (let m = 0; m < leafCount; m++) {
-    const frac = (m + 0.4) / (leafCount + 0.3);
+    const frac = (m + 0.35) / (leafCount + 0.25);
     let parentId = stemId;
     let leafAttachPos;
     let az;
     let pitch;
 
-    if (branchNodes.length > 0 && m < branchNodes.length) {
-      const bParent = branchNodes[m];
+    if (branchNodes.length > 0 && (m % 2 === 0 || m < branchNodes.length)) {
+      const bParent = branchNodes[m % branchNodes.length];
       parentId = bParent.id;
-      const uBranch = bParent.spanMax * 0.68;
+      const tierFrac = m < branchNodes.length ? 0.68 : 0.42;
+      const uBranch = bParent.spanMax * tierFrac;
       leafAttachPos = evalMeridianSpineWorldPoint(bParent, uBranch);
-      az = bParent.sectorCenterRad + (m % 2 === 0 ? 0.22 : -0.22);
-      pitch = 0.92 + 0.14 * (m % 2);
+      az = bParent.sectorCenterRad + (m % 2 === 0 ? 0.26 : -0.26);
+      pitch = 0.82 + 0.34 * shellSpaceSignal + 0.12 * (m % 2);
     } else {
-      az = m * GOLDEN_ANGLE_RAD + 0.75;
-      const yLeaf = branchNodes.length > 0
-        ? stemHeight * (0.24 + 0.52 * frac)
-        : stemHeight * (0.18 + 0.62 * frac);
+      az = m * azStepLeaf + 0.55;
+      const yLeaf = isRosette
+        ? Math.max(0.06, stemHeight * (0.24 + 0.64 * frac))
+        : (branchNodes.length > 0 ? stemHeight * (0.22 + 0.58 * frac) : stemHeight * (0.18 + 0.66 * frac));
       leafAttachPos = evalMeridianSpineWorldPoint(stemNode, yLeaf);
-      pitch = 0.88 + 0.14 * (m % 2);
+      pitch = isRosette
+        ? (0.98 + 0.24 * (m % 3) * 0.5)
+        : (0.72 + 0.42 * aspect2Signal + 0.12 * (m % 2));
     }
 
-    const bladeLen = 0.36 + 0.20 * leafSignal - 0.02 * (m % 3);
+    const bladeLen = Math.max(
+      0.18,
+      0.20 + 0.34 * aspect1Signal + 0.16 * leafSignal - 0.02 * (m % 3)
+    );
+    const leafSector = Math.min(0.58, Math.max(0.25, 0.25 + 0.33 * aspect0Signal));
+    const leafThick = 0.017 + 0.014 * (1 - cuspSharpSignal);
     const leafNode = makeCrossingBladeNode({
       id: nextId++,
       parentId,
       role: ORGAN_ROLES.CROSSING_LEAF,
       baseWorldPos: leafAttachPos,
       azimuthRad: az,
-      outwardPitchRad: pitch,
+      outwardPitchRad: Math.min(1.26, pitch),
       bladeLen,
-      baseThick: 0.021,
-      majorRA: 0.52,
-      minorRA: 0.085,
-      majorRB: 0.28,
-      minorRB: 0.16,
-      rollRad: 0.10 * (m % 2 === 0 ? 1 : -1),
+      baseThick: leafThick,
+      majorRA: 0.46 + 0.12 * aspect1Signal,
+      minorRA: 0.075 + 0.022 * (1 - cuspSharpSignal),
+      majorRB: 0.25 + 0.08 * aspect0Signal,
+      minorRB: 0.14 + 0.03 * aspect0Signal,
+      rollRad: (0.06 + 0.12 * braidTurnsSignal) * (m % 2 === 0 ? 1 : -1),
       omegaTwist: omegaLeaf * (m % 2 === 0 ? 1 : -1),
-      sectorHalfRad: 0.48,
+      sectorHalfRad: leafSector,
       taperWeight: 0.05,
       collarMode: 1,
-      albedo: [0.16 + 0.05 * (m % 2), 0.72 + 0.06 * leafSignal, 0.26]
+      albedo: [
+        0.10 + 0.42 * albR * (1 - 0.55 * albG) + 0.04 * (m % 2),
+        0.44 + 0.42 * albG - 0.08 * albB,
+        0.14 + 0.44 * albB
+      ]
     });
     nodes.push(leafNode);
     dagEdges.push([parentId, leafNode.id]);
   }
 
+  // Corolla whorl (5, 8, or 13 petals) + negative-space anchor + branch satellite buds
   let cupAnchor = null;
-  if (bloomSignal >= 0.42) {
+  if (bloomSignal >= 0.40) {
     const petalNodes = [];
-    const yApex = stemHeight - 0.015;
+    const yApex = Math.max(0.14, stemHeight - 0.015);
     const apexWorld = evalMeridianSpineWorldPoint(stemNode, yApex);
-    const petalCount = 5;
-    const cupRadius = 0.020;
+    const petalCount = (aspect5Signal > 0.94 && (aspect5Signal - pisano1Signal) > 0.06)
+      ? 13
+      : pisano1Signal >= 0.65
+        ? 8
+        : 5;
+    const cupRadius = 0.018 + 0.014 * aspect5Signal;
+    const petalLen = 0.21 + 0.18 * aspect4Signal;
+    const petalPitch = 0.44 + 0.52 * aspect5Signal;
+    const petalSector = Math.min(0.56, Math.max(0.26, 0.26 + 0.30 * aspect4Signal));
 
     for (let m = 0; m < petalCount; m++) {
       const az = (m * 2 * Math.PI) / petalCount + 0.18;
@@ -1230,19 +1306,23 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
           apexWorld[2] + cupRadius * Math.sin(az)
         ],
         azimuthRad: az,
-        outwardPitchRad: 0.62,
-        bladeLen: 0.28,
-        baseThick: 0.019,
+        outwardPitchRad: petalPitch,
+        bladeLen: petalLen,
+        baseThick: 0.018,
         majorRA: 0.52,
         minorRA: 0.085,
         majorRB: 0.30,
         minorRB: 0.16,
         rollRad: 0.08,
-        omegaTwist: 0.16 * (m % 2 === 0 ? 1 : -1),
-        sectorHalfRad: 0.50,
+        omegaTwist: (0.12 + 0.20 * pisano2Signal) * (m % 2 === 0 ? 1 : -1),
+        sectorHalfRad: petalSector,
         taperWeight: 0.05,
         collarMode: 1,
-        albedo: [0.95, 0.38 + 0.14 * (m % 2), 0.65]
+        albedo: [
+          Math.min(1.0, 0.22 + 0.78 * albR + 0.08 * (m % 2)),
+          Math.min(1.0, 0.16 + 0.54 * albG + 0.18 * (1 - albB)),
+          Math.min(1.0, 0.18 + 0.80 * albB)
+        ]
       });
       nodes.push(pNode);
       petalNodes.push(pNode);
@@ -1250,7 +1330,7 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
     }
 
     cupAnchor = solveNegativeSpaceAnchor(petalNodes, {
-      cupCenter: [apexWorld[0], apexWorld[1] + 0.09, apexWorld[2]],
+      cupCenter: [apexWorld[0], apexWorld[1] + 0.07 + 0.03 * Math.cos(petalPitch), apexWorld[2]],
       cupAxis: [0, 1, 0],
       lambdaPerp: 14.0,
       lambdaPar: 10.0,
@@ -1267,8 +1347,8 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
         parentId: anchorParent,
         role: ORGAN_ROLES.CHILD_STAMEN,
         azimuthRad: sAz,
-        baseWorldPos: [anchorPos[0], anchorPos[1] - 0.03, anchorPos[2]],
-        outwardPitchRad: 0.26,
+        baseWorldPos: [anchorPos[0], Math.max(0.08, anchorPos[1] - 0.025), anchorPos[2]],
+        outwardPitchRad: 0.26 + 0.14 * aspect5Signal,
         chamberMode: CHAMBER_MODES.NEG_NEG,
         majorR: 0.16,
         minorR: 0.012,
@@ -1286,37 +1366,83 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
       dagEdges.push([anchorParent, stamenNode.id]);
     }
 
-    if (tendrilSignal >= 0.42) {
-      const kappaTendril = 0.48 + 0.36 * tendrilSignal;
-      const tendrilNode = makePeelingMeridianNode({
-        id: nextId++,
-        parentId: anchorParent,
-        role: ORGAN_ROLES.CHILD_TENDRIL,
-        azimuthRad: 0.35,
-        baseWorldPos: [anchorPos[0], anchorPos[1] - 0.025, anchorPos[2]],
-        outwardPitchRad: 0.14,
-        chamberMode: CHAMBER_MODES.NEG_NEG,
-        majorR: 0.075,
-        minorR: 0.015,
-        poloidalB: 0.68,
-        wallThick: 0.024,
-        spanMin: -0.02,
-        spanMax: 0.48,
-        sectorHalfRad: 0.20,
-        taperWeight: 0.04,
-        collarMode: 1,
-        torsionKappa: kappaTendril,
-        omegaTwist: 10.5,
-        albedo: [0.46, 0.92, 0.32]
-      });
-      nodes.push(tendrilNode);
-      dagEdges.push([anchorParent, tendrilNode.id]);
+    // Secondary satellite umbel blossoms on upper branch tips when PISANO_2 leads PISANO_0 cleanly
+    if (pisano2Signal >= 0.80 && (pisano2Signal - bloomSignal) > 0.08 && branchNodes.length >= 2) {
+      const satCount = Math.min(3, branchNodes.length);
+      for (let bi = 0; bi < satCount; bi++) {
+        const bParent = branchNodes[branchNodes.length - 1 - bi];
+        const tipPos = evalMeridianSpineWorldPoint(bParent, bParent.spanMax * 0.92);
+        if (tipPos[1] < 0.08) continue;
+        for (let sm = 0; sm < 3; sm++) {
+          const sAz = bParent.sectorCenterRad + (sm * 2 * Math.PI) / 3;
+          const miniPetal = makeCrossingBladeNode({
+            id: nextId++,
+            parentId: bParent.id,
+            role: ORGAN_ROLES.COROLLA_PETAL,
+            baseWorldPos: tipPos,
+            azimuthRad: sAz,
+            outwardPitchRad: 0.58,
+            bladeLen: 0.15,
+            baseThick: 0.014,
+            majorRA: 0.44,
+            minorRA: 0.075,
+            majorRB: 0.26,
+            minorRB: 0.14,
+            rollRad: 0.06,
+            omegaTwist: 0.14,
+            sectorHalfRad: 0.42,
+            taperWeight: 0.05,
+            collarMode: 1,
+            albedo: [
+              Math.min(1.0, 0.28 + 0.70 * albR),
+              Math.min(1.0, 0.24 + 0.56 * albG),
+              Math.min(1.0, 0.26 + 0.72 * albB)
+            ]
+          });
+          nodes.push(miniPetal);
+          dagEdges.push([bParent.id, miniPetal.id]);
+        }
+      }
+    }
+
+    if (tendrilSignal >= 0.40) {
+      const kappaTendril = 0.42 + 0.48 * Math.max(tendrilSignal, chebT3Signal);
+      const tendrilCount = (chebT3Signal >= 0.90 && lucasAmpSignal >= 0.92) ? 2 : 1;
+      for (let ti = 0; ti < tendrilCount; ti++) {
+        const tendrilNode = makePeelingMeridianNode({
+          id: nextId++,
+          parentId: anchorParent,
+          role: ORGAN_ROLES.CHILD_TENDRIL,
+          azimuthRad: 0.35 + ti * Math.PI,
+          baseWorldPos: [anchorPos[0], Math.max(0.08, anchorPos[1] - 0.025), anchorPos[2]],
+          outwardPitchRad: 0.14 + 0.18 * ti,
+          chamberMode: CHAMBER_MODES.NEG_NEG,
+          majorR: 0.075 + 0.025 * ti,
+          minorR: 0.015,
+          poloidalB: 0.68 + 0.12 * aspect6Signal,
+          wallThick: 0.022,
+          spanMin: -0.02,
+          spanMax: 0.36 + 0.28 * aspect6Signal,
+          sectorHalfRad: 0.20,
+          taperWeight: 0.04,
+          collarMode: 1,
+          torsionKappa: kappaTendril * (ti === 0 ? 1 : -0.9),
+          omegaTwist: (7.5 + 8.5 * lucasAmpSignal) * (ti === 0 ? 1 : -1),
+          albedo: [0.35 + 0.45 * lucasAmpSignal, 0.90, 0.24 + 0.20 * albB]
+        });
+        nodes.push(tendrilNode);
+        dagEdges.push([anchorParent, tendrilNode.id]);
+      }
     }
   }
 
   const collarBase = evalMeridianSpineWorldPoint(stemNode, 0.0);
-  const rootAlbedo = [0.88, 0.60, 0.26];
-  const tapDepth = 0.56 + 0.24 * rootSignal;
+  const rootAlbedo = [
+    0.72 + 0.22 * cassini1Signal,
+    0.46 + 0.20 * subductionSignal,
+    0.20 + 0.16 * cassini2Signal
+  ];
+  const tapDepth = 0.38 + 0.44 * rootSignal;
   const tapRootNode = makePeelingMeridianNode({
     id: nextId++,
     parentId: stemId,
@@ -1326,17 +1452,17 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
     outwardPitchRad: -0.06,
     chamberMode: CHAMBER_MODES.NEG_NEG,
     majorR: 0.26,
-    minorR: 0.020,
+    minorR: 0.020 + 0.008 * cassini1Signal,
     poloidalB: 1.05,
-    wallThick: 0.032,
+    wallThick: 0.028 + 0.014 * cassini1Signal,
     spanMin: -tapDepth,
     spanMax: 0.02,
     sectorHalfRad: 0.080,
     taperWeight: 0.05,
     collarMode: -1,
-    torsionKappa: 0.32,
+    torsionKappa: 0.26 + 0.22 * cassini1Signal,
     omegaTwist: 1.4,
-    cassiniAmp: 0.055,
+    cassiniAmp: 0.040 + 0.045 * cassini1Signal,
     cassiniPhase: 0.2,
     cassiniModulus: CASSINI_MODULI[0],
     albedo: [0.92, 0.64, 0.28]
@@ -1344,25 +1470,26 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   nodes.push(tapRootNode);
   dagEdges.push([stemId, tapRootNode.id]);
 
-  const rootAzimuths = [-2.85, -0.28, 0.26, 2.88, 1.45];
-  for (let rIdx = 0; rIdx < 5; rIdx++) {
-    const az = rootAzimuths[rIdx];
-    const uTap = -0.07 - 0.095 * rIdx;
+  const lateralRootCount = subductionSignal > 0.93 ? 7 : 5;
+  const rootAzimuths = [-2.85, -0.28, 0.26, 2.88, 1.45, -1.52, 2.10];
+  for (let rIdx = 0; rIdx < lateralRootCount; rIdx++) {
+    const az = rootAzimuths[rIdx % rootAzimuths.length];
+    const uTap = -0.06 - 0.075 * rIdx;
     const rootAttach = evalMeridianSpineWorldPoint(tapRootNode, uTap);
-    const latSpan = 0.38 + 0.18 * rootSignal;
-    const modVal = CASSINI_MODULI[rIdx];
+    const latSpan = 0.28 + 0.30 * rootSignal;
+    const modVal = CASSINI_MODULI[rIdx % CASSINI_MODULI.length];
     const rNode = makePeelingMeridianNode({
       id: nextId++,
       parentId: tapRootNode.id,
       role: ORGAN_ROLES.LATERAL_ROOT,
       azimuthRad: az,
-      baseWorldPos: rootAttach,
-      outwardPitchRad: -(0.68 + 0.12 * (rIdx % 3)),
+      baseWorldPos: [rootAttach[0], Math.min(-0.025, rootAttach[1]), rootAttach[2]],
+      outwardPitchRad: -(0.46 + 0.44 * cassini2Signal + 0.08 * (rIdx % 3)),
       chamberMode: CHAMBER_MODES.NEG_NEG,
       majorR: 0.24,
-      minorR: 0.014,
+      minorR: 0.014 + 0.005 * cassini1Signal,
       poloidalB: 0.68 + 0.04 * rIdx,
-      wallThick: 0.024,
+      wallThick: 0.020 + 0.012 * cassini1Signal,
       spanMin: -latSpan,
       spanMax: 0.02,
       sectorHalfRad: 0.065,
@@ -1370,7 +1497,7 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
       collarMode: -1,
       torsionKappa: 0.42 * (rIdx % 2 === 0 ? 1 : -1),
       omegaTwist: 1.8 * (rIdx % 2 === 0 ? 1 : -1),
-      cassiniAmp: 0.065,
+      cassiniAmp: 0.045 + 0.050 * cassini1Signal,
       cassiniPhase: rIdx * 0.7,
       cassiniModulus: modVal,
       albedo: rootAlbedo
@@ -1595,8 +1722,9 @@ export function packBotanicalGpuBuffers(scene, camera = {}, instances = null, op
 
   uF32[12] = basis.camFwd[0];
   uF32[13] = basis.camFwd[1];
+  const manifoldsOn = opts.manifolds === 'on' || opts.manifolds === true;
   uF32[14] = basis.camFwd[2];
-  uF32[15] = opts.cutawayAngleRad ?? 0;
+  uF32[15] = manifoldsOn ? Math.min(0.85, Math.max(0.06, Number(opts.manifoldOpacity ?? 0.24))) : (opts.cutawayAngleRad ?? 0);
 
   uU32[16] = width >>> 0;
   uU32[17] = height >>> 0;
@@ -1604,7 +1732,7 @@ export function packBotanicalGpuBuffers(scene, camera = {}, instances = null, op
   uU32[19] = instanceCount >>> 0;
 
   uF32[20] = opts.diaphanous === 'on' || opts.diaphanous === true ? 1 : 0;
-  uF32[21] = opts.cutaway ? 1 : 0;
+  uF32[21] = (opts.cutaway ? 1 : 0) + (manifoldsOn ? 2 : 0);
   uF32[22] = scene?.collarY ?? 0;
   uF32[23] = opts.soilDensity ?? 0.38;
 
@@ -1738,7 +1866,7 @@ function buildFastSceneCache(scene) {
   return compiled;
 }
 
-function evalFastNodeScalar(cn, px, py, pz) {
+function evalFastNodeTori(cn, px, py, pz) {
   const RA = cn.RA;
   const dpx = px - cn.cAx;
   const dpy = py - cn.cAy;
@@ -1800,6 +1928,113 @@ function evalFastNodeScalar(cn, px, py, pz) {
   const xiB = (rhoB - cn.majorRB) / cn.minorRB;
   const etaB = uB1 / cn.polBB;
   const fb = rScaleB * (Math.sqrt(xiB * xiB + etaB * etaB + 1e-12) - 1);
+
+  return { fa, fb, uTw0, uTw2, uN1, uB0, uB1, uB2 };
+}
+
+function evalFastManifoldShellNearest(compiledNodes, instList, px, py, pz) {
+  let bestAbs = 1e6;
+  let bestNode = 0;
+  let bestInst = 0;
+  let bestType = 0;
+  let bestGrid = 0;
+
+  for (let ic = 0; ic < instList.length; ic++) {
+    const inst = instList[ic];
+    const invSc = 1 / inst.scale;
+    const dx = (px - inst.ox) * invSc;
+    const dy = (py - inst.oy) * invSc;
+    const dz = (pz - inst.oz) * invSc;
+    const m = inst.R;
+    const lx = m[0] * dx + m[3] * dy + m[6] * dz;
+    const ly = m[1] * dx + m[4] * dy + m[7] * dz;
+    const lz = m[2] * dx + m[5] * dy + m[8] * dz;
+
+    for (let ni = 0; ni < compiledNodes.length; ni++) {
+      const cn = compiledNodes[ni];
+      if (cn.role === 6 && cn.majorRA < 0.045) continue;
+      const tori = evalFastNodeTori(cn, lx, ly, lz);
+      if (cn.majorRA >= 0.045) {
+        const absA = Math.abs(tori.fa) * inst.scale;
+        if (absA < bestAbs) {
+          const thA = Math.atan2(tori.uTw2, tori.uTw0);
+          const rhoA = Math.sqrt(tori.uTw0 * tori.uTw0 + tori.uTw2 * tori.uTw2 + 1e-12);
+          const phA = Math.atan2(tori.uN1, rhoA - cn.majorRA);
+          bestAbs = absA;
+          bestNode = ni;
+          bestInst = ic;
+          bestType = 0;
+          bestGrid = Math.max(Math.abs(Math.cos(6 * thA)) ** 26, Math.abs(Math.cos(4 * phA)) ** 26);
+        }
+      }
+      if (cn.majorRB >= 0.045) {
+        const absB = Math.abs(tori.fb) * inst.scale;
+        if (absB < bestAbs) {
+          const thB = Math.atan2(tori.uB2, tori.uB0);
+          const rhoB = Math.sqrt(tori.uB0 * tori.uB0 + tori.uB2 * tori.uB2 + 1e-12);
+          const phB = Math.atan2(tori.uB1, rhoB - cn.majorRB);
+          bestAbs = absB;
+          bestNode = ni;
+          bestInst = ic;
+          bestType = 1;
+          bestGrid = Math.max(Math.abs(Math.cos(6 * thB)) ** 26, Math.abs(Math.cos(4 * phB)) ** 26);
+        }
+      }
+    }
+  }
+  return { absDist: bestAbs, nodeIndex: bestNode, instIndex: bestInst, shellType: bestType, gridTerm: bestGrid };
+}
+
+function evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px, py, pz) {
+  const inst = instList[instIdx];
+  const invSc = 1 / inst.scale;
+  const dx = (px - inst.ox) * invSc;
+  const dy = (py - inst.oy) * invSc;
+  const dz = (pz - inst.oz) * invSc;
+  const m = inst.R;
+  const lx = m[0] * dx + m[3] * dy + m[6] * dz;
+  const ly = m[1] * dx + m[4] * dy + m[7] * dz;
+  const lz = m[2] * dx + m[5] * dy + m[8] * dz;
+  const tori = evalFastNodeTori(compiledNodes[nodeIdx], lx, ly, lz);
+  return (shellType === 0 ? tori.fa : tori.fb) * inst.scale;
+}
+
+function computeFastManifoldNormal(compiledNodes, instList, px, py, pz, nodeIdx, instIdx, shellType) {
+  const eps = 0.0015;
+  const gx = evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px + eps, py, pz)
+    - evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px - eps, py, pz);
+  const gy = evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px, py + eps, pz)
+    - evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px, py - eps, pz);
+  const gz = evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px, py, pz + eps)
+    - evalFastSingleManifoldSigned(compiledNodes, instList, nodeIdx, instIdx, shellType, px, py, pz - eps);
+  const n = Math.hypot(gx, gy, gz) || 1;
+  return [gx / n, gy / n, gz / n];
+}
+
+function shadeManifoldShellCpu(normal, rd, shellType, gridTerm, opBase) {
+  const vx = -rd[0], vy = -rd[1], vz = -rd[2];
+  const ndotvSigned = normal[0] * vx + normal[1] * vy + normal[2] * vz;
+  const flip = ndotvSigned < 0 ? -1 : 1;
+  const nx = normal[0] * flip;
+  const ny = normal[1] * flip;
+  const nz = normal[2] * flip;
+  const ndotv = Math.min(1, Math.max(0, Math.abs(ndotvSigned)));
+  const fres = (1 - ndotv) * (1 - ndotv);
+  const ndotl = Math.max(0, nx * 0.483 + ny * 0.765 + nz * 0.426);
+  const mixG = 0.72 * gridTerm;
+  const tint = shellType === 0
+    ? [0.12 + (0.68 - 0.12) * mixG, 0.78 + (1.0 - 0.78) * mixG, 0.92 + (0.98 - 0.92) * mixG]
+    : [0.96 + (1.0 - 0.96) * mixG, 0.48 + (0.88 - 0.48) * mixG, 0.22 + (0.52 - 0.22) * mixG];
+  const shadeScale = 0.58 + 0.42 * ndotl;
+  const r = tint[0] * shadeScale + 0.26 * fres;
+  const g = tint[1] * shadeScale + 0.26 * fres;
+  const b = tint[2] * shadeScale + 0.26 * fres;
+  const rawA = Math.min(0.58, Math.max(0.02, opBase * (0.08 + 0.92 * fres + 0.72 * gridTerm)));
+  return { rgb: [r, g, b], alpha: dequantizeUProb8(quantizeUProb8(rawA)) };
+}
+
+function evalFastNodeScalar(cn, px, py, pz) {
+  const { fa, fb, uTw0, uTw2, uN1 } = evalFastNodeTori(cn, px, py, pz);
 
   let aCh = fa;
   let bCh = -fb;
@@ -2057,6 +2292,8 @@ export function traceBotanicalRayCpu(scene, rayOrigin, rayDir, opts = {}) {
   const soilDensity = opts.soilDensity ?? 0.38;
   const diaphanous = opts.diaphanous === 'on' || opts.diaphanous === true;
   const cutaway = Boolean(opts.cutaway);
+  const manifolds = opts.manifolds === 'on' || opts.manifolds === true;
+  const manifoldOpBase = Math.min(0.85, Math.max(0.06, Number(opts.manifoldOpacity ?? 0.24)));
   const instList = opts._compiledInstances ?? normalizeInstances(opts.instances);
   const compiledNodes = buildFastSceneCache(scene);
 
@@ -2079,7 +2316,7 @@ export function traceBotanicalRayCpu(scene, rayOrigin, rayDir, opts = {}) {
   const hitEps = 0.0018;
   const maxSteps = opts.maxSteps ?? 92;
 
-  if (!diaphanous) {
+  if (!manifolds && !diaphanous) {
     let hit = false;
     let hitT = tLimit;
     let hitIdx = 0;
@@ -2146,62 +2383,212 @@ export function traceBotanicalRayCpu(scene, rayOrigin, rayDir, opts = {}) {
     return { hit: true, hitCount: 1, isRoot, tHit: hitT, hitPos: [hx, hy, hz], role: cn.role, rgb };
   }
 
-  const hits = [];
+  if (!manifolds) {
+    const hits = [];
+    let firstIsRoot = false;
+    let firstT = tMax;
+
+    for (let s = 0; s < maxSteps && t <= tLimit && hits.length < 4; s++) {
+      const px = ro[0] + rd[0] * t;
+      const py = ro[1] + rd[1] * t;
+      const pz = ro[2] + rd[2] * t;
+      const ev = evalFastSceneHit(compiledNodes, instList, px, py, pz, cutaway);
+      if (ev.field <= hitEps) {
+        const cn = compiledNodes[ev.nodeIndex];
+        const normal = computeFastWorldNormal(compiledNodes, instList, px, py, pz, cutaway);
+        const shaded = shadeBotanicalSurface(cn.albedo, cn.role, py, collarY, normal, rd);
+        const rawAlpha = Math.min(0.85, Math.max(0.15, 0.28 + 0.52 * ((1 - shaded.ndotv) ** 2)));
+        const alpha = dequantizeUProb8(quantizeUProb8(rawAlpha));
+        if (hits.length === 0) {
+          firstT = t;
+          firstIsRoot = py < collarY || cn.role === ORGAN_ROLES.LATERAL_ROOT;
+        }
+        hits.push({ t, rgb: shaded.rgb, alpha });
+        t += 0.035;
+        for (let esc = 0; esc < 4 && t <= tLimit; esc++) {
+          const eEv = evalFastSceneHit(
+            compiledNodes,
+            instList,
+            ro[0] + rd[0] * t,
+            ro[1] + rd[1] * t,
+            ro[2] + rd[2] * t,
+            cutaway
+          );
+          if (eEv.field > 0.0025) break;
+          t += 0.016;
+        }
+      } else {
+        t += Math.max(0.004, 0.72 * ev.field);
+      }
+    }
+
+    let curRgb = evalBackgroundRgb(ro, rd, collarY);
+    let prevSegEnd = tMax;
+    for (let k = hits.length - 1; k >= 0; k--) {
+      const hk = hits[k];
+      curRgb = applyRhizotronSegment(ro, rd, hk.t, prevSegEnd, collarY, soilDensity, curRgb);
+      const oneMinusA = 1 - hk.alpha;
+      curRgb = [
+        hk.alpha * hk.rgb[0] + oneMinusA * curRgb[0],
+        hk.alpha * hk.rgb[1] + oneMinusA * curRgb[1],
+        hk.alpha * hk.rgb[2] + oneMinusA * curRgb[2]
+      ];
+      prevSegEnd = hk.t;
+    }
+    curRgb = applyRhizotronSegment(ro, rd, 0, prevSegEnd, collarY, soilDensity, curRgb);
+
+    return {
+      hit: hits.length > 0,
+      hitCount: hits.length,
+      isRoot: firstIsRoot,
+      tHit: firstT,
+      rgb: curRgb
+    };
+  }
+
+  // Translucent Enveloping Manifold Mode (clear or diaphanous organs inside T^2 torusA/torusB envelopes)
+  const pHits = [];
   let firstIsRoot = false;
   let firstT = tMax;
 
-  for (let s = 0; s < maxSteps && t <= tLimit && hits.length < 4; s++) {
-    const px = ro[0] + rd[0] * t;
-    const py = ro[1] + rd[1] * t;
-    const pz = ro[2] + rd[2] * t;
-    const ev = evalFastSceneHit(compiledNodes, instList, px, py, pz, cutaway);
-    if (ev.field <= hitEps) {
-      const cn = compiledNodes[ev.nodeIndex];
-      const normal = computeFastWorldNormal(compiledNodes, instList, px, py, pz, cutaway);
-      const shaded = shadeBotanicalSurface(cn.albedo, cn.role, py, collarY, normal, rd);
-      const rawAlpha = Math.min(0.85, Math.max(0.15, 0.28 + 0.52 * ((1 - shaded.ndotv) ** 2)));
-      const alpha = dequantizeUProb8(quantizeUProb8(rawAlpha));
-      if (hits.length === 0) {
-        firstT = t;
-        firstIsRoot = py < collarY || cn.role === ORGAN_ROLES.LATERAL_ROOT;
+  if (!diaphanous) {
+    let prevT = t;
+    let prevD = 1.0;
+    for (let s = 0; s < maxSteps && t <= tLimit; s++) {
+      const px = ro[0] + rd[0] * t;
+      const py = ro[1] + rd[1] * t;
+      const pz = ro[2] + rd[2] * t;
+      const ev = evalFastSceneHit(compiledNodes, instList, px, py, pz, cutaway);
+      if (ev.field <= hitEps) {
+        let a = prevT;
+        let b = t;
+        let fa = prevD;
+        let fb = ev.field;
+        for (let rStep = 0; rStep < 2; rStep++) {
+          const denom = fb - fa;
+          const mid = Math.abs(denom) > 1e-9
+            ? Math.min(b, Math.max(a, a - fa * ((b - a) / denom)))
+            : 0.5 * (a + b);
+          const mEv = evalFastSceneHit(
+            compiledNodes,
+            instList,
+            ro[0] + rd[0] * mid,
+            ro[1] + rd[1] * mid,
+            ro[2] + rd[2] * mid,
+            cutaway
+          );
+          if (mEv.field > 0) {
+            a = mid;
+            fa = mEv.field;
+          } else {
+            b = mid;
+            fb = mEv.field;
+          }
+        }
+        const hT = 0.5 * (a + b);
+        const hx = ro[0] + rd[0] * hT;
+        const hy = ro[1] + rd[1] * hT;
+        const hz = ro[2] + rd[2] * hT;
+        const finEv = evalFastSceneHit(compiledNodes, instList, hx, hy, hz, cutaway);
+        const cn = compiledNodes[finEv.nodeIndex];
+        const normal = computeFastWorldNormal(compiledNodes, instList, hx, hy, hz, cutaway);
+        const shaded = shadeBotanicalSurface(cn.albedo, cn.role, hy, collarY, normal, rd);
+        firstT = hT;
+        firstIsRoot = hy < collarY || cn.role === ORGAN_ROLES.LATERAL_ROOT;
+        pHits.push({ t: hT, rgb: shaded.rgb, alpha: 1.0 });
+        break;
       }
-      hits.push({ t, rgb: shaded.rgb, alpha });
-      t += 0.035;
-      for (let esc = 0; esc < 4 && t <= tLimit; esc++) {
-        const eEv = evalFastSceneHit(
-          compiledNodes,
-          instList,
-          ro[0] + rd[0] * t,
-          ro[1] + rd[1] * t,
-          ro[2] + rd[2] * t,
-          cutaway
-        );
-        if (eEv.field > 0.0025) break;
-        t += 0.016;
-      }
-    } else {
+      prevT = t;
+      prevD = ev.field;
       t += Math.max(0.004, 0.72 * ev.field);
+    }
+  } else {
+    for (let s = 0; s < maxSteps && t <= tLimit && pHits.length < 4; s++) {
+      const px = ro[0] + rd[0] * t;
+      const py = ro[1] + rd[1] * t;
+      const pz = ro[2] + rd[2] * t;
+      const ev = evalFastSceneHit(compiledNodes, instList, px, py, pz, cutaway);
+      if (ev.field <= hitEps) {
+        const cn = compiledNodes[ev.nodeIndex];
+        const normal = computeFastWorldNormal(compiledNodes, instList, px, py, pz, cutaway);
+        const shaded = shadeBotanicalSurface(cn.albedo, cn.role, py, collarY, normal, rd);
+        const rawAlpha = Math.min(0.85, Math.max(0.15, 0.28 + 0.52 * ((1 - shaded.ndotv) ** 2)));
+        const alpha = dequantizeUProb8(quantizeUProb8(rawAlpha));
+        if (pHits.length === 0) {
+          firstT = t;
+          firstIsRoot = py < collarY || cn.role === ORGAN_ROLES.LATERAL_ROOT;
+        }
+        pHits.push({ t, rgb: shaded.rgb, alpha });
+        t += 0.035;
+        for (let esc = 0; esc < 4 && t <= tLimit; esc++) {
+          const eEv = evalFastSceneHit(
+            compiledNodes,
+            instList,
+            ro[0] + rd[0] * t,
+            ro[1] + rd[1] * t,
+            ro[2] + rd[2] * t,
+            cutaway
+          );
+          if (eEv.field > 0.0025) break;
+          t += 0.016;
+        }
+      } else {
+        t += Math.max(0.004, 0.72 * ev.field);
+      }
+    }
+  }
+
+  const mHits = [];
+  const mMaxT = (!diaphanous && pHits.length > 0) ? pHits[0].t : tLimit;
+  let tM = slabSpan[0];
+  for (let ms = 0; ms < 84 && tM <= mMaxT && mHits.length < 3; ms++) {
+    const mx = ro[0] + rd[0] * tM;
+    const my = ro[1] + rd[1] * tM;
+    const mz = ro[2] + rd[2] * tM;
+    const mEv = evalFastManifoldShellNearest(compiledNodes, instList, mx, my, mz);
+    if (mEv.absDist <= 0.0055) {
+      const mNrm = computeFastManifoldNormal(compiledNodes, instList, mx, my, mz, mEv.nodeIndex, mEv.instIndex, mEv.shellType);
+      const mShaded = shadeManifoldShellCpu(mNrm, rd, mEv.shellType, mEv.gridTerm, manifoldOpBase);
+      mHits.push({ t: tM, rgb: mShaded.rgb, alpha: mShaded.alpha });
+      tM += 0.06;
+    } else {
+      tM += Math.max(0.008, 0.65 * mEv.absDist);
     }
   }
 
   let curRgb = evalBackgroundRgb(ro, rd, collarY);
   let prevSegEnd = tMax;
-  for (let k = hits.length - 1; k >= 0; k--) {
-    const hk = hits[k];
-    curRgb = applyRhizotronSegment(ro, rd, hk.t, prevSegEnd, collarY, soilDensity, curRgb);
-    const oneMinusA = 1 - hk.alpha;
-    curRgb = [
-      hk.alpha * hk.rgb[0] + oneMinusA * curRgb[0],
-      hk.alpha * hk.rgb[1] + oneMinusA * curRgb[1],
-      hk.alpha * hk.rgb[2] + oneMinusA * curRgb[2]
-    ];
-    prevSegEnd = hk.t;
+  let pRem = pHits.length;
+  let mRem = mHits.length;
+  for (let km = 0; km < 8 && (pRem > 0 || mRem > 0); km++) {
+    const pickPlant = pRem > 0 && (mRem === 0 || pHits[pRem - 1].t >= mHits[mRem - 1].t);
+    if (pickPlant) {
+      const hk = pHits[--pRem];
+      curRgb = applyRhizotronSegment(ro, rd, hk.t, prevSegEnd, collarY, soilDensity, curRgb);
+      const oneMinusA = 1 - hk.alpha;
+      curRgb = [
+        hk.alpha * hk.rgb[0] + oneMinusA * curRgb[0],
+        hk.alpha * hk.rgb[1] + oneMinusA * curRgb[1],
+        hk.alpha * hk.rgb[2] + oneMinusA * curRgb[2]
+      ];
+      prevSegEnd = hk.t;
+    } else {
+      const mk = mHits[--mRem];
+      curRgb = applyRhizotronSegment(ro, rd, mk.t, prevSegEnd, collarY, soilDensity, curRgb);
+      const oneMinusA = 1 - mk.alpha;
+      curRgb = [
+        mk.alpha * mk.rgb[0] + oneMinusA * curRgb[0],
+        mk.alpha * mk.rgb[1] + oneMinusA * curRgb[1],
+        mk.alpha * mk.rgb[2] + oneMinusA * curRgb[2]
+      ];
+      prevSegEnd = mk.t;
+    }
   }
   curRgb = applyRhizotronSegment(ro, rd, 0, prevSegEnd, collarY, soilDensity, curRgb);
 
   return {
-    hit: hits.length > 0,
-    hitCount: hits.length,
+    hit: pHits.length > 0,
+    hitCount: pHits.length,
     isRoot: firstIsRoot,
     tHit: firstT,
     rgb: curRgb
@@ -2226,6 +2613,8 @@ export function renderBotanicalSceneCpu(scene, camera = null, opts = {}) {
     tMax: basis.tMax,
     diaphanous: opts.diaphanous,
     cutaway: opts.cutaway,
+    manifolds: opts.manifolds,
+    manifoldOpacity: opts.manifoldOpacity,
     soilDensity: opts.soilDensity ?? 0.38,
     maxSteps: opts.maxSteps ?? 92,
     _compiledInstances: compiledInstances

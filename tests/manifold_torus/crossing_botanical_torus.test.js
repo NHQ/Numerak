@@ -4,6 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  GRAPHICS_WGSL_SCALARS,
+  assertPositiveWgslContracts,
+  assertPositiveToroidalManifoldSchema,
+  assertPositiveJsModuleContracts
+} from '../helpers/PositiveSyntaxGates.js';
 
 import {
   CHANNEL_LAYOUT,
@@ -146,31 +152,19 @@ function maxAbsDiffVec(a, b) {
 }
 
 describe('Codebook VI: Crossing Botanical Tori Verification Suite (Gates P1..P7)', () => {
-  test('Gate P1: Pure-toroidal hygiene, curvature-stratified peeling law, and >250-deg azimuthal sector pinch', () => {
-    const forbiddenPrimitives = [
-      ['cyl', 'inder'].join(''),
-      ['co', 'ne'].join(''),
-      ['cap', 'sule'].join(''),
-      ['spl', 'ine'].join(''),
-      ['me', 'sh'].join(''),
-      ['vo', 'xel'].join('')
-    ];
-    const forbiddenRe = new RegExp(`\\b(?:${forbiddenPrimitives.join('|')})s?\\b`, 'i');
-    const forbiddenSubstrRe = new RegExp(forbiddenPrimitives.join('|'), 'i');
-
+  test('Gate P1: Positive toroidal T^2 schema, WGSL grammar, curvature-stratified peeling law, and >250-deg azimuthal sector pinch', () => {
     const engineSrc = fs.readFileSync(ENGINE_PATH, 'utf8');
     const wgslSrc = fs.readFileSync(WGSL_PATH, 'utf8');
 
-    assert.equal(
-      forbiddenRe.test(engineSrc) || forbiddenSubstrRe.test(engineSrc),
-      false,
-      'CrossingBotanicalTorusEngine.js must contain zero forbidden non-toroidal primitive names'
-    );
-    assert.equal(
-      forbiddenRe.test(wgslSrc) || forbiddenSubstrRe.test(wgslSrc),
-      false,
-      'crossing_botanical_torus.wgsl must contain zero forbidden non-toroidal primitive names'
-    );
+    assertPositiveJsModuleContracts(engineSrc, {
+      label: 'CrossingBotanicalTorusEngine.js',
+      requireHeadlessGlobalsOnly: true
+    });
+    assertPositiveWgslContracts(wgslSrc, {
+      label: 'crossing_botanical_torus.wgsl',
+      allowedScalarTypes: GRAPHICS_WGSL_SCALARS,
+      expectedStructs: ['SceneUniforms', 'OrganNodeGpu', 'InstanceXformGpu']
+    });
 
     const rk = 0.24;
     const bk = 1.6;
@@ -185,6 +179,7 @@ describe('Codebook VI: Crossing Botanical Tori Verification Suite (Gates P1..P7)
     for (const presetName of BOTANICAL_PRESET_NAMES) {
       const s = buildBotanicalPreset(presetName);
       assert.ok(Array.isArray(s.nodes) && s.nodes.length >= 4, `Preset ${presetName} must populate OrganNode list`);
+      assertPositiveToroidalManifoldSchema(s, { mode: 'crossing', label: presetName });
     }
 
     const specimen = buildBotanicalPreset('full_botanical_specimen');
@@ -521,23 +516,14 @@ describe('Codebook VI: Crossing Botanical Tori Verification Suite (Gates P1..P7)
     assert.ok(maxJacErr < 1e-4, `computeGeneratorJacobian40x6 error ${maxJacErr} exceeded 1e-4`);
   });
 
-  test('Gate P6: IEEE-float-free NMT6 (0x4E4D5436) GoldenGloat + Fibonacci 11-sync wire codec & CRC16', () => {
+  test('Gate P6: Positive integer-buffer NMT6 (0x4E4D5436) GoldenGloat + Fibonacci 11-sync wire codec & CRC16', () => {
     const codecSrc = fs.readFileSync(CODEC_PATH, 'utf8');
-    const forbiddenFloatTokens = [
-      ['Float32', 'Array'].join(''),
-      ['Float64', 'Array'].join(''),
-      ['get', 'Float32'].join(''),
-      ['set', 'Float32'].join(''),
-      ['get', 'Float64'].join(''),
-      ['set', 'Float64'].join('')
-    ];
-    for (const tok of forbiddenFloatTokens) {
-      assert.equal(
-        codecSrc.includes(tok),
-        false,
-        `CrossingBotanicalGloatWireCodec.js must contain ZERO occurrences of ${tok}`
-      );
-    }
+    assertPositiveJsModuleContracts(codecSrc, {
+      label: 'CrossingBotanicalGloatWireCodec.js',
+      checkTypedArrays: true,
+      checkRightShifts: true,
+      requireHeadlessGlobalsOnly: true
+    });
 
     assert.equal(NMT6_MAGIC, 0x4e4d5436);
 
@@ -587,17 +573,13 @@ describe('Codebook VI: Crossing Botanical Tori Verification Suite (Gates P1..P7)
     assert.throws(() => decodeCrossingBotanicalNmt6(corrupted), /CRC|mismatch|corrupt/i);
   });
 
-  test('Gate P7: WGSL reserved-word hygiene, 96B/128B/32B GPU strides, Dawn Metal WebGPU >= 28 dB parity & Studio CLI', async () => {
+  test('Gate P7: WGSL positive lexer grammar, 96B/128B/32B GPU strides, Dawn Metal WebGPU >= 28 dB parity & Studio CLI', async () => {
     const wgslSrc = fs.readFileSync(WGSL_PATH, 'utf8');
-    const reservedWords = ['mod', 'target', 'sample', 'filter', 'smooth', 'linear', 'active', 'final'];
-    for (const word of reservedWords) {
-      const wordRe = new RegExp(`\\b${word}\\b`);
-      assert.equal(
-        wordRe.test(wgslSrc),
-        false,
-        `crossing_botanical_torus.wgsl must contain ZERO occurrences of reserved token "${word}"`
-      );
-    }
+    assertPositiveWgslContracts(wgslSrc, {
+      label: 'crossing_botanical_torus.wgsl',
+      allowedScalarTypes: GRAPHICS_WGSL_SCALARS,
+      expectedStructs: ['SceneUniforms', 'OrganNodeGpu', 'InstanceXformGpu']
+    });
 
     assert.equal(SCENE_UNIFORMS_BYTES, 96);
     assert.equal(ORGAN_NODE_GPU_BYTES, 128);

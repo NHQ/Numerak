@@ -6,6 +6,12 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import {
+  GRAPHICS_WGSL_SCALARS,
+  assertPositiveWgslContracts,
+  assertPositiveToroidalManifoldSchema,
+  assertPositiveJsModuleContracts
+} from '../helpers/PositiveSyntaxGates.js';
 
 import {
   PRESET_NAMES,
@@ -560,16 +566,18 @@ test('Gate N1: Strict Matryoshka inclusion, Theorem 2.2 osculating vertical boun
   }
 });
 
-test('Gate N2: Pure-toroidal stalk geometry, zero forbidden primitives, alternating polarity, 8-aspect unity, and harmonic bounds', () => {
+test('Gate N2: Positive nested toroidal schema, WGSL grammar, alternating polarity, 8-aspect unity, and harmonic bounds', () => {
   const engineSrc = fs.readFileSync(ENGINE_PATH, 'utf8');
-  const strippedEngineSrc = engineSrc
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/[^\n]*/g, ' ');
-  assert.equal(
-    /\b(cylinder|cone|capsule|voxel)\w*\b/i.test(strippedEngineSrc),
-    false,
-    'NestedEnclosingTorusEngine.js must contain zero cylinder/cone/capsule/voxel primitives'
-  );
+  const wgslSrc = fs.readFileSync(WGSL_PATH, 'utf8');
+  assertPositiveJsModuleContracts(engineSrc, {
+    label: 'NestedEnclosingTorusEngine.js',
+    requireHeadlessGlobalsOnly: true
+  });
+  assertPositiveWgslContracts(wgslSrc, {
+    label: 'nested_enclosing_torus.wgsl',
+    allowedScalarTypes: GRAPHICS_WGSL_SCALARS,
+    expectedStructs: ['SceneUniforms', 'NestedLayerGpu', 'InstanceXformGpu']
+  });
 
   assert.deepEqual(Array.from(CASSINI_MODULI), [47, 25, 13, 89, 233]);
   assert.ok(Math.abs(FIB_CARRIER_WEIGHT - 1597 / 2584) < 1e-12);
@@ -578,6 +586,7 @@ test('Gate N2: Pure-toroidal stalk geometry, zero forbidden primitives, alternat
 
   for (const preset of PRESET_NAMES) {
     const scene = buildNestedPreset(preset);
+    assertPositiveToroidalManifoldSchema(scene, { mode: 'nested', label: preset });
     const g0 = getLayerGeom(scene.layers[0]);
     const g1 = getLayerGeom(scene.layers[1]);
     const eps0 = g0.R - g0.r;
@@ -1178,14 +1187,12 @@ test('Gate N6: NMT5 magic 0x4E4D5435, zero IEEE-float APIs, >= 2.5x compression,
   assert.equal(NMT5_MAGIC, 0x4E4D5435);
 
   const codecSrc = fs.readFileSync(CODEC_PATH, 'utf8');
-  const forbiddenCodecToken = codecSrc.match(
-    /\b(Float32Array|Float64Array|getFloat32|setFloat32|getFloat64|setFloat64)\b/
-  );
-  assert.equal(
-    forbiddenCodecToken,
-    null,
-    `NestedManifoldLayerWireCodec.js must not reference IEEE-float APIs, found "${forbiddenCodecToken?.[0]}"`
-  );
+  assertPositiveJsModuleContracts(codecSrc, {
+    label: 'NestedManifoldLayerWireCodec.js',
+    checkTypedArrays: true,
+    checkRightShifts: true,
+    requireHeadlessGlobalsOnly: true
+  });
 
   // Verify compression >= 2.5x for K >= 13 and round-trip Matryoshka inclusion
   for (const K of [2, 5, 8, 13, 21, 34]) {

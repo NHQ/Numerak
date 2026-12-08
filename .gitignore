@@ -6,5 +6,6 @@ visualizer/docs/.vitepress/dist/
 out/
 tests/toroidal_engine/output/
 tests/toroidal_engine/output_v2/
+tests/manifold_torus/output_engine_cli/
+tests/manifold_torus/output_qcsp_bridge/
 residuallayers.pdf
-

@@ -2,6 +2,11 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { stat, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import {
+  GRAPHICS_WGSL_SCALARS,
+  assertPositiveWgslContracts,
+  assertPositiveJsModuleContracts
+} from '../helpers/PositiveSyntaxGates.js';
 import { PHI, INV_PHI, DEFAULT_GAMMA_PHI_RATIO, packEvenFibHarmonicChord, peelEvenFibHarmonicChord } from '../../codec/GoldenLogBridge.js';
 import { sieveResonantToroidalModes } from '../../math/GoldenSmoothnessAndDiscreteLog.js';
 import {
@@ -834,31 +839,32 @@ describe('Subsystems 3a, 3b & 4 — Live Headless Dawn WebGPU Media Synthesis, P
   });
 });
 
-describe('Gate S2.5 & S4.2 — Zero-React / Zero-DOM Static Purity Audit', () => {
-  it('audits all 4 core engine, codec, WGSL, and media pipeline files for zero React, DOM, or JSX tokens', async () => {
+describe('Gate S2.5 & S4.2 — Positive Headless ESM & WGSL Purity Audit', () => {
+  it('audits all 4 core engine, codec, WGSL, and media pipeline files against positive headless ESM and WGSL grammars', async () => {
     const auditTargets = [
-      { label: 'GoldenGloatLensAndSeam.js', url: new URL('../../codec/GoldenGloatLensAndSeam.js', import.meta.url) },
-      { label: 'ToroidalManifoldEngine.js', url: new URL('../../engine/toroidal_game/ToroidalManifoldEngine.js', import.meta.url) },
-      { label: 'toroidal_manifold_media.wgsl', url: new URL('../../engine/wgsl_libs/toroidal_manifold_media.wgsl', import.meta.url) },
-      { label: 'ToroidalWebGPUMediaPipeline.js', url: new URL('../../engine/toroidal_game/ToroidalWebGPUMediaPipeline.js', import.meta.url) }
+      { label: 'GoldenGloatLensAndSeam.js', url: new URL('../../codec/GoldenGloatLensAndSeam.js', import.meta.url), kind: 'js', checkTypedArrays: true },
+      { label: 'ToroidalManifoldEngine.js', url: new URL('../../engine/toroidal_game/ToroidalManifoldEngine.js', import.meta.url), kind: 'js', checkTypedArrays: false },
+      { label: 'toroidal_manifold_media.wgsl', url: new URL('../../engine/wgsl_libs/toroidal_manifold_media.wgsl', import.meta.url), kind: 'wgsl' },
+      { label: 'ToroidalWebGPUMediaPipeline.js', url: new URL('../../engine/toroidal_game/ToroidalWebGPUMediaPipeline.js', import.meta.url), kind: 'js', checkTypedArrays: false }
     ];
-
-    const forbiddenFrameworkRe = /\b(react|react-dom|HTMLCanvasElement)\b/i;
-    const forbiddenWindowRe = /\bwindow\b/;
-    const forbiddenDocumentRe = /\bdocument\b/;
-    const jsxSyntaxRe = /(<\/[A-Za-z][A-Za-z0-9._-]*\s*>|<[A-Za-z][A-Za-z0-9._-]*(?:\s+[A-Za-z_][A-Za-z0-9_:-]*(?:\s*=\s*(?:\{[^}]*\}|"[^"]*"|'[^']*'))?)*\s*\/>|<>|<\/>)/;
-    const rawReactImportRe = /(?:import\s+[\s\S]*?\s+from\s+['"]react(?:-dom)?(?:\/[^'"]*)?['"]|import\s*\(\s*['"]react(?:-dom)?(?:\/[^'"]*)?['"]\s*\)|require\s*\(\s*['"]react(?:-dom)?(?:\/[^'"]*)?['"]\s*\))/i;
 
     for (const target of auditTargets) {
       const raw = await readFile(target.url, 'utf8');
       assert.ok(raw.length > 0, `Expected non-empty source for ${target.label}`);
-      assert.equal(rawReactImportRe.test(raw), false, `${target.label}: found forbidden raw react import`);
-
-      const stripped = stripComments(raw);
-      assert.equal(forbiddenFrameworkRe.test(stripped), false, `${target.label}: found forbidden react/react-dom/HTMLCanvasElement token`);
-      assert.equal(forbiddenWindowRe.test(stripped), false, `${target.label}: found forbidden window token`);
-      assert.equal(forbiddenDocumentRe.test(stripped), false, `${target.label}: found forbidden document token`);
-      assert.equal(jsxSyntaxRe.test(stripped), false, `${target.label}: found forbidden JSX syntax`);
+      if (target.kind === 'wgsl') {
+        assertPositiveWgslContracts(raw, {
+          label: target.label,
+          allowedScalarTypes: GRAPHICS_WGSL_SCALARS,
+          expectedStructs: ['ToroidalMediaUniforms']
+        });
+      } else {
+        assertPositiveJsModuleContracts(raw, {
+          label: target.label,
+          checkTypedArrays: target.checkTypedArrays,
+          checkRightShifts: true,
+          requireHeadlessGlobalsOnly: true
+        });
+      }
     }
   });
 });
