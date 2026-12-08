@@ -60,7 +60,10 @@ import {
 export { SUB252_PER_NAT, BETA_2_5_SUB252, buildFibonacciBandBounds };
 export const GOLDEN_QCSP_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-v1';
 export const GOLDEN_QCSP_EXT_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-ext64-v1';
-export const QCSP_BIAS_CLAMP_FIB10 = 55; // Fibonacci F_10 = 55 Tier-3 bias clamp [-55, +55] (RF-03)
+export const QCSP_BIAS_CLAMP_FIB10 = 55; // Fibonacci F_10 = 55 Tier-3 bias clamp [-55, +55] (RF-03, default)
+export const QCSP_BIAS_CLAMP_FIB18 = 2584; // Opt-in regular-large F_18 = 2584 clamp (extended64 wide bias, zero extra VRAM)
+export const QCSP_BIAS_CLAMP_FIB23 = 28657; // Opt-in GPU-safe prime-Fibonacci F_23 = 28657 max wide bias (fits signed i16)
+export const QCSP_EXT_WIDE_META_FLAG = 0x80000000; // Bit 31 tag in extended64 metaWord: 0=legacy byte8, 1=signed i16+32768
 export const KNUTH_GOLDEN_HASH_32 = 2654435761; // 0x9E3779B1: nearest prime to 2^32 / phi (PG-4 PRNG_HASH)
 
 // Compact 32-axis x 32-channel layout (2.26 MB VRAM, 1-word Tier-3 packed [key24<<8 | bias8])
@@ -382,7 +385,38 @@ export function upsertGeneralHashEntryJS(table, key24, bias) {
 }
 
 /**
+ * Packs a signed Tier-3 bias and monotonic epoch into extended64 word 1 (`meta32`) with ZERO extra VRAM.
+ * - `|bias| <= 127` (all legacy `[-55, +55]` slots): bit 31 = `0`, bit-for-bit identical to legacy
+ *   `((epoch & 0xFFFF) << 8) | ((bias + 128) & 255)` (tombstone `bias === 0` -> low byte `128`).
+ * - `127 < |bias| <= 32767` (opt-in wide `F_18 = 2584` / `F_23 = 28657`): bit 31 = `1`,
+ *   `0x80000000 | ((epoch & 0x7FFF) << 16) | ((bias + 32768) & 0xFFFF)`.
+ */
+export function packExtendedMetaWord(bias, epoch = 1) {
+    const b = bias | 0;
+    if (b >= -127 && b <= 127) {
+        const ep = (epoch & 0xFFFF) >>> 0;
+        return (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
+    }
+    const clamped = b < -32767 ? -32767 : (b > 32767 ? 32767 : b);
+    const ep15 = (epoch & 0x7FFF) >>> 0;
+    return ((QCSP_EXT_WIDE_META_FLAG | (ep15 << 16) | ((clamped + 32768) & 0xFFFF)) >>> 0) | 0;
+}
+
+export function unpackExtendedMetaBias(metaWord) {
+    const u = metaWord >>> 0;
+    if ((u & QCSP_EXT_WIDE_META_FLAG) !== 0) {
+        return (u & 0xFFFF) - 32768;
+    }
+    return (u & 255) - 128;
+}
+
+function isExtendedMetaTombstone(metaWord) {
+    return unpackExtendedMetaBias(metaWord) === 0;
+}
+
+/**
  * Bit-exact 4-probe golden-hash lookup in extended64 Tier 3 (`524,288` x 2-word `[key32, meta32]` slots).
+ * Supports both legacy 8-bit (`bit31=0`) and opt-in wide 16-bit (`bit31=1`) biases transparently.
  * @pg4 PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
 export function lookupExtendedHashBiasJS(table, key32) {
@@ -394,25 +428,28 @@ export function lookupExtendedHashBiasJS(table, key32) {
         const kEnt = table[idx] >>> 0;
         if (kEnt === 0) break;
         if (kEnt === k) {
-            return ((table[idx + 1] >>> 0) & 255) - 128;
+            return unpackExtendedMetaBias(table[idx + 1]);
         }
     }
     return 0;
 }
 
 /**
- * Inserts or updates a `(key32, bias)` entry in extended64 2-word Tier-3 hash, clamping `bias`
- * to `[-55, +55]` (`F_10 = 55`, preserving legacy `-48` exclusions), with R-C1 epoch-tagged
- * tombstone recycling (`meta = ((epoch & 0xFFFF) << 8) | ((bias + 128) & 255)`).
+ * Inserts or updates a `(key32, bias)` entry in extended64 2-word Tier-3 hash.
+ * Defaults to `clampLimit = QCSP_BIAS_CLAMP_FIB10` (`55`, preserving bit-exact legacy packing);
+ * pass `clampLimit = QCSP_BIAS_CLAMP_FIB18` (`2584`) or `QCSP_BIAS_CLAMP_FIB23` (`28657`) to
+ * unlock signed 16-bit wide biases inside the unused upper byte of `meta32` with zero extra VRAM.
  * @pg4 CODEC_PACK PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
-export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1) {
+export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1, clampLimit = QCSP_BIAS_CLAMP_FIB10) {
     const k = key32 >>> 0;
-    const b = clampHashBiasFib10(bias);
+    const cap = Math.max(1, Math.min(32767, clampLimit | 0));
+    const raw = bias | 0;
+    const b = raw < -cap ? -cap : (raw > cap ? cap : raw);
     if (k === 0) return false;
-    const ep = (epoch & 0xFFFF) >>> 0;
     const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK;
-    const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
+    const metaWord = packExtendedMetaWord(b, epoch);
+    const tombWord = packExtendedMetaWord(0, epoch);
     let firstTombIdx = -1;
     for (let pr = 0; pr < 4; pr++) {
         const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
@@ -426,11 +463,10 @@ export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1) {
             return true;
         }
         if (curK === k) {
-            table[idx + 1] = b !== 0 ? metaWord : ((((ep << 8) | 128) >>> 0) | 0);
+            table[idx + 1] = b !== 0 ? metaWord : tombWord;
             return true;
         }
-        const curMeta = table[idx + 1] >>> 0;
-        if ((curMeta & 255) === 128 && firstTombIdx === -1) {
+        if (isExtendedMetaTombstone(table[idx + 1]) && firstTombIdx === -1) {
             firstTombIdx = idx;
         }
     }
@@ -502,14 +538,14 @@ export function encodeExtendedHashSparse(table) {
         const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
         const key = table[idx] >>> 0;
         if (key !== 0) {
-            const bias = ((table[idx + 1] >>> 0) & 255) - 128;
+            const bias = unpackExtendedMetaBias(table[idx + 1]);
             if (bias !== 0) entries.push(key, bias);
         }
     }
     return entries;
 }
 
-export function decodeExtendedHashSparse(table, entries, epoch = 1) {
+export function decodeExtendedHashSparse(table, entries, epoch = 1, clampLimit = QCSP_BIAS_CLAMP_FIB23) {
     table.fill(0, QCSP_GEN_EXT_OFF_HASH, QCSP_GEN_EXT_TABLE_WORDS);
     if (!Array.isArray(entries)) return { inserted: 0, dropped: 0 };
     let inserted = 0;
@@ -518,7 +554,7 @@ export function decodeExtendedHashSparse(table, entries, epoch = 1) {
         const key = entries[i] >>> 0;
         const bias = entries[i + 1] | 0;
         if (key === 0 || bias === 0) continue;
-        if (upsertExtendedHashEntryJS(table, key, bias, epoch)) inserted++;
+        if (upsertExtendedHashEntryJS(table, key, bias, epoch, clampLimit)) inserted++;
         else dropped++;
     }
     return { inserted, dropped };
@@ -573,9 +609,14 @@ export function computeExtendedQcspChecksum(table) {
     for (let s = 0; s < QCSP_GEN_HASH_SIZE; s++) {
         const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
         const key = table[idx] >>> 0;
-        const bByte = (table[idx + 1] >>> 0) & 255;
-        if (key !== 0 && bByte !== 128) {
-            pairs.push({ key, bByte });
+        const meta = table[idx + 1] >>> 0;
+        const bias = unpackExtendedMetaBias(meta);
+        if (key !== 0 && bias !== 0) {
+            // Bit-identical to legacy `(meta & 255)` for all |bias| <= 127 entries!
+            const bTok = (meta & QCSP_EXT_WIDE_META_FLAG) !== 0
+                ? ((QCSP_EXT_WIDE_META_FLAG | (meta & 0xFFFF)) >>> 0)
+                : (meta & 255);
+            pairs.push({ key, bByte: bTok });
         }
     }
     pairs.sort((a, b) => a.key - b.key);
@@ -654,7 +695,11 @@ fn lookup_hash_bias(key: u32) -> i32 {
         let k_ent = bitcast<u32>(qcsp_tbl[idx]);
         if (k_ent == 0u) { break; }
         if (k_ent == key) {
-            return i32(bitcast<u32>(qcsp_tbl[idx + 1u]) & 255u) - 128;
+            let meta_w = bitcast<u32>(qcsp_tbl[idx + 1u]);
+            if ((meta_w & 0x80000000u) != 0u) {
+                return i32(meta_w & 0xFFFFu) - 32768;
+            }
+            return i32(meta_w & 255u) - 128;
         }
     }
     return 0;
@@ -1407,6 +1452,9 @@ export class GoldenQCSPHypervisor {
             axes.length > QCSP_GEN_MAX_AXES ||
             axes.some((ax) => ax.channels.length > QCSP_GEN_MAX_CHANNELS)
         );
+        const reqClamp = Number.isInteger(solverConfig?.biasClamp) ? solverConfig.biasClamp : QCSP_BIAS_CLAMP_FIB10;
+        const maxAllowedClamp = autoExtended ? QCSP_BIAS_CLAMP_FIB23 : QCSP_BIAS_CLAMP_FIB10;
+        this.biasClamp = Math.max(1, Math.min(maxAllowedClamp, reqClamp | 0));
         this.extended = autoExtended;
         this.layout = getQcspLayoutSpec(this.extended);
 
@@ -1584,11 +1632,11 @@ export class GoldenQCSPHypervisor {
      * directly into `this.table` (`OFF_MARGINAL`) clamped to `[-55, +55]` (`F_10`),
      * marking the shared GPU buffer dirty so the next WebGPU dispatch sees them immediately.
      */
-    injectNeuralMarginalPriors(axisChannelPriors, { blendNum = 1, blendDen = 1, clampLimit = QCSP_BIAS_CLAMP_FIB10 } = {}) {
+    injectNeuralMarginalPriors(axisChannelPriors, { blendNum = 1, blendDen = 1, clampLimit = this.biasClamp } = {}) {
         const L = this.layout;
         const P = Math.min(this.axes.length, Array.isArray(axisChannelPriors) ? axisChannelPriors.length : 0);
         const safeDen = Math.max(1, blendDen | 0);
-        const cap = Math.min(QCSP_BIAS_CLAMP_FIB10, Math.max(1, clampLimit | 0));
+        const cap = Math.min(this.biasClamp, Math.max(1, clampLimit | 0));
         let touched = 0;
         let maxAbsApplied = 0;
 
@@ -2488,14 +2536,16 @@ export class GoldenQCSPHypervisor {
 
     _upsertHashTracked(key, bias) {
         const k = key >>> 0;
-        const b = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, bias | 0));
+        const cap = this.biasClamp;
+        const b = Math.max(-cap, Math.min(cap, bias | 0));
         if (k === 0) return false;
         const tbl = this.table;
         const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK; // @pg4 PRNG_HASH
 
         if (this.extended) {
-            const ep = (this._hashEpoch & 0xFFFF) >>> 0;
-            const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0; // @pg4 CODEC_PACK
+            const ep = this._hashEpoch >>> 0;
+            const metaWord = packExtendedMetaWord(b, ep); // @pg4 CODEC_PACK
+            const tombWord = packExtendedMetaWord(0, ep);
             let firstTombIdx = -1;
             for (let pr = 0; pr < 4; pr++) {
                 const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
@@ -2514,12 +2564,12 @@ export class GoldenQCSPHypervisor {
                         tbl[idx + 1] = metaWord;
                         this._activeHashSlots.add(idx);
                     } else {
-                        tbl[idx + 1] = (((ep << 8) | 128) >>> 0) | 0;
+                        tbl[idx + 1] = tombWord;
                         this._activeHashSlots.delete(idx);
                     }
                     return true;
                 }
-                if (((tbl[idx + 1] >>> 0) & 255) === 128 && firstTombIdx === -1) {
+                if (isExtendedMetaTombstone(tbl[idx + 1]) && firstTombIdx === -1) {
                     firstTombIdx = idx;
                 }
             }
@@ -2588,7 +2638,9 @@ export class GoldenQCSPHypervisor {
         const encSeq = L.extended ? encodeSeqKey32 : encodeSeqKey24;
         const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
 
-        const emaStep = (prev, target, cap = 64) => {
+        const clamp = this.biasClamp | 0;
+        const margClamp = Math.max(64, clamp);
+        const emaStep = (prev, target, cap = margClamp) => {
             const nxt = Math.trunc((prev * (shrinkDen - bNum) + target * bNum) / shrinkDen);
             return Math.max(-cap, Math.min(cap, nxt)) | 0;
         };
@@ -2598,30 +2650,30 @@ export class GoldenQCSPHypervisor {
         for (let a = 0; a < P; a++) {
             const ch = (chs[a] ?? 0) & L.chMask;
             const idx = L.offMarginal + a * L.maxChannels + ch;
-            const upd = emaStep(tbl[idx] | 0, targetReward, 64);
+            const upd = emaStep(tbl[idx] | 0, targetReward, margClamp);
             tbl[idx] = upd;
             margSum += upd;
         }
         const margAvg = Math.trunc(margSum / Math.max(1, P));
 
-        // 2. Tier 2: Regime-Conditioned Action-Class & Axis-Channel Orthogonal Residuals (F_10 = 55 clamp)
+        // 2. Tier 2: Regime-Conditioned Action-Class & Axis-Channel Orthogonal Residuals (default F_10 = 55; configurable up to F_23 = 28657 in extended64)
         const actIdx = L.offActRegime + reg * 8 + act;
-        const actTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - (margAvg >> 1)));
-        tbl[actIdx] = emaStep(tbl[actIdx] | 0, actTarget, QCSP_BIAS_CLAMP_FIB10);
+        const actTarget = Math.max(-clamp, Math.min(clamp, targetReward - (margAvg >> 1)));
+        tbl[actIdx] = emaStep(tbl[actIdx] | 0, actTarget, clamp);
 
         for (let a = 0; a < P; a++) {
             const ch = (chs[a] ?? 0) & L.chMask;
             const mVal = tbl[L.offMarginal + a * L.maxChannels + ch] | 0;
             const rIdx = regOff + a * L.maxChannels + ch;
-            const resTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - mVal));
-            tbl[rIdx] = emaStep(tbl[rIdx] | 0, resTarget, QCSP_BIAS_CLAMP_FIB10);
+            const resTarget = Math.max(-clamp, Math.min(clamp, targetReward - mVal));
+            tbl[rIdx] = emaStep(tbl[rIdx] | 0, resTarget, clamp);
         }
 
-        // 3. Tier 3: Exact-Key Pairwise & Action-Sequence Orthogonal Residuals (F_10 = 55 clamp)
+        // 3. Tier 3: Exact-Key Pairwise & Action-Sequence Orthogonal Residuals
         const seqK = encSeq(reg, prevAct, act, tr.domAxis & L.axisMask, tr.domCh & L.chMask);
         const prevSeq = lookHash(tbl, seqK);
-        const seqTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - (tbl[actIdx] | 0)));
-        this._upsertHashTracked(seqK, emaStep(prevSeq, seqTarget, QCSP_BIAS_CLAMP_FIB10));
+        const seqTarget = Math.max(-clamp, Math.min(clamp, targetReward - (tbl[actIdx] | 0)));
+        this._upsertHashTracked(seqK, emaStep(prevSeq, seqTarget, clamp));
 
         for (let a1 = 0; a1 < pLim; a1++) {
             const c1 = (chs[a1] ?? 0) & L.chMask;
@@ -2631,8 +2683,8 @@ export class GoldenQCSPHypervisor {
                 const m2 = tbl[L.offMarginal + a2 * L.maxChannels + c2] | 0;
                 const pk = encPair(a1, c1, a2, c2, trend);
                 const prevP = lookHash(tbl, pk);
-                const pairTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - ((m1 + m2) >> 1)));
-                this._upsertHashTracked(pk, emaStep(prevP, pairTarget, QCSP_BIAS_CLAMP_FIB10));
+                const pairTarget = Math.max(-clamp, Math.min(clamp, targetReward - ((m1 + m2) >> 1)));
+                this._upsertHashTracked(pk, emaStep(prevP, pairTarget, clamp));
             }
         }
     }
@@ -2657,10 +2709,10 @@ export class GoldenQCSPHypervisor {
                 const curK = tbl[idx] >>> 0;
                 if (curK === 0) continue;
                 const meta = tbl[idx + 1] >>> 0;
-                const b = (meta & 255) - 128;
+                const b = unpackExtendedMetaBias(meta);
                 if (b === 0) continue;
                 const nb = (b - Math.trunc(b / (1 << shift))) | 0;
-                tbl[idx + 1] = (((ep << 8) | ((nb + 128) & 255)) >>> 0) | 0;
+                tbl[idx + 1] = packExtendedMetaWord(nb, ep);
                 if (nb === 0) this._activeHashSlots.delete(idx);
             }
         } else {
@@ -3184,6 +3236,7 @@ export class GoldenQCSPHypervisor {
             floraBank: this.getStratifiedFlora(),
             weightBanks: [...this.weightBanks.values()],
             trialRows: this.trialRows.slice(-256),
+            ...(this.biasClamp !== QCSP_BIAS_CLAMP_FIB10 ? { biasClamp: this.biasClamp } : {}),
             solverConfig: { ...this.solverConfig },
             metaTunerState: this.metaTuner && typeof this.metaTuner.exportState === 'function'
                 ? this.metaTuner.exportState()
@@ -3210,6 +3263,7 @@ export class GoldenQCSPHypervisor {
             );
         const mergedSolverConfig = {
             ...(state?.solverConfig || {}),
+            ...(Number.isInteger(state?.biasClamp) ? { biasClamp: state.biasClamp } : {}),
             ...solverConfig,
             pinnedAxes: callerPinnedAxes,
             extendedCapacity: wantExt
@@ -3279,8 +3333,7 @@ export class GoldenQCSPHypervisor {
                 for (let s = 0; s < QCSP_GEN_HASH_SIZE; s++) {
                     const idx = QCSP_GEN_EXT_OFF_HASH + (s << 1);
                     const k = hv.table[idx] >>> 0;
-                    const bByte = (hv.table[idx + 1] >>> 0) & 255;
-                    if (k !== 0 && bByte !== 128) hv._activeHashSlots.add(idx);
+                    if (k !== 0 && !isExtendedMetaTombstone(hv.table[idx + 1])) hv._activeHashSlots.add(idx);
                 }
             } else {
                 decodeGeneralHashSparse(hv.table, t.hashEntries);
