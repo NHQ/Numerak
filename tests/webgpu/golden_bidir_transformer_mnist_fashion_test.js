@@ -251,10 +251,10 @@ function encodeSplit(items, idealForms, {
 }
 
 function computeRestorationCSPScore(metric) {
-    // Bounded composite in [0..100] rewarding both nearest-form distance accuracy (L1/L2)
-    // and crisp pixel-level Ideal Form reconstruction (100 - formMae).
+    // Bounded composite in [0..100] prioritizing pixel-level Ideal Form restoration (100 - formMae)
+    // alongside nearest-form L1/L2 classification accuracy so checkpoints don't revert to noisy early epochs.
     const maeTerm = Math.max(0, 100 - metric.formMae);
-    return +(0.5 * metric.accL1 + 0.3 * metric.accL2 + 0.2 * maeTerm).toFixed(2);
+    return +(0.45 * maeTerm + 0.35 * metric.accL1 + 0.20 * metric.accL2).toFixed(2);
 }
 
 /**

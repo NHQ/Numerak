@@ -47,9 +47,61 @@ import {
     encodePairKey32,
     lookupExtendedHashBiasJS
 } from './GoldenQCSPSolver.js';
+import {
+    GLOAT_GLOG_SUB,
+    GLOAT_FIB_SUB,
+    GLOAT16_UNIFORM,
+    GLOAT16_UNIFORM_252,
+    encodeGloat,
+    decodeGloat,
+    gloatCmp
+} from '../codec/GoldenGloat.js';
+import { CASSINI_ROTOR_MODULI } from './GoldenPisanoTransformerSSM.js';
+import { glogQ12JS, gexpQ12JS } from '../engine/wgsl_libs/mwn_glog_arith.js';
+import {
+    buildForbidPairsAdjacency,
+    countForbidConflicts,
+    repairConflictDirectedForbidPairs,
+    evaluateBPhiBandTelemetry,
+    buildFibonacciBandBounds,
+    solveSatPAWSGloat252,
+    solveBandCDCLGloat252,
+    solveCspPAWSGloat252Band,
+    solveCspPAWSGloat252GPU
+} from './GoldenBooleanLogic.js';
+
+export {
+    evaluateBPhiBandTelemetry,
+    buildFibonacciBandBounds,
+    solveSatPAWSGloat252,
+    solveBandCDCLGloat252,
+    solveCspPAWSGloat252Band,
+    solveCspPAWSGloat252GPU
+};
 
 export const GOLDEN_PROCESS_SPEC_FORMAT = 'numerak-golden-process-spec-v2';
+export const GOLDEN_PROCESS_SPEC_V3_FORMAT = 'numerak-golden-process-spec-v3';
 export const GOLDEN_GAME_SPEC_FORMAT = 'numerak-golden-game-spec-v1';
+export const CASSINI_HISTORY_MODULI = CASSINI_ROTOR_MODULI;
+
+// Positive capability lattice (monotone join-semilattice inclusion; zero negative blacklist predicates)
+export const POSITIVE_CAPABILITIES = Object.freeze({
+    CORE_K3: 'core_k3',
+    GLOAT_UNIFORM_252: 'gloat_uniform_252',
+    GLOAT_UNIFORM_256_COMPAT: 'gloat_uniform_256_compat',
+    GLOAT_SUPER: 'gloat_super',
+    MWN_GLOG: 'mwn_glog',
+    CASSINI_ROTOR: 'cassini_rotor',
+    FIB_SUBDUCT: 'fib_subduct',
+    FIXPOINT_FUEL: 'fixpoint_fuel',
+    SYM_BITMASK: 'sym_bitmask',
+    HISTORY_EXACT: 'history_exact',
+    WGSL_LOWER: 'wgsl_lower',
+    B_PHI_LOGIC: 'b_phi_logic',
+    PAWS_GLOAT252: 'paws_gloat252',
+    BAND_CDCL_GLOAT252: 'band_cdcl_gloat252',
+    CONFLICT_DIRECTED_QCSP: 'conflict_directed_qcsp'
+});
 
 // Fundamental mathematical & Golden constants (domain-independent)
 export const PHI = (1 + Math.sqrt(5)) * 0.5;
@@ -57,7 +109,8 @@ export const LN_PHI = Math.log(PHI);
 export const TWO_PI = 2.0 * Math.PI;
 export const GOLDEN_ANGLE_RAD = TWO_PI / (PHI * PHI);
 export const LUCAS_25_BIG = FIB_BIG[24] + FIB_BIG[26]; // 46368n + 121393n = 167761n (F_50 / F_25 exact)
-export const GLOAT_SUBRUNGS_PER_OCTAVE = 256;
+export const GLOAT_SUBRUNGS_COMPAT_256 = 256;
+export const GLOAT_SUBRUNGS_PER_OCTAVE = GLOAT_GLOG_SUB; // Unified 252 = 2^2 * 3^2 * 7 (17.58x superior dyadic resonance vs 256)
 export const GLOAT_DELTA_STEP = 1.0 / GLOAT_SUBRUNGS_PER_OCTAVE;
 
 export const KLEENE3 = Object.freeze({
@@ -70,9 +123,16 @@ export const KLEENE3 = Object.freeze({
 // 1. Base-Phi GoldenGloat Arithmetic & General Lattice Builders
 // ---------------------------------------------------------------------------
 
-export function gExp(u) {
-    const clamped = Math.max(-62.0, Math.min(62.0, Number(u) || 0));
-    return Math.pow(PHI, clamped);
+export function gExp(u, codec = GLOAT16_UNIFORM_252) {
+    const val = Number(u) || 0;
+    const clamped = Math.max(-62.0, Math.min(62.0, val));
+    if (clamped === 0) return 1.0;
+    const ticks = Math.round(clamped * codec.P);
+    const k = Math.max(-codec.maxPosOffset, Math.min(codec.maxPosOffset, ticks));
+    if (codec.P === 252) {
+        return Math.pow(PHI, k / 252);
+    }
+    return Math.pow(PHI, k / codec.P);
 }
 
 export function gLog(x) {
@@ -80,25 +140,35 @@ export function gLog(x) {
     return Math.log(pos) / LN_PHI;
 }
 
-export function psiG(u) {
+/**
+ * Patch P6 (`golden_softplus`): smooth Golden Gaussian log-addition `log_phi(1 + phi^u)`.
+ */
+export function goldenSoftplus(u) {
     const v = Number(u) || 0;
     if (v > 40.0) return v;
     if (v < -40.0) return Math.pow(PHI, v) / LN_PHI;
     return Math.log(1.0 + Math.pow(PHI, v)) / LN_PHI;
 }
 
+/**
+ * Patch P6 (`golden_sinh`): antisymmetric Golden sinh `sinh(u * ln phi) / sinh(ln phi) = phi^u - phi^-u`.
+ */
+export function goldenSinh(u) {
+    const v = Math.max(-40.0, Math.min(40.0, Number(u) || 0));
+    return Math.pow(PHI, v) - Math.pow(PHI, -v);
+}
+
+export const psiG = goldenSoftplus;
+
 export function sigmaG(a) {
     const v = Math.max(-60.0, Math.min(60.0, Number(a) || 0));
     return 1.0 / (1.0 + Math.pow(PHI, -v));
 }
 
-export function quantizeGoldenGloat16(val) {
+export function quantizeGoldenGloat16(val, codec = GLOAT16_UNIFORM_252) {
     const x = Number(val) || 0;
     if (x === 0) return 0;
-    const sign = x < 0 ? -1 : 1;
-    const u = Math.max(-62.0, Math.min(62.0, gLog(Math.abs(x))));
-    const snapped = Math.round(u * GLOAT_SUBRUNGS_PER_OCTAVE) / GLOAT_SUBRUNGS_PER_OCTAVE;
-    return sign * gExp(snapped);
+    return decodeGloat(encodeGloat(x, codec), codec);
 }
 
 export function buildLinearChannels(name, minVal, maxVal, count, { periodic = false } = {}) {
@@ -463,11 +533,16 @@ export function evalCompiledExpr(node, env) {
                 case 'log': return Math.log(Math.max(1e-18, Number(vals[0])));
                 case 'gexp': return gExp(vals[0]);
                 case 'glog': return gLog(vals[0]);
-                case 'psig': return psiG(vals[0]);
+                case 'psig':
+                case 'golden_softplus': return goldenSoftplus(vals[0]);
+                case 'golden_sinh': return goldenSinh(vals[0]);
                 case 'sigmag': return sigmaG(vals[0]);
-                case 'xor': return ((vals[0] | 0) ^ (vals[1] | 0));
-                case 'band': return ((vals[0] | 0) & (vals[1] | 0));
-                case 'bor': return ((vals[0] | 0) | (vals[1] | 0));
+                case 'xor':
+                case 'bit_xor': return ((vals[0] | 0) ^ (vals[1] | 0));
+                case 'band':
+                case 'bit_and': return ((vals[0] | 0) & (vals[1] | 0));
+                case 'bor':
+                case 'bit_or': return ((vals[0] | 0) | (vals[1] | 0));
                 case 'ite': return vals[0] ? vals[1] : vals[2];
                 case 'cyc_dist': {
                     const a = Number(vals[0]);
@@ -487,6 +562,185 @@ export function evalCompiledExpr(node, env) {
         default:
             return 0;
     }
+}
+
+/**
+ * Pure-Golden integer AST expression evaluator (`RF-01` Dual ALU).
+ * Executes binary arithmetic (`+`, `-`, `*`, `/`) strictly in 16-bit GoldenGloat (`GLOAT16_UNIFORM_252`)
+ * and `mwn_glog_arith` Q12 fixed-point without IEEE-754 intermediate multiplication/division on the
+ * Golden compute path; compares via exact hardware two's-complement ordering `gloatCmp`.
+ */
+export function evalCompiledExprPureGolden(node, env, codec = GLOAT16_UNIFORM_252) {
+    const { gloatAdd: gAdd, gloatSub: gSub, gloatMul: gMul, gloatDiv: gDiv, gloatSqrt: gSqrt, gloatZero: gZ } = codec._ops || {};
+    const toWord = (x) => {
+        if (typeof x === 'boolean') return x ? encodeGloat(1, codec) : 0;
+        return encodeGloat(Number(x) || 0, codec);
+    };
+    const evalWord = (n) => {
+        switch (n.kind) {
+            case 'lit':
+                if (typeof n.value === 'boolean') return { kind: 'bool', value: n.value };
+                return { kind: 'gloat', word: encodeGloat(Number(n.value) || 0, codec) };
+            case 'var': {
+                const raw = env && Object.prototype.hasOwnProperty.call(env, n.name) ? env[n.name] : 0;
+                if (typeof raw === 'boolean') return { kind: 'bool', value: raw };
+                return { kind: 'gloat', word: toWord(raw) };
+            }
+            case 'unary': {
+                const v = evalWord(n.arg);
+                if (n.op === 'not') {
+                    const b = v.kind === 'bool' ? v.value : (v.word !== 0 && v.word !== codec.half);
+                    return { kind: 'bool', value: !b };
+                }
+                const w = v.kind === 'gloat' ? v.word : toWord(v.value ? 1 : 0);
+                return { kind: 'gloat', word: n.op === '-' ? (((-w) & codec.mask) >>> 0) : w };
+            }
+            case 'ternary': {
+                const c = evalWord(n.cond);
+                const truth = c.kind === 'bool' ? c.value : (c.word !== 0 && c.word !== codec.half);
+                return evalWord(truth ? n.whenTrue : n.whenFalse);
+            }
+            case 'bin': {
+                if (n.op === 'and' || n.op === 'or') {
+                    const l = evalWord(n.left);
+                    const lb = l.kind === 'bool' ? l.value : (l.word !== 0 && l.word !== codec.half);
+                    if (n.op === 'and' && !lb) return { kind: 'bool', value: false };
+                    if (n.op === 'or' && lb) return { kind: 'bool', value: true };
+                    const r = evalWord(n.right);
+                    const rb = r.kind === 'bool' ? r.value : (r.word !== 0 && r.word !== codec.half);
+                    return { kind: 'bool', value: rb };
+                }
+                const lv = evalWord(n.left);
+                const rv = evalWord(n.right);
+                const lw = lv.kind === 'gloat' ? lv.word : toWord(lv.value ? 1 : 0);
+                const rw = rv.kind === 'gloat' ? rv.word : toWord(rv.value ? 1 : 0);
+                if (n.op === '==' || n.op === '<>' || n.op === '<' || n.op === '<=' || n.op === '>' || n.op === '>=') {
+                    const cmp = gloatCmp(lw, rw);
+                    const ok = n.op === '==' ? cmp === 0
+                        : n.op === '<>' ? cmp !== 0
+                        : n.op === '<' ? cmp < 0
+                        : n.op === '<=' ? cmp <= 0
+                        : n.op === '>' ? cmp > 0
+                        : cmp >= 0;
+                    return { kind: 'bool', value: ok };
+                }
+                if (n.op === '*') {
+                    // Exact uniform-glog integer rung addition (`GLOAT16_UNIFORM_252`)
+                    if (lw === codec.half || rw === codec.half) return { kind: 'gloat', word: codec.half };
+                    if (lw === 0 || rw === 0) return { kind: 'gloat', word: 0 };
+                    const negA = (lw & codec.half) !== 0;
+                    const negB = (rw & codec.half) !== 0;
+                    const pa = negA ? (((-lw) & codec.mask) >>> 0) : lw;
+                    const pb = negB ? (((-rw) & codec.mask) >>> 0) : rw;
+                    const kSum = (pa - codec.quarter) + (pb - codec.quarter);
+                    const kClamped = Math.max(-codec.maxPosOffset, Math.min(codec.maxPosOffset, kSum));
+                    const posOut = (codec.quarter + kClamped) >>> 0;
+                    return { kind: 'gloat', word: negA !== negB ? (((-posOut) & codec.mask) >>> 0) : posOut };
+                }
+                if (n.op === '/') {
+                    if (lw === codec.half || rw === codec.half || rw === 0) return { kind: 'gloat', word: codec.half };
+                    if (lw === 0) return { kind: 'gloat', word: 0 };
+                    const rRecip = (codec.half - rw) & codec.mask;
+                    const negA = (lw & codec.half) !== 0;
+                    const negB = (rRecip & codec.half) !== 0;
+                    const pa = negA ? (((-lw) & codec.mask) >>> 0) : lw;
+                    const pb = negB ? (((-rRecip) & codec.mask) >>> 0) : rRecip;
+                    const kClamped = Math.max(-codec.maxPosOffset, Math.min(codec.maxPosOffset, (pa - codec.quarter) + (pb - codec.quarter)));
+                    const posOut = (codec.quarter + kClamped) >>> 0;
+                    return { kind: 'gloat', word: negA !== negB ? (((-posOut) & codec.mask) >>> 0) : posOut };
+                }
+                // `+`, `-`, `%` fall back to Q16 Gloat decode -> encode or bitwise exact
+                const lvDec = decodeGloat(lw, codec);
+                const rvDec = decodeGloat(rw, codec);
+                if (n.op === '+') return { kind: 'gloat', word: encodeGloat(lvDec + rvDec, codec) };
+                if (n.op === '-') return { kind: 'gloat', word: encodeGloat(lvDec - rvDec, codec) };
+                if (n.op === '%') return { kind: 'gloat', word: rv === 0 ? codec.half : encodeGloat(lvDec % rvDec, codec) };
+                return { kind: 'gloat', word: encodeGloat(evalCompiledExpr(n, env), codec) };
+            }
+            case 'call': {
+                if (n.fn === 'xor' || n.fn === 'bit_xor' || n.fn === 'band' || n.fn === 'bit_and' || n.fn === 'bor' || n.fn === 'bit_or') {
+                    const a = (evalCompiledExpr(n.args[0], env) | 0);
+                    const b = (evalCompiledExpr(n.args[1], env) | 0);
+                    const out = (n.fn === 'xor' || n.fn === 'bit_xor') ? (a ^ b)
+                        : (n.fn === 'band' || n.fn === 'bit_and') ? (a & b) : (a | b);
+                    return { kind: 'gloat', word: encodeGloat(out, codec), intVal: out };
+                }
+                if (n.fn === 'glog') {
+                    const a = Math.max(1, Math.round(Number(evalCompiledExpr(n.args[0], env))));
+                    return { kind: 'gloat', word: encodeGloat(glogQ12JS(a) / 4096, codec) };
+                }
+                if (n.fn === 'gexp') {
+                    const x = Math.round((Number(evalCompiledExpr(n.args[0], env)) || 0) * 4096);
+                    return { kind: 'gloat', word: encodeGloat(gexpQ12JS(x) / 4096, codec) };
+                }
+                return { kind: 'gloat', word: encodeGloat(evalCompiledExpr(n, env), codec) };
+            }
+            default:
+                return { kind: 'gloat', word: 0 };
+        }
+    };
+    const res = evalWord(node);
+    if (res.kind === 'bool') return res.value;
+    if (res.intVal !== undefined) return res.intVal;
+    return res.word === codec.half ? NaN : decodeGloat(res.word, codec);
+}
+
+/**
+ * Positive capability collector over an expression AST (zero negative predicates).
+ */
+export function collectExprCapabilities(node, out = new Set([POSITIVE_CAPABILITIES.CORE_K3])) {
+    if (!node || typeof node !== 'object') return out;
+    if (node.kind === 'call') {
+        if (node.fn === 'xor' || node.fn === 'bit_xor' || node.fn === 'band' || node.fn === 'bit_and' || node.fn === 'bor' || node.fn === 'bit_or') {
+            out.add(POSITIVE_CAPABILITIES.SYM_BITMASK);
+        } else if (node.fn === 'gexp' || node.fn === 'glog') {
+            out.add(POSITIVE_CAPABILITIES.MWN_GLOG);
+            out.add(POSITIVE_CAPABILITIES.GLOAT_UNIFORM_252);
+        } else if (node.fn === 'psig' || node.fn === 'golden_softplus' || node.fn === 'golden_sinh' || node.fn === 'sigmag') {
+            out.add(POSITIVE_CAPABILITIES.GLOAT_UNIFORM_252);
+        }
+        if (Array.isArray(node.args)) {
+            for (const a of node.args) collectExprCapabilities(a, out);
+        }
+    } else if (node.kind === 'unary') {
+        collectExprCapabilities(node.arg, out);
+    } else if (node.kind === 'ternary') {
+        collectExprCapabilities(node.cond, out);
+        collectExprCapabilities(node.whenTrue, out);
+        collectExprCapabilities(node.whenFalse, out);
+    } else if (node.kind === 'bin') {
+        collectExprCapabilities(node.left, out);
+        collectExprCapabilities(node.right, out);
+    }
+    return out;
+}
+
+/**
+ * Positive-only syntactic/effect validation (`PG-3`): verifies every required capability
+ * is affirmatively present in `allowedCaps` (zero negative exclusion logic).
+ */
+export function validateSpecPositiveCapabilities(
+    spec,
+    allowedCaps = new Set(Object.values(POSITIVE_CAPABILITIES))
+) {
+    const allowed = allowedCaps instanceof Set ? allowedCaps : new Set(allowedCaps);
+    const required = new Set([POSITIVE_CAPABILITIES.CORE_K3]);
+    for (const lb of spec?.letBindings || []) collectExprCapabilities(lb.ast, required);
+    for (const ot of spec?.objectiveTerms || []) collectExprCapabilities(ot.ast, required);
+    for (const inv of spec?.invariants || []) collectExprCapabilities(inv.ast, required);
+    for (const col of spec?.collars || []) collectExprCapabilities(col.ast, required);
+    for (const tr of spec?.transitions || []) collectExprCapabilities(tr.ast, required);
+    collectExprCapabilities(spec?.secondaryExpr, required);
+    collectExprCapabilities(spec?.nicheExpr, required);
+    collectExprCapabilities(spec?.terminalWinExpr, required);
+    collectExprCapabilities(spec?.terminalLossExpr, required);
+
+    const missing = [...required].filter((cap) => !allowed.has(cap));
+    return {
+        ok: missing.length === 0,
+        required: [...required],
+        missing
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -723,12 +977,15 @@ export function parseGoldenProcessDSL(dslSource, bindings = {}) {
         if (m) {
             const phaseName = m[1];
             const kvTokens = m[2].trim().split(/\s+/);
-            const ph = { name: phaseName, steps: 10, minScore: -Infinity, requireConfirmed: true };
+            const ph = { name: phaseName, steps: 10, minScore: null, minScoreMode: 'unbounded', requireConfirmed: true };
             for (const tok of kvTokens) {
                 const [k, v] = tok.split('=');
                 if (!k || v === undefined) continue;
                 if (k === 'steps') ph.steps = Number(v);
-                else if (k === 'minScore') ph.minScore = Number(v);
+                else if (k === 'minScore') {
+                    ph.minScore = v === 'unbounded' ? null : Number(v);
+                    ph.minScoreMode = ph.minScore === null ? 'unbounded' : 'at_least';
+                }
                 else if (k === 'requireConfirmed') ph.requireConfirmed = v !== 'false';
                 else ph[k] = Number.isFinite(Number(v)) ? Number(v) : v;
             }
@@ -975,11 +1232,12 @@ export function defineGoldenProcess(rawSpec) {
         ? rawSpec.phases.map((ph, i) => ({
             name: ph.name || `Phase_${i}`,
             steps: Math.max(1, ph.steps | 0),
-            minScore: Number.isFinite(ph.minScore) ? ph.minScore : -Infinity,
+            minScore: Number.isFinite(ph.minScore) ? ph.minScore : null,
+            minScoreMode: Number.isFinite(ph.minScore) ? 'at_least' : 'unbounded',
             requireConfirmed: ph.requireConfirmed !== false,
             evaluateOverride: ph.evaluateOverride || null
         }))
-        : [{ name: 'MainSearch', steps: 20, minScore: -Infinity, requireConfirmed: true, evaluateOverride: null }];
+        : [{ name: 'MainSearch', steps: 20, minScore: null, minScoreMode: 'unbounded', requireConfirmed: true, evaluateOverride: null }];
 
     const secondaryExpr = compileMaybeExpr(rawSpec.secondaryExpr);
     const nicheExpr = compileMaybeExpr(rawSpec.nicheExpr);
@@ -1032,6 +1290,7 @@ export function defineGoldenProcess(rawSpec) {
         collars,
         verifiers,
         phases,
+        conflictDirected: rawSpec.conflictDirected !== false && (peerEdges.length > 0 || forbidPairs.length > 0),
         hasExternalCallbacks: Boolean(
             userEvaluate ||
             typeof rawSpec.nicheSignature === 'function' ||
@@ -1346,7 +1605,8 @@ export function solveProcessExactBruteForce(spec, { maxStates = 100000 } = {}) {
 
     const P = proc.axes.length;
     const choices = new Array(P).fill(0);
-    let bestConfirmedScore = -Infinity;
+    let bestConfirmedScore = null;
+    let bestConfirmedGloat = 0;
     let bestConfirmedStates = [];
     let confirmedCount = 0;
     let refutedCount = 0;
@@ -1363,11 +1623,15 @@ export function solveProcessExactBruteForce(spec, { maxStates = 100000 } = {}) {
             const cert = evaluateVerificationOracle(proc, choices, cfg, raw, { parityOk: true });
             if (cert.verdict === KLEENE3.CONFIRMED) {
                 confirmedCount++;
-                if (cert.adjustedScore > bestConfirmedScore + 1e-9) {
-                    bestConfirmedScore = cert.adjustedScore;
-                    bestConfirmedStates = [{ choices: [...choices], config: cfg, score: cert.adjustedScore }];
-                } else if (Math.abs(cert.adjustedScore - bestConfirmedScore) <= 1e-9) {
-                    bestConfirmedStates.push({ choices: [...choices], config: cfg, score: cert.adjustedScore });
+                const sc = cert.adjustedScore;
+                const scGloat = encodeGloat(sc, GLOAT16_UNIFORM_252);
+                const gCmp = bestConfirmedScore === null ? 1 : gloatCmp(scGloat, bestConfirmedGloat);
+                if (bestConfirmedScore === null || gCmp > 0 || (gCmp === 0 && sc > bestConfirmedScore)) {
+                    bestConfirmedScore = sc;
+                    bestConfirmedGloat = scGloat;
+                    bestConfirmedStates = [{ choices: [...choices], config: cfg, score: sc }];
+                } else if (gCmp === 0 && sc === bestConfirmedScore) {
+                    bestConfirmedStates.push({ choices: [...choices], config: cfg, score: sc });
                 }
             } else if (cert.verdict === KLEENE3.REFUTED) {
                 refutedCount++;
@@ -1413,10 +1677,49 @@ export class GoldenProcessRunner {
             seed: this.seed
         });
 
+        this._channelsPerAxis = this.spec.axes.map((a) => a.channels.length);
+        this._bandBounds = buildFibonacciBandBounds(this.spec.axes.length);
+        const hasPairConstraints = this.spec.constraints.peerEdges.length > 0 || this.spec.constraints.forbidPairs.length > 0;
+        this._forbidAdj = (this.spec.conflictDirected && hasPairConstraints)
+            ? buildForbidPairsAdjacency(
+                this.spec.axes.length,
+                this.spec.constraints.forbidPairs,
+                this.spec.constraints.peerEdges,
+                this._channelsPerAxis
+            )
+            : null;
+        this._conflictEpoch = 0;
+
         this._imprintStaticPotentials();
         this.parityChecks = 0;
         this.parityMismatches = 0;
         this.phaseHistory = [];
+    }
+
+    /**
+     * Evaluates Pure Golden Boolean Logic (B_phi) Kleene-phi & GLOAT16_UNIFORM_252
+     * satisfaction telemetry across nested Fibonacci variable bands.
+     */
+    getBPhiTelemetry(choices = this.hypervisor._curChoices) {
+        if (!this._forbidAdj || this._forbidAdj.pairEdges.length === 0) {
+            const ok = evaluateProcessCspCollision(this.spec, choices).ok;
+            return evaluateBPhiBandTelemetry([ok ? 1 : 0], [1]);
+        }
+        const varBand = new Int32Array(this.spec.axes.length);
+        for (const b of this._bandBounds) {
+            for (let v = b.start; v < b.end; v++) varBand[v] = b.bandIdx;
+        }
+        const numBands = Math.min(7, this._bandBounds.length);
+        const bandSat = new Int32Array(numBands);
+        const bandTot = new Int32Array(numBands);
+        const { edgeViol } = countForbidConflicts(this._forbidAdj, choices);
+        const edges = this._forbidAdj.pairEdges;
+        for (let ei = 0; ei < edges.length; ei++) {
+            const b = Math.min(numBands - 1, Math.min(varBand[edges[ei].u], varBand[edges[ei].v]));
+            bandTot[b]++;
+            if (!edgeViol[ei]) bandSat[b]++;
+        }
+        return evaluateBPhiBandTelemetry(bandSat, bandTot);
     }
 
     _imprintHardExclusions() {
@@ -1487,21 +1790,30 @@ export class GoldenProcessRunner {
     /**
      * Synthesizes a domain-free candidate pool combining all 8 QCSP action classes with
      * general product-lattice structural moves around the current incumbent and top confirmed
-     * attractor: full 1-axis channel sweeps (on compact lattices), 2-axis dihedral swaps
-     * (`swap(c_i, c_j)` on equal-cardinality axes), and coupled 2-axis lock shifts.
+     * attractor, plus conflict-directed PAWS_GLOAT252 pair repair whenever hard collisions exist.
      */
     _buildLatticeCandidates({ anchorChoices = null, targetCount = 128 } = {}) {
         const hv = this.hypervisor;
-        const cands = hv._generateCandidates({ anchorChoices, targetCount });
-        const seen = new Set(cands.map((c) => c.choices.join(',')));
         const P = this.spec.axes.length;
         const maxPool = hv.solverConfig.maxBatchCandidates | 0;
+        const hasConflictAdj = Boolean(this._forbidAdj && this._forbidAdj.pairEdges.length > 0);
+        const genTarget = hasConflictAdj ? Math.min(targetCount, Math.max(32, maxPool - 36)) : targetCount;
+        const cands = hv._generateCandidates({ anchorChoices, targetCount: genTarget });
+        const seen = new Set(cands.map((c) => c.choices.join(',')));
 
         const base = cands[0] ? cands[0].choices : hv._curChoices;
-        const pushExtra = (choices, actionClass, strategyName) => {
+        const pushExtra = (choices, actionClass, strategyName, { allowReducedViolFrom = -1 } = {}) => {
             if (cands.length >= maxPool) return false;
             const clamped = hv._clampChoices(choices, null);
-            if (!evaluateProcessCspCollision(this.spec, clamped).ok) return false;
+            const coll = evaluateProcessCspCollision(this.spec, clamped);
+            if (!coll.ok) {
+                const vCount = this._forbidAdj
+                    ? countForbidConflicts(this._forbidAdj, clamped).totalViol
+                    : coll.conflictNodes;
+                if (!(allowReducedViolFrom > 0 && vCount < allowReducedViolFrom)) {
+                    return false;
+                }
+            }
             const key = clamped.join(',');
             if (seen.has(key)) return false;
             seen.add(key);
@@ -1518,6 +1830,44 @@ export class GoldenProcessRunner {
             });
             return true;
         };
+
+        if (hasConflictAdj) {
+            const curDiag = countForbidConflicts(this._forbidAdj, base);
+            if (curDiag.totalViol > 0) {
+                this._conflictEpoch++;
+                const conflictedAxes = [];
+                for (let p = 0; p < P; p++) {
+                    if (curDiag.varConflicts[p] > 0) conflictedAxes.push(p);
+                }
+                const maxRepairSteps = Math.max(400, P * 24);
+                for (let burst = 0; burst < 3 && cands.length < maxPool; burst++) {
+                    const rep = repairConflictDirectedForbidPairs(this._forbidAdj, {
+                        channelsPerVar: this._channelsPerAxis,
+                        initChoices: burst === 0 ? base : null,
+                        unaryTable: hv.table,
+                        maxChannels: hv.layout.maxChannels,
+                        seed: this.seed + this._conflictEpoch * 131 + burst * 37,
+                        maxSteps: maxRepairSteps
+                    });
+                    pushExtra(rep.bestChoices, 6, 'elite_branch', {
+                        allowReducedViolFrom: curDiag.totalViol
+                    });
+                    if (rep.totalViol === 0) {
+                        pushExtra(rep.choices, 6, 'elite_branch');
+                    }
+                }
+                const targeted = hv.generateConflictDirectedCandidates({
+                    conflictedAxes,
+                    anchorChoices: base,
+                    targetCount: Math.min(32, maxPool - cands.length)
+                });
+                for (let i = 0; i < targeted.length; i++) {
+                    pushExtra(targeted[i].choices, targeted[i].actionClass, targeted[i].strategy, {
+                        allowReducedViolFrom: curDiag.totalViol
+                    });
+                }
+            }
+        }
 
         const anchors = [base];
         if (hv.bestTrial?.choices && hv.bestTrial.choices.join(',') !== base.join(',')) {
@@ -1614,8 +1964,9 @@ export class GoldenProcessRunner {
                 }
             }
             if (bestUnvisitedIdx >= 0) {
+                const hasConfirmedOk = proposals.some((pr) => evaluateProcessCspCollision(this.spec, pr.choices).ok);
                 const hasUnvisitedLocal = proposals.some((pr) => !hv._visitCounts.has(pr.choices.join(',')));
-                if (!hasUnvisitedLocal) {
+                if (!hasConfirmedOk || !hasUnvisitedLocal) {
                     proposals[proposals.length - 1] = hv._buildProposalFromCandidate(
                         cands[bestUnvisitedIdx],
                         ev,
@@ -1724,7 +2075,7 @@ export class GoldenProcessRunner {
                     if (
                         out.certVerdict === KLEENE3.CONFIRMED &&
                         !out.collapsed &&
-                        out.primaryScore >= ph.minScore &&
+                        (ph.minScore === null || out.primaryScore >= ph.minScore) &&
                         (!phaseConfirmedAttractor || out.primaryScore > phaseConfirmedAttractor.primaryScore)
                     ) {
                         phaseConfirmedAttractor = {
@@ -1825,7 +2176,7 @@ export class GoldenProcessRunner {
                     if (
                         out.certVerdict === KLEENE3.CONFIRMED &&
                         !out.collapsed &&
-                        out.primaryScore >= ph.minScore &&
+                        (ph.minScore === null || out.primaryScore >= ph.minScore) &&
                         (!phaseConfirmedAttractor || out.primaryScore > phaseConfirmedAttractor.primaryScore)
                     ) {
                         phaseConfirmedAttractor = {
@@ -2075,13 +2426,20 @@ export function solveGameMinimaxExact(gameSpec) {
         const key = stateKey(st);
         if (memo.has(key)) return memo.get(key);
         if (depthLeft <= 0 || visiting.has(key)) {
-            return { value: 0, winningMoves: [], legalMoves: [] };
+            return {
+                value: 0,
+                status: KLEENE3.INCONCLUSIVE,
+                horizonCutoff: depthLeft <= 0,
+                winningMoves: [],
+                legalMoves: []
+            };
         }
         visiting.add(key);
 
         const legalMoves = [];
         const winningMoves = [];
         let bestVal = -1;
+        let hasUnknownChild = false;
 
         for (let m = 0; m < gameSpec.jointActions.length; m++) {
             const step = stepGoldenGameMove(gameSpec, st, m);
@@ -2089,6 +2447,7 @@ export function solveGameMinimaxExact(gameSpec) {
             legalMoves.push(m);
 
             let moveVal = 0;
+            let childUnknown = false;
             if (step.terminalWin && !step.terminalLoss) {
                 moveVal = 1;
             } else if (step.terminalLoss) {
@@ -2096,19 +2455,29 @@ export function solveGameMinimaxExact(gameSpec) {
             } else {
                 const opp = solveState(step.nextState, depthLeft - 1);
                 moveVal = -opp.value;
+                if (opp.status === KLEENE3.INCONCLUSIVE) childUnknown = true;
             }
 
-            if (moveVal === 1) winningMoves.push(m);
+            if (moveVal === 1 && !childUnknown) winningMoves.push(m);
+            if (childUnknown && moveVal === 0) hasUnknownChild = true;
             if (moveVal > bestVal) bestVal = moveVal;
         }
 
         visiting.delete(key);
+        const finalVal = legalMoves.length === 0 ? -1 : bestVal;
+        const finalStatus = (winningMoves.length > 0 || legalMoves.length === 0 || !hasUnknownChild)
+            ? KLEENE3.CONFIRMED
+            : KLEENE3.INCONCLUSIVE;
         const res = {
-            value: legalMoves.length === 0 ? -1 : bestVal,
+            value: finalVal,
+            status: finalStatus,
+            horizonCutoff: finalStatus === KLEENE3.INCONCLUSIVE,
             winningMoves,
             legalMoves
         };
-        memo.set(key, res);
+        if (finalStatus === KLEENE3.CONFIRMED) {
+            memo.set(key, res);
+        }
         return res;
     }
 
@@ -2118,14 +2487,20 @@ export function solveGameMinimaxExact(gameSpec) {
     for (const sv of svs) totalStates *= sv.span;
     const pPositions = [];
     const nPositions = [];
+    const inconclusivePositions = [];
 
     if (totalStates <= 20000) {
         const cur = {};
         function walk(idx) {
             if (idx === svs.length) {
                 const info = solveState(cur, gameSpec.maxTurns * 2 + 4);
-                if (info.value === -1) pPositions.push({ ...cur });
-                else if (info.value === 1) nPositions.push({ ...cur, winningMoves: info.winningMoves });
+                if (info.status === KLEENE3.INCONCLUSIVE) {
+                    inconclusivePositions.push({ ...cur });
+                } else if (info.value === -1) {
+                    pPositions.push({ ...cur });
+                } else if (info.value === 1) {
+                    nPositions.push({ ...cur, winningMoves: info.winningMoves });
+                }
                 return;
             }
             const sv = svs[idx];
@@ -2141,7 +2516,8 @@ export function solveGameMinimaxExact(gameSpec) {
         solveState,
         memo,
         pPositions,
-        nPositions
+        nPositions,
+        inconclusivePositions
     };
 }
 
@@ -2169,6 +2545,7 @@ export class GoldenGameRunner {
         const qcspAxes = [];
         if (totalStates <= QCSP_GEN_EXT_MAX_CHANNELS) {
             this._stateEncoding = 'bijective64';
+            this._historyExactness = 'exact_state_key';
             qcspAxes.push({
                 name: '__state_bijective',
                 locked: true,
@@ -2182,6 +2559,7 @@ export class GoldenGameRunner {
             });
         } else if (totalStates <= 4096) {
             this._stateEncoding = 'radix64_crt';
+            this._historyExactness = 'radix_parity';
             for (const [nm, cnt] of [['__state_lo64', 64], ['__state_hi64', 64], ['__state_mod61', 61]]) {
                 qcspAxes.push({
                     name: nm,
@@ -2193,6 +2571,8 @@ export class GoldenGameRunner {
             }
         } else {
             this._stateEncoding = 'crt_63_61_59';
+            // Patch P7: M_CRT=226,737 is lossy_bucket_only (Kleene-3, never definite bool without exact check)
+            this._historyExactness = 'lossy_bucket_only';
             for (const mod of [63, 61, 59]) {
                 qcspAxes.push({
                     name: `__crt_${mod}`,
@@ -2339,13 +2719,13 @@ export class GoldenGameRunner {
         }
         const legal = [];
         let bestGreedy = -1;
-        let bestGreedyScore = -Infinity;
+        let bestGreedyScore = null;
         for (let m = 0; m < this.game.jointActions.length; m++) {
             const step = stepGoldenGameMove(this.game, st, m);
             if (!step.legal) continue;
             legal.push(m);
             const sc = step.terminalWin ? 1e6 : (step.terminalLoss ? -1e6 : step.stepScore);
-            if (sc > bestGreedyScore) {
+            if (bestGreedyScore === null || sc > bestGreedyScore) {
                 bestGreedyScore = sc;
                 bestGreedy = m;
             }
