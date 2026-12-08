@@ -1,8 +1,8 @@
 {
   "format": "numerak-golden-go-qcsp-v1",
   "version": 2,
-  "createdAt": "2026-12-04T03:14:35.907Z",
-  "checksum": "f322026c",
+  "createdAt": "2026-12-06T05:33:14.639Z",
+  "checksum": "cb771843",
   "architecture": {
     "kind": "tiled_5x5_adversarial_qcsp",
     "tileSize": 5,
@@ -18,16 +18,16 @@
   },
   "weightStats": {
     "totalWeights": 786432,
-    "nonZeroWeights": 63532,
-    "sparsityPct": 91.9,
-    "base3x3Active": 8152,
-    "phase3x3Active": 17847,
-    "diamond12Active": 37533,
+    "nonZeroWeights": 74303,
+    "sparsityPct": 90.6,
+    "base3x3Active": 8370,
+    "phase3x3Active": 18306,
+    "diamond12Active": 47627,
     "diamondCapacity": 524288
   },
   "config": {
-    "swingWeight": 16,
-    "shapeWeight": 3,
+    "swingWeight": 18,
+    "shapeWeight": 4,
     "posWeight": 3,
     "chainWeight": 20,
     "cornerWeight": 12,
@@ -41,8 +41,8 @@
   },
   "meta": {
     "modelId": "numerak-golden-go-qcsp-v1",
-    "displayName": "Numerak GPU Tiled 5x5 Adversarial Golden QCSP v1 (Gen 30)",
-    "generation": 30,
+    "displayName": "Numerak GPU Tiled 5x5 Adversarial Golden QCSP v1 (Gen 41)",
+    "generation": 41,
     "supportedBoardSizes": [
       5,
       7,
@@ -116,16 +116,79 @@
       "imprintMs": 132.3
     },
     "cumulativeQcspGames": {
-      "9x9": 8177,
-      "19x19": 7133
+      "9x9": 11181,
+      "19x19": 9473
     },
     "lastArenaResult": {
-      "generation": 30,
-      "score": "29-19",
-      "avgMarginPts": 13.2,
+      "generation": 41,
+      "score": "16-8",
+      "avgMarginPts": 4.7,
       "byBoard": {
-        "9x9": "9-7 (+1.1 pts) | confirm 8-8 (+4.4 pts)",
-        "19x19": "7-1 (+54.3 pts) | confirm 5-3 (+14 pts)"
+        "9x9": "4-4 (+4.3 pts) | confirm 4-2 (+15.3 pts)",
+        "19x19": "5-1 (+2.8 pts) | confirm 3-1 (-7.8 pts)"
+      },
+      "titleHolderGauntlet": {
+        "passed": true,
+        "score": "17-7",
+        "avgMarginPts": 11.4,
+        "holders": [
+          {
+            "gen": 1,
+            "checksum": "7c2c2031",
+            "inLineage": true,
+            "score": "5-1",
+            "wins": 5,
+            "losses": 1,
+            "avgMarginPts": 13,
+            "toughnessPressure": 1.536,
+            "byBoard": {
+              "9x9": "3-1 (+2.5 pts)",
+              "19x19": "2-0 (+34 pts)"
+            }
+          },
+          {
+            "gen": 14,
+            "checksum": "98fbce0a",
+            "inLineage": true,
+            "score": "4-2",
+            "wins": 4,
+            "losses": 2,
+            "avgMarginPts": 3.7,
+            "toughnessPressure": 2.215,
+            "byBoard": {
+              "9x9": "3-1 (+9.3 pts)",
+              "19x19": "1-1 (-7.5 pts)"
+            }
+          },
+          {
+            "gen": 26,
+            "checksum": "38e980b0",
+            "inLineage": true,
+            "score": "5-1",
+            "wins": 5,
+            "losses": 1,
+            "avgMarginPts": 17.3,
+            "toughnessPressure": 2.264,
+            "byBoard": {
+              "9x9": "3-1 (+4 pts)",
+              "19x19": "2-0 (+44 pts)"
+            }
+          },
+          {
+            "gen": 39,
+            "checksum": "22de883e",
+            "inLineage": true,
+            "score": "3-3",
+            "wins": 3,
+            "losses": 3,
+            "avgMarginPts": 11.7,
+            "toughnessPressure": 2.051,
+            "byBoard": {
+              "9x9": "1-3 (+1 pts)",
+              "19x19": "2-0 (+33 pts)"
+            }
+          }
+        ]
       }
     },
     "promotionHistory": [
@@ -741,12 +804,277 @@
           "diamondWeight": 4,
           "phaseWeight": 8
         }
+      },
+      {
+        "generation": 31,
+        "era": 19,
+        "strategy": "local_step",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-05T22:06:06.027Z",
+        "prevChecksum": "f322026c",
+        "arenaScore": "18-6",
+        "avgArenaMarginPts": 10.8,
+        "titleHolderGauntlet": "14-10 (58.3%, +10.2 pts vs 4 past champions: G1:3-3, G10:3-3, G20:4-2, G29:4-2)",
+        "activePatterns": 65938,
+        "newPatterns": 504,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 3,
+          "posWeight": 3,
+          "chainWeight": 26,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 32,
+        "era": 1,
+        "strategy": "local_multi",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-05T22:45:54.943Z",
+        "prevChecksum": "b88c7e2d",
+        "arenaScore": "15-9",
+        "avgArenaMarginPts": 9,
+        "titleHolderGauntlet": "16-8 (66.7%, +10.3 pts vs 4 past champions: G1:4-2, G11:4-2, G20:4-2, G30:4-2)",
+        "activePatterns": 66600,
+        "newPatterns": 292,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 2,
+          "posWeight": 3,
+          "chainWeight": 26,
+          "cornerWeight": 10,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 33,
+        "era": 11,
+        "strategy": "switch_net",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-05T23:01:40.867Z",
+        "prevChecksum": "f25eccea",
+        "arenaScore": "16-8",
+        "avgArenaMarginPts": 9,
+        "titleHolderGauntlet": "13-11 (54.2%, +3.7 pts vs 4 past champions: G1:4-2, G11:3-3, G21:2-4, G31:4-2)",
+        "activePatterns": 68185,
+        "newPatterns": 313,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 2,
+          "posWeight": 3,
+          "chainWeight": 26,
+          "cornerWeight": 10,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 34,
+        "era": 15,
+        "strategy": "elite_branch",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-05T23:09:02.882Z",
+        "prevChecksum": "b37566a9",
+        "arenaScore": "15-9",
+        "avgArenaMarginPts": 12.6,
+        "titleHolderGauntlet": "16-8 (66.7%, +7.5 pts vs 4 past champions: G1:6-0, G11:4-2, G22:4-2, G32:2-4)",
+        "activePatterns": 68745,
+        "newPatterns": 216,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 2,
+          "posWeight": 3,
+          "chainWeight": 26,
+          "cornerWeight": 10,
+          "overplayWeight": 28,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 35,
+        "era": 19,
+        "strategy": "local_step",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-05T23:16:06.990Z",
+        "prevChecksum": "70e1cca7",
+        "arenaScore": "17-7",
+        "avgArenaMarginPts": 15.4,
+        "titleHolderGauntlet": "15-9 (62.5%, +12.1 pts vs 4 past champions: G1:3-3, G12:5-1, G22:4-2, G33:3-3)",
+        "activePatterns": 69699,
+        "newPatterns": 248,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 2,
+          "posWeight": 3,
+          "chainWeight": 26,
+          "cornerWeight": 10,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 36,
+        "era": 6,
+        "strategy": "reverse_dir",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T00:02:55.343Z",
+        "prevChecksum": "af3cd435",
+        "arenaScore": "16-8",
+        "avgArenaMarginPts": 11.5,
+        "titleHolderGauntlet": "13-11 (54.2%, +4.1 pts vs 4 past champions: G1:2-4, G12:4-2, G23:4-2, G34:3-3)",
+        "activePatterns": 70915,
+        "newPatterns": 181,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 6,
+          "posWeight": 3,
+          "chainWeight": 10,
+          "cornerWeight": 10,
+          "overplayWeight": 14,
+          "valKneeScale": 16,
+          "diamondWeight": 20,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 37,
+        "era": 3,
+        "strategy": "elite_branch",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T05:01:29.804Z",
+        "prevChecksum": "f2b1da9f",
+        "arenaScore": "15-9",
+        "avgArenaMarginPts": 15.4,
+        "titleHolderGauntlet": "17-7 (70.8%, +14.3 pts vs 4 past champions: G1:5-1, G12:6-0, G24:3-3, G35:3-3)",
+        "activePatterns": 72189,
+        "newPatterns": 290,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 3,
+          "posWeight": 2,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 38,
+        "era": 4,
+        "strategy": "elite_branch",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T05:03:21.622Z",
+        "prevChecksum": "c948e171",
+        "arenaScore": "14-10",
+        "avgArenaMarginPts": 3.5,
+        "titleHolderGauntlet": "15-9 (62.5%, +10.2 pts vs 4 past champions: G1:6-0, G13:4-2, G24:2-4, G36:3-3)",
+        "activePatterns": 72276,
+        "newPatterns": 188,
+        "config": {
+          "swingWeight": 16,
+          "shapeWeight": 4,
+          "posWeight": 2,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 39,
+        "era": 7,
+        "strategy": "local_multi",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T05:09:08.802Z",
+        "prevChecksum": "f8308298",
+        "arenaScore": "15-9",
+        "avgArenaMarginPts": 4.9,
+        "titleHolderGauntlet": "14-10 (58.3%, +5.4 pts vs 4 past champions: G1:4-2, G13:3-3, G25:4-2, G37:3-3)",
+        "activePatterns": 72687,
+        "newPatterns": 212,
+        "config": {
+          "swingWeight": 18,
+          "shapeWeight": 4,
+          "posWeight": 3,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 40,
+        "era": 13,
+        "strategy": "stay",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T05:20:14.209Z",
+        "prevChecksum": "22de883e",
+        "arenaScore": "16-8",
+        "avgArenaMarginPts": 15,
+        "titleHolderGauntlet": "13-11 (54.2%, +5.1 pts vs 4 past champions: G1:3-3, G13:4-2, G26:2-4, G38:4-2)",
+        "activePatterns": 73679,
+        "newPatterns": 240,
+        "config": {
+          "swingWeight": 18,
+          "shapeWeight": 4,
+          "posWeight": 3,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
+      },
+      {
+        "generation": 41,
+        "era": 20,
+        "strategy": "elite_branch",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-06T05:33:14.621Z",
+        "prevChecksum": "7e950aa3",
+        "arenaScore": "16-8",
+        "avgArenaMarginPts": 4.7,
+        "titleHolderGauntlet": "17-7 (70.8%, +11.4 pts vs 4 past champions: G1:5-1, G14:4-2, G26:5-1, G39:3-3)",
+        "activePatterns": 74303,
+        "newPatterns": 220,
+        "config": {
+          "swingWeight": 18,
+          "shapeWeight": 4,
+          "posWeight": 3,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 4,
+          "phaseWeight": 8
+        }
       }
     ],
     "lastTrainHyperparams": {
       "blendNum": 6,
-      "winWeight": 3,
-      "priorStrength": 14
+      "winWeight": 2,
+      "priorStrength": 20,
+      "eliteBase": 0
     }
   },
   "checkpointFile": "golden_go_qcsp_v1.json"

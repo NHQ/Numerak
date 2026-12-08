@@ -158,6 +158,7 @@ export {
     QCSP_SHAPE_TABLE_SIZE,
     GOLDEN_QCSP_CHECKPOINT_FORMAT,
     DEFAULT_TILED_QCSP_CONFIG,
+    DEFAULT_TILED_QCSP9_CONFIG,
     computeQcspChecksum,
     encodeQcspShapeTableSparse,
     decodeQcspShapeTableFromCheckpoint,
