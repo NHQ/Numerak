@@ -1507,7 +1507,7 @@ export class GoldenQCSPHypervisor {
         this.axes = axes.map((ax, idx) => ({
             ...ax,
             topology: isPeriodicAxisSpec(ax) ? 'periodic' : 'linear',
-            band: ax.band || (idx === 0 && (ax.name === 'species' || ax.role === 'network') ? 'fixed' : 'sampled'),
+            band: ax.band || (idx === 0 && (ax.name === 'species' || ax.role === 'network' || ax.role === 'root') ? 'fixed' : 'sampled'),
             role: ax.role || (idx === 0 && ax.name === 'species' ? 'network' : 'param')
         }));
         this.baseConfig = { ...baseConfig };
@@ -1538,6 +1538,7 @@ export class GoldenQCSPHypervisor {
         this.bestTrial = null;
         this.eliteBank = []; // Top distinct verified elite basins [{ choices, primaryScore, speciesIdx, id, nicheSignature }]
         this.floraBank = new Map(); // R-C3: Niche-signature-stratified verified attractors (keyed by nicheSignature)
+        this.nicheBank = this.floraBank; // Domain-neutral alias referencing the identical Map instance
         this.weightBanks = new Map(); // Optional named weight/network banks tracked in tandem
         this._nextProposalId = 1;
         this._curChoices = this.axes.map((ax) => Math.floor(ax.channels.length / 2));
@@ -1692,6 +1693,11 @@ export class GoldenQCSPHypervisor {
 
     getStratifiedFlora() {
         return [...this.floraBank.values()].sort((a, b) => b.primaryScore - a.primaryScore);
+    }
+
+    /** Domain-neutral alias for `getStratifiedFlora()`. */
+    getStratifiedNiches() {
+        return this.getStratifiedFlora();
     }
 
     /**
@@ -1972,7 +1978,7 @@ export class GoldenQCSPHypervisor {
             const ax = this.axes[p];
             if (ax.channels.length <= 1 || ax.locked === true) continue;
             if (p === 0 && fixedSpeciesIdx !== null) continue;
-            if (ax.role === 'network' || ax.role === 'weightBank' || ax.name === 'species') {
+            if (ax.role === 'network' || ax.role === 'root' || ax.role === 'weightBank' || ax.name === 'species') {
                 switchAxes.push(p);
             }
             movable.push(p);
@@ -2367,9 +2373,10 @@ export class GoldenQCSPHypervisor {
      * Allows `stay` (index 0) to win naturally during live tandem convergence, while R-C4 escapes
      * zero-surprise stagnation plateaus automatically.
      */
-    propose({ speciesIdx = null, baseConfig = {}, exploreProbe = false, anchorChoices = null } = {}) {
+    propose({ speciesIdx = null, fixedRootIdx = null, baseConfig = {}, exploreProbe = false, anchorChoices = null } = {}) {
+        const rootIdx = fixedRootIdx !== null ? fixedRootIdx : speciesIdx;
         const spC = this.axes[0].channels.length;
-        const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
+        const fixedSp = (rootIdx !== null && rootIdx >= 0 && rootIdx < spC) ? rootIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { exploreProbe, isBatch: false });
         const axisMetaWords = this._axisMetaFor(fixedSp);
@@ -2409,9 +2416,10 @@ export class GoldenQCSPHypervisor {
     /**
      * Asynchronous GPU-accelerated single proposal (dispatches `qcsp_general_eval` on WebGPU when attached).
      */
-    async proposeGPU({ speciesIdx = null, baseConfig = {}, exploreProbe = false, anchorChoices = null, targetCount = 96 } = {}) {
+    async proposeGPU({ speciesIdx = null, fixedRootIdx = null, baseConfig = {}, exploreProbe = false, anchorChoices = null, targetCount = 96 } = {}) {
+        const rootIdx = fixedRootIdx !== null ? fixedRootIdx : speciesIdx;
         const spC = this.axes[0].channels.length;
-        const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
+        const fixedSp = (rootIdx !== null && rootIdx >= 0 && rootIdx < spC) ? rootIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { exploreProbe, isBatch: false });
         const axisMetaWords = this._axisMetaFor(fixedSp);
@@ -2537,11 +2545,13 @@ export class GoldenQCSPHypervisor {
      */
     proposeBatch(k = 4, {
         speciesIdx = null,
+        fixedRootIdx = null,
         baseConfig = {},
         anchorChoices = null
     } = {}) {
+        const rootIdx = fixedRootIdx !== null ? fixedRootIdx : speciesIdx;
         const spC = this.axes[0].channels.length;
-        const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
+        const fixedSp = (rootIdx !== null && rootIdx >= 0 && rootIdx < spC) ? rootIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { isBatch: k >= 2 });
         const axisMetaWords = this._axisMetaFor(fixedSp);
@@ -2574,12 +2584,14 @@ export class GoldenQCSPHypervisor {
      */
     async proposeBatchGPU(k = 4, {
         speciesIdx = null,
+        fixedRootIdx = null,
         baseConfig = {},
         anchorChoices = null,
         targetCount = 128
     } = {}) {
+        const rootIdx = fixedRootIdx !== null ? fixedRootIdx : speciesIdx;
         const spC = this.axes[0].channels.length;
-        const fixedSp = (speciesIdx !== null && speciesIdx >= 0 && speciesIdx < spC) ? speciesIdx : null;
+        const fixedSp = (rootIdx !== null && rootIdx >= 0 && rootIdx < spC) ? rootIdx : null;
         const meta = this._selectMetaProfile();
         const wExp = this._effectiveExploreWeight(meta, { isBatch: k >= 2 });
         const axisMetaWords = this._axisMetaFor(fixedSp);
@@ -3218,6 +3230,7 @@ export class GoldenQCSPHypervisor {
                 : null,
             activeHashEntries: hashActive,
             floraCount: this.floraBank.size,
+            nicheCount: this.floraBank.size,
             layoutMode: this.extended ? 'extended64' : 'compact32'
         };
         return this.lastReport;
@@ -3479,8 +3492,9 @@ export class GoldenQCSPHypervisor {
         hv.eliteBank = Array.isArray(state.eliteBank)
             ? state.eliteBank.map((e) => ({ ...e, choices: padChoices(e.choices) || e.choices }))
             : [];
-        if (Array.isArray(state.floraBank)) {
-            for (const fl of state.floraBank) {
+        const savedNiches = Array.isArray(state.nicheBank) ? state.nicheBank : state.floraBank;
+        if (Array.isArray(savedNiches)) {
+            for (const fl of savedNiches) {
                 if (fl && fl.nicheSignature) {
                     hv.floraBank.set(String(fl.nicheSignature), {
                         ...fl,

@@ -50,13 +50,13 @@ import {
   BOTANICAL_CHANNEL_BOUNDS_64,
   mapBotanicalLatent6ToChannels40,
   createBotanicalMorphogenesisSpec,
+  createMetamorphicTorusSpec,
   evalToroidalBotanicalSpecimen,
   synthesizeBotanicalSpeciesIdentity,
   discoverSpeciesMorphogens
 } from '../deep_learning/BotanicalProcessSpecs.js';
 import {
-  GoldenNeuralQCSPBridge,
-  createMetamorphicTorusSpec
+  GoldenNeuralQCSPBridge
 } from '../deep_learning/GoldenNeuralQCSPBridge.js';
 import { buildInstancesRing } from './ToroidalThinClientDecoder.js';
 import { createToroidalEngineSession } from './ToroidalEngineModule.js';

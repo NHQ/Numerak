@@ -1362,3 +1362,81 @@ export function discoverSpeciesMorphogens(channels, {
     return [...bySpecies, ...byGlobal];
 }
 
+/**
+ * Builds a multi-stage metamorphic botanical Golden Torus trajectory spec (`T^2` latent transition
+ * from `startLatent6` to `targetLatent6`) enforcing continuous inclusion, stele curvature,
+ * and collar invariants at every intermediate morph phase.
+ *
+ * Moved from `GoldenNeuralQCSPBridge.js` so the core neural-QCSP bridge stays strictly domain-free.
+ */
+export function createMetamorphicTorusSpec({
+    name = 'MetamorphicGoldenTorusTransition',
+    startLatent6 = [0.22, 0.30, 0.25, 0.20, 0.28, 0.32],
+    targetLatent6 = [0.78, 0.72, 0.80, 0.68, 0.74, 0.82],
+    channelsPerAxis = 24,
+    stepsPerPhase = 8,
+    numPhases = 3
+} = {}) {
+    const baseSpec = createBotanicalMorphogenesisSpec({ mode: 'latent6d', channelsPerAxis, stepsPerPhase });
+    const { invariants, collars, axes: axes6 } = baseSpec;
+    const cnt = axes6[0]?.channels?.length ?? 24;
+
+    const phases = [];
+    const rawPhases = numPhases | 0;
+    const totalPhases = rawPhases > 2 ? rawPhases : 2;
+    for (let p = 0; p < totalPhases; p++) {
+        const fracNum = p + 1;
+        phases.push({
+            name: `Metamorph_Stage_${fracNum}_of_${totalPhases}`,
+            steps: stepsPerPhase,
+            minScore: 60,
+            requireConfirmed: true
+        });
+    }
+
+    return defineGoldenProcess({
+        name,
+        axes: axes6,
+        solverConfig: {
+            extendedCapacity: cnt > 32,
+            wShear: 12,
+            wRecourse: 14,
+            maxPairAxes: 6,
+            maxShearAxes: 6,
+            maxBatchCandidates: 160
+        },
+        invariants,
+        collars,
+        verifiers: [{ kind: 'gpu_cpu_parity', args: [], opts: {} }],
+        phases,
+        evaluate: (cfg, ctx = {}) => {
+            const z6 = LATENT_NAMES_6.map((k) => Number(cfg[k] ?? 0.45));
+            const ch40 = mapBotanicalLatent6ToChannels40(z6);
+            const baseEval = evalToroidalBotanicalSpecimen(ch40, { targetStage: ctx.phase || null });
+
+            const foundIdx = phases.findIndex((ph) => ph.name === ctx.phase);
+            const phaseIdx = foundIdx > 0 ? foundIdx : 0;
+            const alpha = (phaseIdx + 1) / totalPhases;
+            let distSq = 0;
+            for (let i = 0; i < 6; i++) {
+                const expected = startLatent6[i] + alpha * (targetLatent6[i] - startLatent6[i]);
+                const d = z6[i] - expected;
+                distSq += d * d;
+            }
+            const rawAlign = 34 - distSq * 42;
+            const morphAlignScore = rawAlign > 0 ? rawAlign : 0;
+            const rawScore = Number.isFinite(baseEval.primaryScore) ? baseEval.primaryScore : 0;
+            return {
+                ...baseEval,
+                primaryScore: clampF(rawScore * 0.72 + morphAlignScore, 0, 120),
+                telemetry: {
+                    ...(baseEval.telemetry || {}),
+                    morphAlpha: alpha,
+                    morphAlignScore
+                }
+            };
+        }
+    });
+}
+
+
