@@ -510,10 +510,10 @@ async function main() {
     assert.equal(validateSpecPositiveCapabilities(metaSpec).ok, true);
 
     // Verify Kleene-3 invariants and collars on QcspSelfTuner directly
-    const validMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 2, 2, 2]; // wMarginal=12,wRegime=10,wAction=16,wPair=16,wRecourse=10,wShear=10,wExplore=14,gamma=12,base=4,max=10,prior=4
+    const validMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 2, 2, 2, 1];
     const validMetaCfg = {
         wMarginal: 12, wRegime: 10, wAction: 16, wPair: 16, wRecourse: 10,
-        wShear: 10, wExplore: 14, traceGammaNum: 12, baseBlendNum: 4, maxBlendNum: 10, priorStrength: 4
+        wShear: 10, wExplore: 14, traceGammaNum: 12, baseBlendNum: 4, maxBlendNum: 10, priorStrength: 4, maxPairAxes: 8
     };
     const validMetaCert = evaluateVerificationOracle(
         metaSpec,
@@ -524,7 +524,7 @@ async function main() {
     assert.equal(validMetaCert.verdict, KLEENE3.CONFIRMED, 'Balanced meta configuration must certify as CONFIRMED');
 
     const refutedMetaCfg = { ...validMetaCfg, baseBlendNum: 8, maxBlendNum: 6 };
-    const refutedMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 4, 0, 2];
+    const refutedMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 4, 0, 2, 1];
     const refutedMetaCert = evaluateVerificationOracle(
         metaSpec,
         refutedMetaChoices,
@@ -535,7 +535,7 @@ async function main() {
     assert.equal(refutedMetaCert.collapsed, true);
 
     const inconcMetaCfg = { ...validMetaCfg, wMarginal: 5, wRegime: 8, wPair: 5, wExplore: 34 };
-    const inconcMetaChoices = [0, 1, 2, 0, 2, 4, 7, 2, 2, 2, 2];
+    const inconcMetaChoices = [0, 1, 2, 0, 2, 4, 7, 2, 2, 2, 2, 1];
     const inconcMetaCert = evaluateVerificationOracle(
         metaSpec,
         inconcMetaChoices,
@@ -639,7 +639,61 @@ async function main() {
         'Meta-hypervisor table checksum must roundtrip identically'
     );
     reloadedSelfTuned.destroy();
+
+    // Regression checks: (1) caller pin overrides in fromState survive propose() + meta updates,
+    // and (2) passing { device } to fromState attaches metaHypervisor.gpuSolver immediately
+    const overrideReload = GoldenQCSPHypervisor.fromState(
+        JSON.parse(JSON.stringify(exportedSelfTuned)),
+        {
+            axes: selfTunedSpec.axes,
+            baseConfig: selfTunedSpec.baseConfig,
+            solverConfig: { wAction: 34, wPair: 16, tuneEvery: 2 },
+            device
+        }
+    );
+    assert.ok(overrideReload.gpuSolver, 'fromState({ device }) must attach inner gpuSolver');
+    assert.ok(
+        overrideReload.metaTuner?.metaHypervisor?.gpuSolver,
+        'fromState({ device }) must forward device to metaTuner.metaHypervisor.gpuSolver'
+    );
+    assert.equal(await overrideReload.metaTuner.verifyGpuParity(), true);
+    for (let step = 0; step < 4; step++) {
+        const p = overrideReload.propose();
+        assert.equal(overrideReload.solverConfig.wAction, 34, 'Caller pin override wAction=34 must not revert on propose()');
+        assert.equal(overrideReload.solverConfig.wPair, 16, 'Newly pinned wPair=16 must remain locked across meta updates');
+        overrideReload.recordOutcome(p, { primaryScore: 60 + step * 3, certVerdict: KLEENE3.CONFIRMED });
+    }
+    assert.equal(overrideReload.solverConfig.wAction, 34);
+    assert.equal(overrideReload.solverConfig.wPair, 16);
+    overrideReload.destroy();
     selfTunedRunner.destroy();
+
+    // Regression check: (3) wShear prior and initial proposal agree when hasNetworkAxis && periodicCount > 0
+    const netPeriodicNoShearSpec = parseGoldenProcessDSL(`
+        process NetPeriodicNoShear {
+            axis species linear   values(0, 1)
+            axis theta   periodic values(0, 1, 2, 3, 4, 5, 6, 7)
+            objective species * 5 + theta
+        }
+    `);
+    const netPeriodicShearSpec = parseGoldenProcessDSL(`
+        process NetPeriodicWithStability {
+            axis species linear   values(0, 1)
+            axis theta   periodic values(0, 1, 2, 3, 4, 5, 6, 7)
+            objective species * 5 + theta
+            verify attractor_stability(maxDrop=12.0, penalty=8)
+        }
+    `);
+    const tunerNoShear = new QcspSelfTuningController({ targetSpec: netPeriodicNoShearSpec });
+    const tunerWithShear = new QcspSelfTuningController({ targetSpec: netPeriodicShearSpec });
+    assert.equal(tunerNoShear.priors.features.hasNetworkAxis, true);
+    assert.equal(tunerNoShear.priors.features.periodicCount, 1);
+    assert.equal(tunerNoShear.priors.features.wantsStructuralShear, false);
+    assert.equal(tunerNoShear.activeProposal.config.wShear, 0, 'Initial wShear must match non-shear prior (0)');
+    assert.equal(tunerWithShear.priors.features.wantsStructuralShear, true);
+    assert.equal(tunerWithShear.activeProposal.config.wShear, 10, 'Initial wShear must match stability-shear prior (10)');
+    tunerNoShear.destroy();
+    tunerWithShear.destroy();
 
     assert.equal(selfTunedSummary.parityMismatches, 0, 'Zero GPU/CPU parity mismatches across inner and meta QCSP');
     assert.equal(selfTunedSummary.selfTuner.parityMismatches, 0);
@@ -673,9 +727,11 @@ async function main() {
     const standaloneHv = createSelfTuningQcspHypervisor({
         axes: selfTunedSpec.axes,
         tuneEvery: 2,
+        device,
         seed: 987
     });
     assert.ok(standaloneHv.metaTuner);
+    assert.ok(standaloneHv.metaTuner.metaHypervisor.gpuSolver, 'createSelfTuningQcspHypervisor({ device }) must attach meta gpuSolver');
     standaloneHv.destroy();
 
     const implicitAutoSpec = parseGoldenProcessDSL(`
@@ -727,7 +783,7 @@ async function main() {
     assert.equal(stGreedy6.won, true, 'Self-tuned Nim QCSP must win from N-position heap=6 (6 -> 4)');
 
     console.log(
-        `  QcspSelfTuner Default-On (11 axes, flora=${standaloneMetaSummary.stratifiedFlora.length}) | ` +
+        `  QcspSelfTuner Default-On (${metaSpec.axes.length} axes, flora=${standaloneMetaSummary.stratifiedFlora.length}) | ` +
         `CSP=120/120 (metaUpdates=${selfTunedSummary.selfTuner.metaUpdates}, metaGPU==CPU mismatches=0) | ` +
         `SelfTunedNim wins=2/2\n`
     );

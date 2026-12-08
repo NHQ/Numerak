@@ -38,6 +38,7 @@ import {
 } from './GoldenCSP.js';
 import {
     GoldenQCSPHypervisor,
+    GoldenQCSPSolverWebGPU,
     QCSP_GEN_MAX_AXES,
     QCSP_GEN_EXT_MAX_AXES,
     QCSP_GEN_EXT_MAX_CHANNELS,
@@ -115,7 +116,8 @@ export const QCSP_TUNABLE_SOLVER_AXES = Object.freeze([
     'traceGammaNum',
     'baseBlendNum',
     'maxBlendNum',
-    'priorStrength'
+    'priorStrength',
+    'maxPairAxes'
 ]);
 
 // Fundamental mathematical & Golden constants (domain-independent)
@@ -1248,15 +1250,18 @@ export function defineGoldenProcess(rawSpec) {
     const rawSolverCfg = rawSpec.solverConfig || {};
     const pinnedSolverAxes = Array.isArray(rawSpec.pinnedSolverAxes)
         ? [...rawSpec.pinnedSolverAxes]
-        : Object.keys(rawSolverCfg).filter(
-            (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawSolverCfg[k]))
-        );
+        : (Array.isArray(rawSolverCfg.pinnedAxes)
+            ? [...rawSolverCfg.pinnedAxes]
+            : Object.keys(rawSolverCfg).filter(
+                (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawSolverCfg[k]))
+            ));
 
     const solverConfig = {
         wShear: 10,
         wRecourse: 12,
         maxPairAxes: Math.min(axes.length, 16),
         ...rawSolverCfg,
+        pinnedAxes: [...pinnedSolverAxes],
         selfTune: rawSolverCfg.selfTune !== false && rawSolverCfg.mode !== 'static',
         extendedCapacity
     };
@@ -1951,7 +1956,9 @@ export class GoldenProcessRunner {
                         pushExtra(nxt, 1, 'local_step');
                     }
                 } else {
-                    for (const step of [-2, -1, 1, 2]) {
+                    const maxStride = Math.max(2, C >> 1);
+                    for (const step of [-8, -5, -3, -2, -1, 1, 2, 3, 5, 8]) {
+                        if (Math.abs(step) > maxStride) continue;
                         const nxt = [...anc];
                         nxt[p] = anc[p] + step;
                         pushExtra(nxt, 1, 'local_step');
@@ -2405,9 +2412,11 @@ export function defineGoldenGame(rawGame) {
     const rawGameSolverCfg = rawGame.solverConfig || {};
     const pinnedSolverAxes = Array.isArray(rawGame.pinnedSolverAxes)
         ? [...rawGame.pinnedSolverAxes]
-        : Object.keys(rawGameSolverCfg).filter(
-            (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawGameSolverCfg[k]))
-        );
+        : (Array.isArray(rawGameSolverCfg.pinnedAxes)
+            ? [...rawGameSolverCfg.pinnedAxes]
+            : Object.keys(rawGameSolverCfg).filter(
+                (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawGameSolverCfg[k]))
+            ));
 
     return {
         format: GOLDEN_GAME_SPEC_FORMAT,
@@ -2415,6 +2424,7 @@ export function defineGoldenGame(rawGame) {
         name: rawGame.name || 'GoldenGame',
         solverConfig: {
             ...rawGameSolverCfg,
+            pinnedAxes: [...pinnedSolverAxes],
             selfTune: rawGameSolverCfg.selfTune !== false && rawGameSolverCfg.mode !== 'static'
         },
         pinnedSolverAxes,
@@ -2674,7 +2684,7 @@ export class GoldenGameRunner {
         });
 
         const gamePinnedAxes = [
-            'wMarginal', 'wRegime', 'wAction', 'wShear',
+            'wMarginal', 'wRegime', 'wAction', 'wShear', 'maxPairAxes',
             ...(this.game.pinnedSolverAxes || [])
         ];
         const uniqueGamePins = [...new Set(gamePinnedAxes)];
@@ -2687,7 +2697,8 @@ export class GoldenGameRunner {
                     wMarginal: 0,
                     wRegime: 0,
                     wAction: 0,
-                    wShear: 0
+                    wShear: 0,
+                    maxPairAxes: qcspAxes.length
                 },
                 tuneEvery: this.game.solverConfig?.tuneEvery ?? 8,
                 seed: (this.seed ^ 0x6A4E) >>> 0
@@ -3102,13 +3113,13 @@ export class GoldenGameRunner {
 // ---------------------------------------------------------------------------
 
 /**
- * Canonical self-hosted `GoldenProcessSpec` DSL describing QCSP's own 11-axis integer
- * scoring and TD(lambda) plasticity dynamics, Kleene-3 verification invariants/collars,
- * and niche-stratified solver regimes (`solver { selfTune: false }` terminates meta-depth at 1).
+ * Canonical self-hosted `GoldenProcessSpec` DSL describing QCSP's own 12-axis integer
+ * scoring, TD(lambda) plasticity, and pairwise compute-budget dynamics, Kleene-3 verification
+ * invariants/collars, and niche-stratified solver regimes (`solver { selfTune: false }` terminates meta-depth at 1).
  */
 export const QCSP_SELF_TUNING_DSL = `
 process QcspSelfTuner {
-    solver { selfTune: false, wShear: 6, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 11, maxBatchCandidates: 128 }
+    solver { selfTune: false, wShear: 0, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 12, maxBatchCandidates: 128 }
 
     axis wMarginal     linear values(5, 8, 12, 16, 21, 34)
     axis wRegime       linear values(5, 8, 10, 13, 21)
@@ -3121,6 +3132,7 @@ process QcspSelfTuner {
     axis baseBlendNum  linear values(2, 3, 4, 6, 8)
     axis maxBlendNum   linear values(6, 8, 10, 12, 14)
     axis priorStrength linear values(2, 3, 4, 6, 8)
+    axis maxPairAxes   linear values(6, 8, 10, 12, 16)
 
     invariant plasticity_order: baseBlendNum <= maxBlendNum
     invariant blend_below_shrink: maxBlendNum < 12 + priorStrength
@@ -3133,11 +3145,14 @@ process QcspSelfTuner {
     let signal_core = wMarginal + wRegime + wPair
     let balance_prior = 40 - abs(signal_core - 34) - abs(wAction - 16) - abs(wRecourse - 12)
     let td_prior = 20 - abs(traceGammaNum - 12) - abs(baseBlendNum - 4) - abs(maxBlendNum - 10) - abs(priorStrength - 4)
+    let compute_cost = (wShear * maxPairAxes + maxPairAxes * maxPairAxes) / 24
+    let parsimony_prior = 10 - min(10, compute_cost)
     let regime_band = (wExplore >= 21) ? 3 : ((wShear >= 8) ? 2 : ((wPair >= 16) ? 1 : 0))
     let plast_band = (maxBlendNum >= 11) ? 1 : 0
 
     term balance_prior
     term td_prior
+    term parsimony_prior
     secondary signal_core - wExplore
     niche regime_band * 10 + plast_band
 
@@ -3159,6 +3174,97 @@ export function getQcspSelfTunerSpec() {
 }
 
 /**
+ * Walks compiled DSL expressions (`letBindings`, `objectiveTerms`, `secondaryExpr`,
+ * `invariants`, `collars`) to detect non-separable multi-axis algebraic couplings.
+ */
+function detectAstCoupledAxes(targetSpec, targetAxes) {
+    const axisNameToIdx = new Map();
+    for (let i = 0; i < targetAxes.length; i++) {
+        if (targetAxes[i]?.name) axisNameToIdx.set(targetAxes[i].name, i);
+    }
+    if (axisNameToIdx.size < 2 || !targetSpec) {
+        return { coupledPairCount: 0, maxCoupledAxisIdx: -1 };
+    }
+
+    const letAxisDeps = new Map();
+    const coupledPairs = new Set();
+    let maxCoupledAxisIdx = -1;
+
+    const recordCoupledSet = (setA, setB = null) => {
+        const merged = setB ? new Set([...setA, ...setB]) : setA;
+        if (merged.size < 2) return;
+        const arr = [...merged].sort((a, b) => a - b);
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i] > maxCoupledAxisIdx) maxCoupledAxisIdx = arr[i];
+            for (let j = i + 1; j < arr.length; j++) {
+                coupledPairs.add(`${arr[i]}:${arr[j]}`);
+            }
+        }
+    };
+
+    const NONLINEAR_COUPLED_CALLS = new Set([
+        'abs', 'min', 'max', 'cyc_dist', 'sqrt', 'cos', 'sin', 'tanh',
+        'exp', 'log', 'gexp', 'glog', 'psig', 'sigmag', 'xor', 'band', 'bor', 'ite'
+    ]);
+    const NONLINEAR_COUPLED_OPS = new Set([
+        '*', '/', '%', '^', '==', '<>', '!=', '<', '<=', '>', '>=', 'and', 'or'
+    ]);
+
+    const collectAxes = (node) => {
+        if (!node || typeof node !== 'object') return new Set();
+        if (node.type === 'ident') {
+            if (axisNameToIdx.has(node.name)) return new Set([axisNameToIdx.get(node.name)]);
+            if (letAxisDeps.has(node.name)) return new Set(letAxisDeps.get(node.name));
+            return new Set();
+        }
+        if (node.type === 'unary') {
+            return collectAxes(node.arg);
+        }
+        if (node.type === 'binary') {
+            const left = collectAxes(node.left);
+            const right = collectAxes(node.right);
+            if (NONLINEAR_COUPLED_OPS.has(node.op) && left.size > 0 && right.size > 0) {
+                recordCoupledSet(left, right);
+            }
+            return new Set([...left, ...right]);
+        }
+        if (node.type === 'ternary') {
+            const cond = collectAxes(node.cond);
+            const tSet = collectAxes(node.thenExpr);
+            const eSet = collectAxes(node.elseExpr);
+            const all = new Set([...cond, ...tSet, ...eSet]);
+            if (cond.size > 0 && all.size >= 2) recordCoupledSet(all);
+            return all;
+        }
+        if (node.type === 'call') {
+            const all = new Set();
+            for (const arg of (node.args || [])) {
+                for (const a of collectAxes(arg)) all.add(a);
+            }
+            if (NONLINEAR_COUPLED_CALLS.has(node.name) && all.size >= 2) {
+                recordCoupledSet(all);
+            }
+            return all;
+        }
+        return new Set();
+    };
+
+    for (const lb of (targetSpec.letBindings || [])) {
+        const deps = collectAxes(lb.ast);
+        letAxisDeps.set(lb.name, deps);
+    }
+    for (const term of (targetSpec.objectiveTerms || [])) collectAxes(term.ast);
+    if (targetSpec.secondaryExpr) collectAxes(targetSpec.secondaryExpr);
+    for (const inv of (targetSpec.invariants || [])) collectAxes(inv.ast);
+    for (const col of (targetSpec.collars || [])) collectAxes(col.ast);
+
+    return {
+        coupledPairCount: coupledPairs.size,
+        maxCoupledAxisIdx
+    };
+}
+
+/**
  * Inspects a target `GoldenProcessSpec` or `GoldenGameSpec` AST and derives pure-integer
  * structural priors (`unaryPotentials`) and initial channel hints for `QcspSelfTuner`.
  */
@@ -3170,10 +3276,16 @@ export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [],
         (a, idx) => a.role === 'network' || (idx === 0 && a.name === 'species')
     );
     const periodicCount = targetAxes.filter((a) => a.topology === 'periodic').length;
-    const pairConstraintCount =
+    const explicitPairConstraints =
         (targetSpec?.constraints?.peerEdges?.length || 0) +
         (targetSpec?.constraints?.forbidPairs?.length || 0) +
         (targetSpec?.constraints?.pairPotentials?.length || 0);
+    const astCoupling = detectAstCoupledAxes(targetSpec, targetAxes);
+    const pairConstraintCount = explicitPairConstraints;
+    const totalCoupledPairs = explicitPairConstraints + astCoupling.coupledPairCount;
+    const maxCoupledSpan = astCoupling.maxCoupledAxisIdx >= 0
+        ? (astCoupling.maxCoupledAxisIdx + 1)
+        : (explicitPairConstraints > 0 ? targetAxes.length : 0);
     const hasStabilityVerifier = (targetSpec?.verifiers || []).some((v) => v.kind === 'attractor_stability');
     const collarCount = targetSpec?.collars?.length || 0;
     const invariantCount = targetSpec?.invariants?.length || 0;
@@ -3197,30 +3309,38 @@ export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [],
         const strongPair = isGame || pairConstraintCount >= 4;
         pushBiasIf('wPair', (v) => v >= 16, strongPair ? 20 : 14);
         pushBiasIf('wPair', (v) => v <= 8, -12);
+        const reqPairSpan = Math.min(16, Math.max(8, targetAxes.length));
+        pushBiasIf('maxPairAxes', (v) => v >= reqPairSpan, 18);
+        pushBiasIf('maxPairAxes', (v) => v < Math.min(8, reqPairSpan), -14);
     } else {
         pushBiasIf('wPair', (v) => v >= 8 && v <= 16, 8);
+        pushBiasIf('maxPairAxes', (v) => v <= 8, 14);
+        pushBiasIf('maxPairAxes', (v) => v >= 16, -10);
     }
 
+    const wantsStructuralShear = !isGame && Boolean(hasStabilityVerifier || collarCount > 0);
     if (!isGame) {
-        if (hasNetworkAxis && periodicCount === 0 && !hasStabilityVerifier) {
-            pushBiasIf('wShear', (v) => v === 0, 20);
-            pushBiasIf('wShear', (v) => v >= 8, -16);
+        if (hasNetworkAxis) {
             pushBiasIf('wExplore', (v) => v >= 12 && v <= 21, 18);
             pushBiasIf('wExplore', (v) => v <= 8, -14);
             pushBiasIf('wRecourse', (v) => v >= 10 && v <= 21, 12);
-        } else if (periodicCount > 0 || hasStabilityVerifier || collarCount > 0) {
+        }
+        if (wantsStructuralShear) {
             pushBiasIf('wShear', (v) => v >= 8 && v <= 13, 16);
             pushBiasIf('wShear', (v) => v === 0, -10);
+        } else if (hasNetworkAxis) {
+            pushBiasIf('wShear', (v) => v === 0, 20);
+            pushBiasIf('wShear', (v) => v >= 8, -16);
         } else {
-            pushBiasIf('wShear', (v) => v <= 3, 12);
-            pushBiasIf('wShear', (v) => v >= 10, -8);
+            pushBiasIf('wShear', (v) => v <= 3, 14);
+            pushBiasIf('wShear', (v) => v >= 10, -10);
         }
     }
 
     if (!hasNetworkAxis && invariantCount + pairConstraintCount >= 4) {
         pushBiasIf('wExplore', (v) => v >= 14 && v <= 21, 10);
     }
-    if (collarCount > 0 || hasStabilityVerifier || periodicCount > 0) {
+    if (collarCount > 0 || hasStabilityVerifier) {
         pushBiasIf('wRecourse', (v) => v >= 10 && v <= 21, 10);
     }
 
@@ -3231,16 +3351,20 @@ export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [],
             numAxes: targetAxes.length,
             periodicCount,
             pairConstraintCount,
+            astCoupledPairCount: astCoupling.coupledPairCount,
+            totalCoupledPairs,
+            maxCoupledSpan,
             hasStabilityVerifier,
             collarCount,
             invariantCount,
+            wantsStructuralShear,
             pinnedAxes: [...pinnedSet]
         },
         unaryPotentials,
         pinnedConfig: Object.fromEntries(
             [...pinnedSet]
                 .filter((k) => pinnedConfig[k] !== undefined && Number.isFinite(Number(pinnedConfig[k])))
-                .map((k) => [k, Math.trunc(Number(pinnedConfig[k]))])
+                .map((k, _) => [k, Math.trunc(Number(pinnedConfig[k]))])
         )
     };
 }
@@ -3248,7 +3372,7 @@ export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [],
 /**
  * Closed-loop self-hosted QCSP meta-controller driven by `QCSP_SELF_TUNING_DSL`.
  * Evaluates sliding windows of inner-solver trial telemetry and proposes verified
- * `KLEENE3.CONFIRMED` 11-axis integer solver configurations via a `compact32` meta-hypervisor.
+ * `KLEENE3.CONFIRMED` 12-axis integer solver configurations via a `compact32` meta-hypervisor.
  */
 export class QcspSelfTuningController {
     constructor({
@@ -3256,10 +3380,12 @@ export class QcspSelfTuningController {
         pinnedAxes = [],
         pinnedConfig = {},
         tuneEvery = 4,
+        device = null,
         seed = 2584
     } = {}) {
         this.tuneEvery = Math.max(1, tuneEvery | 0);
         this.seed = seed >>> 0;
+        this._device = device || null;
         this.priors = deriveStructuralMetaPriors(targetSpec, { pinnedAxes, pinnedConfig });
         this.metaSpec = this._buildMetaSpecFromPriors(this.priors);
 
@@ -3267,14 +3393,11 @@ export class QcspSelfTuningController {
             axes: this.metaSpec.axes,
             baseConfig: this.metaSpec.baseConfig,
             solverConfig: { ...this.metaSpec.solverConfig, selfTune: false },
-            device: null,
+            device: this._device,
             seed: this.seed
         });
 
-        const L = this.metaHypervisor.layout;
-        for (const up of this.metaSpec.constraints.unaryPotentials) {
-            this.metaHypervisor.table[L.offMarginal + up.axis * L.maxChannels + up.ch] = up.bias;
-        }
+        this._imprintMetaUnaryPotentials();
 
         this.targetHypervisor = null;
         this.activeProposal = null;
@@ -3285,6 +3408,16 @@ export class QcspSelfTuningController {
         this.configHistory = [];
         this._window = this._emptyWindow(null);
         this._selectInitialConfirmedProposal();
+    }
+
+    _imprintMetaUnaryPotentials() {
+        const L = this.metaHypervisor.layout;
+        for (const up of this.metaSpec.constraints.unaryPotentials) {
+            this.metaHypervisor.table[L.offMarginal + up.axis * L.maxChannels + up.ch] = up.bias;
+        }
+        if (this.metaHypervisor.gpuSolver) {
+            this.metaHypervisor.gpuSolver.markTableDirty();
+        }
     }
 
     _buildMetaSpecFromPriors(priors) {
@@ -3311,12 +3444,18 @@ export class QcspSelfTuningController {
             };
         });
 
+        const validUnaryPotentials = (priors?.unaryPotentials || []).filter((up) => {
+            const a = typeof up.axis === 'number' ? up.axis : canonicalSpec.axisIndexByName.get(String(up.axis));
+            if (a === undefined || a < 0 || a >= customAxes.length) return false;
+            return (up.ch | 0) >= 0 && (up.ch | 0) < customAxes[a].channels.length;
+        });
+
         return defineGoldenProcess({
             name: canonicalSpec.name,
             axes: customAxes,
             solverConfig: { ...canonicalSpec.solverConfig, selfTune: false },
             constraints: {
-                unaryPotentials: priors?.unaryPotentials || []
+                unaryPotentials: validUnaryPotentials
             },
             letBindings: canonicalSpec.letBindings,
             objectiveTerms: canonicalSpec.objectiveTerms,
@@ -3361,27 +3500,31 @@ export class QcspSelfTuningController {
     }
 
     _selectInitialConfirmedProposal() {
+        const feat = this.priors.features || {};
+        const hasExplicitPairs = feat.isGame || (feat.pairConstraintCount || 0) > 0;
+        const wantsShear = feat.wantsStructuralShear !== undefined
+            ? Boolean(feat.wantsStructuralShear)
+            : Boolean(!feat.isGame && (feat.hasStabilityVerifier || feat.collarCount > 0));
         const initChoices = this.metaSpec.axes.map((ax, idx) => {
             if (ax.channels.length === 1) return 0;
-            if (ax.name === 'wPair' && (this.priors.features.isGame || this.priors.features.pairConstraintCount > 0)) {
+            if (ax.name === 'wPair' && hasExplicitPairs) {
                 return this._nearestChannelChoice(idx, 21);
             }
             if (ax.name === 'wShear') {
-                const wantShear = (
-                    !this.priors.features.hasNetworkAxis && (
-                        this.priors.features.periodicCount > 0 ||
-                        this.priors.features.hasStabilityVerifier ||
-                        this.priors.features.collarCount > 0
-                    )
-                ) ? 10 : 0;
-                return this._nearestChannelChoice(idx, wantShear);
+                return this._nearestChannelChoice(idx, wantsShear ? 10 : 0);
             }
             if (ax.name === 'wExplore') {
-                const wantExp = this.priors.features.hasNetworkAxis ? 16 : 14;
+                const wantExp = feat.hasNetworkAxis ? 16 : 14;
                 return this._nearestChannelChoice(idx, wantExp);
             }
-            if (ax.name === 'wRecourse' && this.priors.features.hasNetworkAxis) {
+            if (ax.name === 'wRecourse' && feat.hasNetworkAxis) {
                 return this._nearestChannelChoice(idx, 14);
+            }
+            if (ax.name === 'maxPairAxes') {
+                const wantPairs = hasExplicitPairs
+                    ? Math.min(16, Math.max(8, feat.numAxes || 12))
+                    : 6;
+                return this._nearestChannelChoice(idx, wantPairs);
             }
             const defVal = {
                 wMarginal: 12,
@@ -3394,7 +3537,8 @@ export class QcspSelfTuningController {
                 traceGammaNum: 12,
                 baseBlendNum: 4,
                 maxBlendNum: 10,
-                priorStrength: 4
+                priorStrength: 4,
+                maxPairAxes: 8
             }[ax.name] ?? ax.channels[Math.floor(ax.channels.length / 2)].numeric;
             return this._nearestChannelChoice(idx, defVal);
         });
@@ -3436,12 +3580,26 @@ export class QcspSelfTuningController {
         return this;
     }
 
-    async attachDevice(device) {
+    attachDeviceSync(device) {
         if (!device) return;
-        await this.metaHypervisor.attachDevice(device);
+        this._device = device;
+        if (!this.metaHypervisor.gpuSolver || this.metaHypervisor.gpuSolver.device !== device) {
+            if (this.metaHypervisor.gpuSolver) this.metaHypervisor.gpuSolver.destroy();
+            this.metaHypervisor.gpuSolver = new GoldenQCSPSolverWebGPU(
+                device,
+                this.metaHypervisor.solverConfig,
+                this.metaHypervisor.table,
+                { shareTable: true }
+            );
+        }
+    }
+
+    async attachDevice(device) {
+        this.attachDeviceSync(device);
     }
 
     destroy() {
+        this._device = null;
         this.metaHypervisor.destroy();
     }
 
@@ -3496,6 +3654,9 @@ export class QcspSelfTuningController {
 
     async verifyGpuParity() {
         const mh = this.metaHypervisor;
+        if (!mh.gpuSolver && this._device) {
+            await mh.attachDevice(this._device);
+        }
         if (!mh.gpuSolver) return true;
         const cands = this._buildMetaCandidates();
         const axisMetaWords = mh._axisMetaFor(null);
@@ -3528,6 +3689,7 @@ export class QcspSelfTuningController {
         exploreProbe = false,
         innerThriving = false,
         innerStagnation = 0,
+        refutedRate = 0,
         isSingleStep = false
     } = {}) {
         const mh = this.metaHypervisor;
@@ -3561,11 +3723,30 @@ export class QcspSelfTuningController {
             axisMetaWords
         });
 
-        const ranked = cands.map((cand, idx) => ({
-            cand,
-            idx,
-            orderScore: ev.scores[idx] + (innerThriving ? 0 : (mh.rng.nextMod(3) - 1))
-        }));
+        const feat = this.priors.features;
+        const needShear = Boolean(feat.hasStabilityVerifier || feat.collarCount > 0 || refutedRate >= 0.28);
+        const ranked = cands.map((cand, idx) => {
+            const cfg = mh.materialize(cand.choices);
+            let telemetryAlign = 0;
+            if (exploreProbe || innerStagnation >= 3) {
+                if (cfg.wExplore >= 16 && cfg.wExplore <= 28) telemetryAlign += 14;
+                if (cfg.maxBlendNum >= 10) telemetryAlign += 8;
+            } else if (innerThriving && !isSingleStep) {
+                if (cfg.wExplore <= 12) telemetryAlign += 12;
+                if (cfg.wMarginal >= 16) telemetryAlign += 10;
+            }
+            if (!needShear && cfg.wShear === 0) {
+                telemetryAlign += 10;
+            } else if (needShear && cfg.wShear >= 8) {
+                telemetryAlign += 10;
+            }
+            return {
+                cand,
+                cfg,
+                idx,
+                orderScore: ev.scores[idx] + telemetryAlign + (innerThriving ? 0 : (mh.rng.nextMod(3) - 1))
+            };
+        });
         ranked.sort((a, b) => b.orderScore - a.orderScore);
 
         const rejectedOutcomes = [];
@@ -3575,9 +3756,8 @@ export class QcspSelfTuningController {
         let fallbackCert = null;
 
         for (let r = 0; r < ranked.length; r++) {
-            const { cand, idx } = ranked[r];
+            const { cand, cfg, idx } = ranked[r];
             if (exploreProbe && idx === 0 && ranked.length > 1) continue;
-            const cfg = mh.materialize(cand.choices);
             const raw = this.metaSpec.evaluate(cfg, {
                 choices: cand.choices,
                 step: this.metaUpdates,
@@ -3725,6 +3905,12 @@ export class QcspSelfTuningController {
             }
         });
 
+        // Condition Tier-2 64-regime meta-table on the inner solver's live telemetry state
+        const progBand = bestDelta > scaleRef * 0.5 ? 3 : (w.improvedSteps > 0 ? 2 : (normMeanAdv >= -0.2 ? 1 : 0));
+        const stagBand = stagEnd === 0 ? 0 : (stagEnd <= 2 ? 1 : (stagEnd <= 4 ? 2 : 3));
+        const refBand = refutedRate < 0.05 ? 0 : (refutedRate < 0.25 ? 1 : (refutedRate < 0.5 ? 2 : 3));
+        this.metaHypervisor._curRegime = ((progBand & 3) | ((stagBand & 3) << 2) | ((refBand & 3) << 4)) & 63;
+
         this.metaUpdates++;
         this.configHistory.push({
             metaStep: this.metaUpdates,
@@ -3741,6 +3927,7 @@ export class QcspSelfTuningController {
             exploreProbe: Boolean(regimeShifted || (!isSingleStep && stagEnd >= 4)),
             innerThriving,
             innerStagnation: stagEnd,
+            refutedRate,
             isSingleStep
         });
         if (targetHv && nextProp) {
@@ -3764,29 +3951,111 @@ export class QcspSelfTuningController {
         };
     }
 
-    restoreState(state) {
+    restoreState(state, {
+        device = undefined,
+        pinnedAxes = null,
+        callerPinnedAxes = null,
+        pinnedConfig = null
+    } = {}) {
         if (!state || state.format !== 'numerak-qcsp-self-tuner-v1') return this;
+        if (device !== undefined) {
+            this._device = device || null;
+        }
         if (Number.isFinite(state.tuneEvery)) this.tuneEvery = Math.max(1, state.tuneEvery | 0);
         if (Number.isFinite(state.metaUpdates)) this.metaUpdates = state.metaUpdates | 0;
         if (Array.isArray(state.configHistory)) this.configHistory = [...state.configHistory];
-        if (state.priors && typeof state.priors === 'object') {
-            this.priors = state.priors;
-            this.metaSpec = this._buildMetaSpecFromPriors(this.priors);
+
+        const basePriors = (state.priors && typeof state.priors === 'object')
+            ? {
+                ...state.priors,
+                features: { ...(state.priors.features || {}) },
+                unaryPotentials: Array.isArray(state.priors.unaryPotentials)
+                    ? state.priors.unaryPotentials.map((u) => ({ ...u }))
+                    : [],
+                pinnedConfig: { ...(state.priors.pinnedConfig || {}) }
+            }
+            : {
+                ...this.priors,
+                features: { ...(this.priors?.features || {}) },
+                unaryPotentials: [...(this.priors?.unaryPotentials || [])],
+                pinnedConfig: { ...(this.priors?.pinnedConfig || {}) }
+            };
+
+        const savedPinnedConfig = { ...(basePriors.pinnedConfig || {}) };
+        const callerCfg = (pinnedConfig && typeof pinnedConfig === 'object') ? pinnedConfig : {};
+        const explicitPinList = Array.isArray(pinnedAxes) ? pinnedAxes : null;
+        const inferredCallerPins = Array.isArray(callerPinnedAxes)
+            ? callerPinnedAxes
+            : Object.keys(callerCfg).filter(
+                (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(callerCfg[k]))
+            );
+
+        const nextPinnedSet = explicitPinList !== null
+            ? new Set(explicitPinList.filter((k) => QCSP_TUNABLE_SOLVER_AXES.includes(k)))
+            : new Set([
+                ...(basePriors.features?.pinnedAxes || Object.keys(savedPinnedConfig)),
+                ...inferredCallerPins
+            ].filter((k) => QCSP_TUNABLE_SOLVER_AXES.includes(k)));
+
+        const mergedPinnedConfig = {};
+        for (const k of nextPinnedSet) {
+            if (callerCfg[k] !== undefined && Number.isFinite(Number(callerCfg[k]))) {
+                mergedPinnedConfig[k] = Math.trunc(Number(callerCfg[k]));
+            } else if (savedPinnedConfig[k] !== undefined && Number.isFinite(Number(savedPinnedConfig[k]))) {
+                mergedPinnedConfig[k] = Math.trunc(Number(savedPinnedConfig[k]));
+            } else if (this.priors?.pinnedConfig?.[k] !== undefined && Number.isFinite(Number(this.priors.pinnedConfig[k]))) {
+                mergedPinnedConfig[k] = Math.trunc(Number(this.priors.pinnedConfig[k]));
+            }
         }
+
+        basePriors.features.pinnedAxes = [...Object.keys(mergedPinnedConfig)];
+        basePriors.pinnedConfig = mergedPinnedConfig;
+        this.priors = basePriors;
+        this.metaSpec = this._buildMetaSpecFromPriors(this.priors);
+
         if (state.metaHypervisorState) {
+            const expectedCounts = this.metaSpec.axes.map((a) => a.channels.length);
+            const savedCounts = state.metaHypervisorState.axisChannelCounts;
+            const countsMatch = Array.isArray(savedCounts) &&
+                savedCounts.length <= expectedCounts.length &&
+                savedCounts.every((c, i) => c === expectedCounts[i]);
             this.metaHypervisor = GoldenQCSPHypervisor.fromState(state.metaHypervisorState, {
                 axes: this.metaSpec.axes,
                 baseConfig: this.metaSpec.baseConfig,
                 solverConfig: { ...this.metaSpec.solverConfig, selfTune: false },
+                device: this._device,
                 seed: this.seed
             });
+            if (!countsMatch) {
+                this._imprintMetaUnaryPotentials();
+            }
+        } else if (this._device) {
+            this.attachDeviceSync(this._device);
         }
-        if (Array.isArray(state.activeChoices) && state.activeChoices.length === this.metaSpec.axes.length) {
-            const ch = [...state.activeChoices];
-            const cfg = this.metaHypervisor.materialize(ch);
+
+        const rawChoices = Array.isArray(state.activeChoices) && state.activeChoices.length > 0
+            ? state.activeChoices
+            : null;
+        if (rawChoices) {
+            const ch = this.metaSpec.axes.map((ax, i) => {
+                if (ax.channels.length === 1) return 0;
+                if (
+                    Object.prototype.hasOwnProperty.call(savedPinnedConfig, ax.name) &&
+                    !Object.prototype.hasOwnProperty.call(mergedPinnedConfig, ax.name)
+                ) {
+                    return this._nearestChannelChoice(i, savedPinnedConfig[ax.name]);
+                }
+                const rawC = i < rawChoices.length ? (rawChoices[i] | 0) : (this.metaHypervisor._curChoices[i] | 0);
+                return Math.max(0, Math.min(ax.channels.length - 1, rawC));
+            });
+            const cfg = {
+                ...this.metaHypervisor.materialize(ch),
+                ...mergedPinnedConfig
+            };
             const raw = this.metaSpec.evaluate(cfg, { choices: ch, step: this.metaUpdates, phase: 'MetaRestore' });
             const cert = evaluateVerificationOracle(this.metaSpec, ch, cfg, raw, { parityOk: true });
             if (cert.verdict !== KLEENE3.REFUTED) {
+                this.metaHypervisor._curChoices = [...ch];
                 this.activeProposal = {
                     id: this.metaHypervisor._nextProposalId++,
                     choices: ch,
@@ -3801,7 +4070,15 @@ export class QcspSelfTuningController {
                     nicheSignature: raw.nicheSignature
                 };
                 this.activeCert = cert;
+            } else {
+                this._selectInitialConfirmedProposal();
             }
+        } else {
+            this._selectInitialConfirmedProposal();
+        }
+
+        if (this.targetHypervisor && this.activeProposal) {
+            this.targetHypervisor.applySolverConfigPatch(this.activeProposal.config);
         }
         return this;
     }
@@ -3851,6 +4128,7 @@ export function createSelfTuningQcspHypervisor({
         pinnedAxes: inferredPinned,
         pinnedConfig: solverConfig,
         tuneEvery,
+        device,
         seed: (seed ^ 0x5A17) >>> 0
     });
     return new GoldenQCSPHypervisor({
