@@ -1,6 +1,6 @@
 # GoldenProcessSpec & GoldenGame DSL Reference
 
-Canonical specification for the `process` and `game` grammar implemented in [`deep_learning/GoldenProcessSpec.js`](file:///Users/masresha/Downloads/dodecajamma/Numerak/deep_learning/GoldenProcessSpec.js) (`numerak-golden-process-spec-v2` and `numerak-golden-game-spec-v1`).
+Canonical specification for the `process` and `game` grammar implemented in [`GoldenProcessSpec.js`](./GoldenProcessSpec.js) (`numerak-golden-process-spec-v2` and `numerak-golden-game-spec-v1`).
 
 ## 1. Lexical Conventions
 - Line-oriented declarations; trailing `;` is optional.

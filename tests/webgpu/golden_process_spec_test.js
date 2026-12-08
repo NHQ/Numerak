@@ -28,6 +28,12 @@ import {
     KLEENE3,
     LUCAS_25_BIG,
     PHI,
+    POSITIVE_CAPABILITIES,
+    goldenSoftplus,
+    goldenSinh,
+    compileExpression,
+    evalCompiledExprPureGolden,
+    validateSpecPositiveCapabilities,
     parseGoldenProcessDSL,
     solveProcessExactBruteForce,
     solveGameMinimaxExact,
@@ -439,6 +445,48 @@ async function main() {
         `  5-Stage Ontogeny: converged=${convergedPhases}/5, floraNiches=${bot6Summary.stratifiedFlora.length} | ` +
         `Telescopic Zoom: ${s0.toFixed(2)} -> ${sFinal.toFixed(2)}/100 (L2_err=${l2Err.toFixed(4)})\n`
     );
+
+    // S1-B P6 / P8 / P9 / Pure-Golden evaluator & positive capability validator checks
+    assert.ok(goldenSoftplus(0) > 0 && goldenSinh(1) > 0, 'P6: goldenSoftplus and goldenSinh must be positive on non-negative domain');
+    const pureVal = evalCompiledExprPureGolden(compileExpression('(a + 3) * 2 - 1'), { a: 5 });
+    assert.ok(Math.abs(pureVal - 15) < 0.3, `Expected evalCompiledExprPureGolden('(a+3)*2-1', a=5) ~ 15, got ${pureVal}`);
+
+    const p9CutoffGame = parseGoldenProcessDSL(`
+        game CutoffCheckP9 {
+            solver { wPair: 26, wRecourse: 14, wExplore: 16 }
+            state step = 0 domain(0, 10)
+            max_turns 1
+            opponent optimal
+            axis inc linear values(1)
+            let nextStep = step + inc
+            invariant legal_move: nextStep <= 10
+            transition step = nextStep
+            terminal_win: nextStep == 10
+        }
+    `);
+    const p9Minimax = solveGameMinimaxExact(p9CutoffGame);
+    const p9Root = p9Minimax.solveState({ step: 0 }, 1);
+    assert.ok(p9Minimax.inconclusivePositions.length >= 1, 'P9: horizon-limited forward game must record inconclusivePositions');
+    assert.equal(p9Root.horizonCutoff, true, 'P9: 1-ply minimax on step=0->10 must flag horizonCutoff=true');
+    assert.equal(p9Root.status, KLEENE3.INCONCLUSIVE, 'P9: horizon-cutoff minimax must lift status to KLEENE3.INCONCLUSIVE');
+
+    const symBitmaskSpec = parseGoldenProcessDSL(`
+        process SymBitmaskCapCheck {
+            solver { wShear: 10, wRecourse: 10 }
+            axis m0 linear values(1, 2, 4)
+            axis m1 linear values(1, 2, 4)
+            invariant nonzero_xor: bit_xor(m0, m1) <> 0
+            objective bit_xor(m0, m1)
+        }
+    `);
+    const symCapReport = validateSpecPositiveCapabilities(symBitmaskSpec);
+    assert.equal(symCapReport.ok, true, 'validateSpecPositiveCapabilities must return ok=true');
+    assert.ok(
+        symCapReport.required.includes(POSITIVE_CAPABILITIES.SYM_BITMASK),
+        'P8: positive capability report must include SYM_BITMASK'
+    );
+    const symRestrictedReport = validateSpecPositiveCapabilities(symBitmaskSpec, [POSITIVE_CAPABILITIES.CORE_K3]);
+    assert.equal(symRestrictedReport.ok, false, 'P8: omitting SYM_BITMASK from allowedCaps must reject bit_xor spec');
 
     console.log('ALL GOLDEN PROCESS DSL, GAME & ATTRACTOR TESTS PASSED.');
 }

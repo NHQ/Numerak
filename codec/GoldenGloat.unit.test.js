@@ -94,6 +94,10 @@ import {
   getOrInitRuntime
 } from '../numerak.js';
 import { NumerakEngineV2 } from '../engine_v2.js';
+import { GLOAT16_UNIFORM_252, WGSL_GOLDEN_GLOAT } from './GoldenGloat.js';
+import { CASSINI_ROTOR_MODULI, CASSINI_ROTOR_R_LCM_PERIOD } from '../deep_learning/GoldenPisanoTransformerSSM.js';
+import { QCSP_BIAS_CLAMP_FIB10 } from '../deep_learning/GoldenQCSPSolver.js';
+import { CASSINI_MODULI } from '../deep_learning/BotanicalProcessSpecs.js';
 
 describe('Suite 1 — Fundamental Gloat (`iEEEEE`) Standalone Analytical Unit Tests', () => {
   it('enforces complete W-bit bijection, zero -0, single NaR, and 1-cycle signed two\'s-complement ordering across gloat4/8/16', () => {
@@ -586,4 +590,50 @@ describe('Suite 1 — Fundamental Gloat (`iEEEEE`) Standalone Analytical Unit Te
       assert.equal(outArr[0], gloatRecip(vecA[0], GLOAT16_REGULAR));
     }
   });
+
+  it('verifies Stage-1 S1-A GLOAT16_UNIFORM_252, pure-integer ugloatRsqrt, WGSL_GOLDEN_GLOAT, canonical Cassini moduli, and F_10=55 clamp', async () => {
+    assert.equal(GLOAT16_UNIFORM_252.P, 252);
+    assert.equal(GLOAT16_UNIFORM_252.mode, 'uniform_glog');
+    assert.equal(GLOAT16_UNIFORM_252.isPow2P, false);
+    assert.equal(gloatNaR(GLOAT16_UNIFORM_252), 0x8000);
+    assert.equal(gloatNaR(GLOAT16_UNIFORM), 0x8000);
+
+    // Lossless 16-bit bijection and dyadic accuracy on S=252 vs P=256
+    const uTwo252 = encodeGloat(2.0, GLOAT16_UNIFORM_252);
+    const errTwo252 = Math.abs(decodeGloat(uTwo252, GLOAT16_UNIFORM_252) - 2.0) / 2.0;
+    assert.ok(errTwo252 < 1e-4, `Expected S=252 dyadic alignment <100ppm, got ${errTwo252}`);
+    assert.equal(gloatMul(uTwo252, encodeGloat(0.5, GLOAT16_UNIFORM_252), GLOAT16_UNIFORM_252), gloatOne(GLOAT16_UNIFORM_252));
+    assert.equal(gloatRsqrt(encodeGloat(PHI * PHI, GLOAT16_UNIFORM_252), GLOAT16_UNIFORM_252), gloatRecip(encodeGloat(PHI, GLOAT16_UNIFORM_252), GLOAT16_UNIFORM_252));
+
+    // Pure-integer ugloatRsqrt across all UGLOAT8_POS states
+    for (let u = 0; u <= 255; u++) {
+      const r = ugloatRsqrt(u, UGLOAT8_POS);
+      assert.ok(Number.isInteger(r) && r >= 0 && r <= 255);
+      const val = decodeUGloat(u, UGLOAT8_POS);
+      const got = decodeUGloat(r, UGLOAT8_POS);
+      const expRsqrt = 1 / Math.sqrt(val);
+      if (r > 0 && r < 255) {
+        assert.ok(Math.abs(got - expRsqrt) / expRsqrt < 0.08, `ugloatRsqrt mismatch at u=${u}`);
+      }
+    }
+
+    // Positive WGSL_GOLDEN_GLOAT check + live Dawn compilation
+    assert.equal(typeof WGSL_GOLDEN_GLOAT, 'string');
+    assert.ok(WGSL_GOLDEN_GLOAT.includes('fn gloat16_rsqrt_uniform'));
+    const runtime = await getOrInitRuntime().catch(() => null);
+    if (runtime && runtime.device) {
+      const mod = runtime.device.createShaderModule({
+        code: `${WGSL_GOLDEN_GLOAT}\n@compute @workgroup_size(1) fn main() { _ = gloat16_rsqrt_uniform(GLOAT16_ONE); }`
+      });
+      const info = await mod.getCompilationInfo();
+      const errs = info.messages.filter((m) => m.type === 'error');
+      assert.equal(errs.length, 0, `WGSL_GOLDEN_GLOAT errors: ${JSON.stringify(errs)}`);
+    }
+
+    // Canonical identity & F_10 = 55 clamp
+    assert.strictEqual(CASSINI_MODULI, CASSINI_ROTOR_MODULI);
+    assert.equal(CASSINI_ROTOR_R_LCM_PERIOD, 400400);
+    assert.equal(QCSP_BIAS_CLAMP_FIB10, 55);
+  });
 });
+

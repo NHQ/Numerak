@@ -1,16 +1,22 @@
 /**
- * GoldenQCSPSolver: General Pure-Integer GPU-Accelerated Self-Tuning RL QCSP Solver
+ * GoldenQCSPSolver (RF-03): General Pure-Integer GPU-Accelerated Self-Tuning RL QCSP Solver
  * and Drop-In Hypervisor Replacement for Golden Systems.
  *
  * Completely domain-agnostic (zero Go coupling, zero prescribed heuristic rules, zero f32,
  * zero hardware division in WGSL kernels, bit-exact WebGPU / CPU mirror):
- *   1. Universal Discrete Parameter & Control Representation:
- *      - Operates on any discrete multi-axis parameter space (`axes[0..31]`, up to 32 channels/axis),
- *        including numeric hyperparameters, physical/Golden system knobs, network architecture
- *        selectors (`species`), and weight-bank snapshot selectors (`weightBank`).
+ *   1. Universal Discrete Parameter & Control Representation (`compact32` & `extended64`):
+ *      - Operates on `compact32` (`axes[0..31]`, up to 32 channels/axis, `PairKey24`/`SeqKey24`)
+ *        and `extended64` (`axes[0..63]`, up to 64 channels/axis, `PairKey32`/`SeqKey32`,
+ *        auto-enabled whenever `axes.length > 32` or channels `> 32`), including numeric
+ *        hyperparameters, physical/Golden system knobs, network architecture selectors (`species`),
+ *        and weight-bank snapshot selectors (`weightBank`).
  *      - Quantizes live numeric trajectory telemetry `(trend, volatility, stagnation, prevAction)`
  *        into a compact 6-bit regime state (`0..63`) so the controller conditions its policy on
  *        where the optimization trajectory actually is.
+ *      - Bridges role-disjoint pure-Golden neural modules: autoregressive Causal Golden Generator
+ *        (`GoldenCausalTransformerWebGPU` + `GoldenPisanoTransformerSSM`), Bidirectional DCA
+ *        Transformer Encoder (`GoldenBidirectionalTransformerWebGPU`, `N <= 512`), and sparse
+ *        Golden GNN Encoder (`GoldenGraphWebGPU`, `N > 512`).
  *   2. Rich Multi-Scale Action Repertoire (Zero Hardcoded Preference):
  *      - Evaluates structured candidates spanning 8 action classes:
  *          0: `stay`          (hold current point)
@@ -23,30 +29,35 @@
  *          7: `switch_net`    (switch active network species / weight-bank axis)
  *      - All action classes start completely neutral (`0` bias) and are discovered purely through
  *        online self-tuning TD(lambda) RL rewards (no prescribed conclusions).
- *   3. High-Capacity 3-Tier Orthogonal Residual Memory (`591,360` i32 words = `2.26 MB` VRAM):
- *      - Tier 1 (`0..1023`): Base `(axis, channel)` marginal values (`[-64, +64]`).
- *      - Tier 2 (`1024..67071`): Regime-conditioned `(regime, actionClass)` and
- *        `(regime, axis, channel)` orthogonal residuals (`[-48, +48]`).
- *      - Tier 3 (`67072..591359`): `524,288`-slot (`2^19`) collision-free exact-key `[key24<<8 | bias8]`
- *        hash table (4-probe golden multiplicative hash, lossless empty-slot wrap serialization)
- *        storing pairwise `(axisA, chA, axisB, chB, trend)` couplings and `(regime, prevAct, curAct,
- *        domAxis, domCh)` transition sequences as strict orthogonal residuals.
+ *   3. High-Capacity 3-Tier Orthogonal Residual Memory:
+ *      - `compact32` (`591,360` i32 words = `2.26 MB` VRAM): Tier 1 (`0..1023`), Tier 2
+ *        (`1024..67071`), Tier 3 (`67072..591359`, `524,288` x 1-word `[key24<<8 | bias8]` slots).
+ *      - `extended64` (`1,315,328` i32 words = `5.02 MB` VRAM): Tier 1 (`0..4095`), Tier 2
+ *        (`4096..266751`), Tier 3 (`266752..1315327`, `524,288` x 2-word `[key32, epoch16<<8|bias8]` slots).
+ *      - Tier 3 exact-key hash table uses registered `@pg4 PRNG_HASH` 4-probe Knuth golden
+ *        multiplicative hashing (`2654435761 = 0x9E3779B1`), `@pg4 CODEC_PACK` `PairKey`/`SeqKey`
+ *        bitfields, and Fibonacci `F_10 = 55` bias clamping (`[-55, +55]`, compatible with legacy `-48` exclusions).
  *   4. Parallel GPU 2-Ply Adversarial Recourse Lookahead (`qcsp_general_eval` WGSL):
  *      - Scores `B` candidates in parallel on WebGPU, combining immediate Tier 1+2+3 value,
- *        2-ply adversarial regime-shift recourse lookahead (testing whether the controller can
- *        recover via reversal/jump/switch if the environment flips next step), Conway-style swing,
- *        and pure-integer LUT novelty bonus.
+ *        2-ply adversarial regime-shift recourse lookahead, periodic `S^1` / linear spatial
+ *        coordinate-shear Lyapunov recourse, Conway-style swing, and pure-integer LUT novelty bonus.
  *   5. Non-Stationary Self-Tuning RL (Surprise-Gated Plasticity + Multi-Step Eligibility Traces):
- *      - Uses 4-step discounted eligibility traces (`gamma = 12/16`) so "sink-to-climb" reversals
- *        and dramatic jumps receive delayed credit when they unlock downstream breakthroughs.
- *      - Tracks pure-integer TD surprise (`|tdErr|` EMA) to automatically accelerate plasticity
- *        and reopen exploration whenever a non-stationary system shifts or reverses.
+ *      - Uses 4-step discounted eligibility traces (`gamma = 12/16`) and pure-integer TD surprise
+ *        (`|tdErr|` EMA) to gate plasticity and reopen exploration under regime shifts.
  */
 
 import { GoldenIntRNG } from './GoldenCSP.js';
+import {
+    SUB252_PER_NAT,
+    BETA_2_5_SUB252,
+    buildFibonacciBandBounds
+} from './GoldenBooleanLogic.js';
 
+export { SUB252_PER_NAT, BETA_2_5_SUB252, buildFibonacciBandBounds };
 export const GOLDEN_QCSP_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-v1';
 export const GOLDEN_QCSP_EXT_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-ext64-v1';
+export const QCSP_BIAS_CLAMP_FIB10 = 55; // Fibonacci F_10 = 55 Tier-3 bias clamp [-55, +55] (RF-03)
+export const KNUTH_GOLDEN_HASH_32 = 2654435761; // 0x9E3779B1: nearest prime to 2^32 / phi (PG-4 PRNG_HASH)
 
 // Compact 32-axis x 32-channel layout (2.26 MB VRAM, 1-word Tier-3 packed [key24<<8 | bias8])
 export const QCSP_GEN_MAX_AXES = 32;
@@ -173,6 +184,7 @@ export function isPeriodicAxisSpec(ax) {
  *   bits 0..6 : channelCount (1..64)
  *   bit  8    : isPeriodic (1 = S1 cyclic wrap, 0 = linear box clamp)
  *   bit  9    : isMovable  (1 = subject to spatial coordinate-shear perturbation)
+ * @pg4 CODEC_PACK
  */
 export function packAxisMetaWords(axes, numAxes = null, fixedSpeciesIdx = null, maxChFallback = 32) {
     const meta = new Uint32Array(QCSP_GEN_EXT_MAX_AXES);
@@ -198,6 +210,7 @@ export function packAxisMetaWords(axes, numAxes = null, fixedSpeciesIdx = null, 
 
 // ---------------------------------------------------------------------------
 // 1. Pure-Integer Exact 24-Bit & 32-Bit Key Encoders & Collision-Free Hash Helpers
+//    Registered PG-4 CODEC_PACK (bitfield packing) & PRNG_HASH (Knuth 0x9E3779B1) primitives.
 // ---------------------------------------------------------------------------
 
 /**
@@ -209,6 +222,7 @@ export function packAxisMetaWords(axes, numAxes = null, fixedSpeciesIdx = null, 
  *   bits 16..20: c2 (0..31)
  *   bits 21..22: trend2 (0..3)
  *   bit 23    : 0 (pair tag)
+ * @pg4 CODEC_PACK PairKey24
  */
 export function encodePairKey24(a1, c1, a2, c2, trend2) {
     let p1 = a1 & 31;
@@ -231,6 +245,7 @@ export function encodePairKey24(a1, c1, a2, c2, trend2) {
  *   bits 14..16: prevAct (0..7)
  *   bits 17..22: regime6 (0..63)
  *   bit 23    : 1 (transition tag)
+ * @pg4 CODEC_PACK SeqKey24
  */
 export function encodeSeqKey24(regime6, prevAct, curAct, domAxis, domCh) {
     return (
@@ -252,6 +267,7 @@ export function encodeSeqKey24(regime6, prevAct, curAct, domAxis, domCh) {
  *   bits 19..24: c2 (0..63)
  *   bits 25..26: trend2 (0..3)
  *   bit 30     : 0 (pair tag)
+ * @pg4 CODEC_PACK PairKey32
  */
 export function encodePairKey32(a1, c1, a2, c2, trend2) {
     let p1 = a1 & 63;
@@ -274,6 +290,7 @@ export function encodePairKey32(a1, c1, a2, c2, trend2) {
  *   bits 16..18: prevAct (0..7)
  *   bits 19..24: regime6 (0..63)
  *   bit 30     : 1 (transition tag, 0x40000001)
+ * @pg4 CODEC_PACK SeqKey32
  */
 export function encodeSeqKey32(regime6, prevAct, curAct, domAxis, domCh) {
     return (
@@ -287,11 +304,24 @@ export function encodeSeqKey32(regime6, prevAct, curAct, domAxis, domCh) {
 }
 
 /**
+ * Pure-integer Fibonacci `F_10 = 55` bias clamp `[-55, +55]` (RF-03).
+ */
+function clampHashBiasFib10(bias) {
+    const raw = bias | 0;
+    return raw < -QCSP_BIAS_CLAMP_FIB10
+        ? -QCSP_BIAS_CLAMP_FIB10
+        : raw > QCSP_BIAS_CLAMP_FIB10
+            ? QCSP_BIAS_CLAMP_FIB10
+            : raw;
+}
+
+/**
  * Bit-exact 4-probe golden-hash lookup in Tier 3 (`QCSP_GEN_HASH_SIZE` = 524,288 slots, compact32).
+ * @pg4 PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
 export function lookupGeneralHashBiasJS(table, key24) {
     if (key24 === 0 || !table || table.length < QCSP_GEN_TABLE_WORDS) return 0;
-    const h0 = (Math.imul(key24, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    const h0 = (Math.imul(key24, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK;
     for (let pr = 0; pr < 4; pr++) {
         const ent = table[QCSP_GEN_OFF_HASH + ((h0 + pr) & QCSP_GEN_HASH_MASK)] >>> 0;
         if (ent === 0) break;
@@ -304,14 +334,16 @@ export function lookupGeneralHashBiasJS(table, key24) {
 
 /**
  * Inserts or updates a single `(key24, bias)` entry inside the 4-probe compact32 hash table,
+ * clamping `bias` to `[-55, +55]` (`F_10 = 55`, preserving legacy `-48` exclusions),
  * with R-C1 neutral tombstone (`bias == 0`, low byte `128`) reclamation so probe chains never break
  * and dead slots are recycled cleanly without key drops.
+ * @pg4 CODEC_PACK PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
 export function upsertGeneralHashEntryJS(table, key24, bias) {
     const k = key24 >>> 0;
-    const b = Math.max(-48, Math.min(48, bias | 0));
+    const b = clampHashBiasFib10(bias);
     if (k === 0) return false;
-    const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK;
     const packed = b === 0 ? 0 : ((((k & 0xFFFFFF) << 8) | ((b + 128) & 255)) | 0);
     let firstTombIdx = -1;
     for (let pr = 0; pr < 4; pr++) {
@@ -345,11 +377,12 @@ export function upsertGeneralHashEntryJS(table, key24, bias) {
 
 /**
  * Bit-exact 4-probe golden-hash lookup in extended64 Tier 3 (`524,288` x 2-word `[key32, meta32]` slots).
+ * @pg4 PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
 export function lookupExtendedHashBiasJS(table, key32) {
     const k = key32 >>> 0;
     if (k === 0 || !table || table.length < QCSP_GEN_EXT_TABLE_WORDS) return 0;
-    const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK;
     for (let pr = 0; pr < 4; pr++) {
         const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
         const kEnt = table[idx] >>> 0;
@@ -362,15 +395,17 @@ export function lookupExtendedHashBiasJS(table, key32) {
 }
 
 /**
- * Inserts or updates a `(key32, bias)` entry in extended64 2-word Tier-3 hash with R-C1 epoch-tagged
+ * Inserts or updates a `(key32, bias)` entry in extended64 2-word Tier-3 hash, clamping `bias`
+ * to `[-55, +55]` (`F_10 = 55`, preserving legacy `-48` exclusions), with R-C1 epoch-tagged
  * tombstone recycling (`meta = ((epoch & 0xFFFF) << 8) | ((bias + 128) & 255)`).
+ * @pg4 CODEC_PACK PRNG_HASH Knuth golden multiplicative hash 2654435761 (0x9E3779B1)
  */
 export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1) {
     const k = key32 >>> 0;
-    const b = Math.max(-48, Math.min(48, bias | 0));
+    const b = clampHashBiasFib10(bias);
     if (k === 0) return false;
     const ep = (epoch & 0xFFFF) >>> 0;
-    const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+    const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK;
     const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
     let firstTombIdx = -1;
     for (let pr = 0; pr < 4; pr++) {
@@ -405,6 +440,7 @@ export function upsertExtendedHashEntryJS(table, key32, bias, epoch = 1) {
 
 /**
  * Lossless empty-slot-anchored sparse encoder for Tier 3 hash table (zero split wrap clusters).
+ * @pg4 CODEC_PACK
  */
 export function encodeGeneralHashSparse(table) {
     const entries = [];
@@ -549,6 +585,7 @@ export function computeExtendedQcspChecksum(table) {
  *   bits 0..1: trend (0=falling, 1=flat, 2=rising, 3=breakthrough)
  *   bits 2..3: volatility (0=calm, 1=moderate, 2=oscillating, 3=spike/collapse)
  *   bits 4..5: stagnation (0=fresh, 1=mild, 2=plateau, 3=deep_stagnation)
+ * @pg4 CODEC_PACK
  */
 export function encodeTrajectoryRegime6(trend2, vol2, stag2) {
     return ((trend2 & 3) | ((vol2 & 3) << 2) | ((stag2 & 3) << 4)) & 63;
@@ -578,29 +615,34 @@ export function flipAdversarialRegime6(regime6) {
 function buildGeneralQcspWGSL(extended = false) {
     const L = getQcspLayoutSpec(extended);
     const encodePairFn = extended
-        ? `fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
+        ? `// [PG-4: CODEC_PACK] Canonical 32-bit PairKey32 bitfield encoder (extended64)
+fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
     return 1u | ((a1 & 63u) << 1u) | ((c1 & 63u) << 7u)
          | ((a2 & 63u) << 13u) | ((c2 & 63u) << 19u) | ((trend2 & 3u) << 25u);
 }`
-        : `fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
+        : `// [PG-4: CODEC_PACK] Canonical 24-bit PairKey24 bitfield encoder (compact32)
+fn encode_pair_key(a1: u32, c1: u32, a2: u32, c2: u32, trend2: u32) -> u32 {
     return 1u | ((a1 & 31u) << 1u) | ((c1 & 31u) << 6u)
          | ((a2 & 31u) << 11u) | ((c2 & 31u) << 16u) | ((trend2 & 3u) << 21u);
 }`;
 
     const encodeSeqFn = extended
-        ? `fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
+        ? `// [PG-4: CODEC_PACK] Canonical 32-bit SeqKey32 transition bitfield encoder (extended64)
+fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
     return 0x40000001u | ((dom_ch & 63u) << 1u) | ((dom_axis & 63u) << 7u)
          | ((cur_act & 7u) << 13u) | ((prev_act & 7u) << 16u) | ((regime6 & 63u) << 19u);
 }`
-        : `fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
+        : `// [PG-4: CODEC_PACK] Canonical 24-bit SeqKey24 transition bitfield encoder (compact32)
+fn encode_seq_key(regime6: u32, prev_act: u32, cur_act: u32, dom_axis: u32, dom_ch: u32) -> u32 {
     return 0x800001u | ((dom_ch & 31u) << 1u) | ((dom_axis & 31u) << 6u)
          | ((cur_act & 7u) << 11u) | ((prev_act & 7u) << 14u) | ((regime6 & 63u) << 17u);
 }`;
 
     const lookupFn = extended
-        ? `fn lookup_hash_bias(key: u32) -> i32 {
+        ? `// [PG-4: PRNG_HASH] 4-probe Knuth golden multiplicative hash (2654435761u = 0x9E3779B1, extended64)
+fn lookup_hash_bias(key: u32) -> i32 {
     if (key == 0u) { return 0; }
-    let h0: u32 = ((key * 2654435761u) >> 13u) & HASH_MASK;
+    let h0: u32 = ((key * ${KNUTH_GOLDEN_HASH_32}u) >> 13u) & HASH_MASK;
     for (var pr: u32 = 0u; pr < 4u; pr++) {
         let idx = OFF_HASH + (((h0 + pr) & HASH_MASK) << 1u);
         let k_ent = bitcast<u32>(qcsp_tbl[idx]);
@@ -611,9 +653,10 @@ function buildGeneralQcspWGSL(extended = false) {
     }
     return 0;
 }`
-        : `fn lookup_hash_bias(key: u32) -> i32 {
+        : `// [PG-4: PRNG_HASH] 4-probe Knuth golden multiplicative hash (2654435761u = 0x9E3779B1, compact32)
+fn lookup_hash_bias(key: u32) -> i32 {
     if (key == 0u) { return 0; }
-    let h0: u32 = ((key * 2654435761u) >> 13u) & HASH_MASK;
+    let h0: u32 = ((key * ${KNUTH_GOLDEN_HASH_32}u) >> 13u) & HASH_MASK;
     for (var pr: u32 = 0u; pr < 4u; pr++) {
         let ent = bitcast<u32>(qcsp_tbl[OFF_HASH + ((h0 + pr) & HASH_MASK)]);
         if (ent == 0u) { break; }
@@ -688,6 +731,7 @@ fn novelty_lut(v: u32) -> i32 {
     }
 }
 
+// [PG-4: CODEC_PACK] Unpack axis descriptor from packed vec4<u32> uniform lane
 fn get_axis_meta(a: u32) -> u32 {
     let v = P.axis_meta[a >> 2u];
     switch (a & 3u) {
@@ -1459,6 +1503,41 @@ export class GoldenQCSPHypervisor {
     }
 
     /**
+     * Injects quantized integer neural marginal priors (from Bidirectional Graph/DCA encoder)
+     * directly into `this.table` (`OFF_MARGINAL`) clamped to `[-55, +55]` (`F_10`),
+     * marking the shared GPU buffer dirty so the next WebGPU dispatch sees them immediately.
+     */
+    injectNeuralMarginalPriors(axisChannelPriors, { blendNum = 1, blendDen = 1, clampLimit = QCSP_BIAS_CLAMP_FIB10 } = {}) {
+        const L = this.layout;
+        const P = Math.min(this.axes.length, Array.isArray(axisChannelPriors) ? axisChannelPriors.length : 0);
+        const safeDen = Math.max(1, blendDen | 0);
+        const cap = Math.min(QCSP_BIAS_CLAMP_FIB10, Math.max(1, clampLimit | 0));
+        let touched = 0;
+        let maxAbsApplied = 0;
+
+        for (let a = 0; a < P; a++) {
+            const C = this.axes[a].channels.length;
+            const row = axisChannelPriors[a];
+            if (!row) continue;
+            const rowLen = Math.min(C, row.length);
+            for (let c = 0; c < rowLen; c++) {
+                const rawPrior = Math.trunc(Number(row[c]) || 0);
+                const scaled = Math.trunc((rawPrior * (blendNum | 0)) / safeDen);
+                const slot = L.offMarginal + a * L.maxChannels + c;
+                const nextVal = Math.max(-cap, Math.min(cap, this.table[slot] + scaled));
+                this.table[slot] = nextVal;
+                const absV = Math.abs(nextVal);
+                if (absV > maxAbsApplied) maxAbsApplied = absV;
+                touched += 1;
+            }
+        }
+        if (this.gpuSolver) {
+            this.gpuSolver._tableDirty = true;
+        }
+        return { touched, maxAbsApplied };
+    }
+
+    /**
      * Registers or updates a live tandem weight bank / model snapshot so the QCSP can
      * track performance across multiple weight banks and decide when to switch or restore.
      */
@@ -1946,6 +2025,85 @@ export class GoldenQCSPHypervisor {
         return cands;
     }
 
+    /**
+     * Generates pure-integer conflict-directed single-axis sweeps and dihedral swaps
+     * targeting axes currently participating in hard constraint collisions.
+     */
+    generateConflictDirectedCandidates({
+        conflictedAxes = [],
+        anchorChoices = null,
+        fixedSpeciesIdx = null,
+        targetCount = 48
+    } = {}) {
+        const L = this.layout;
+        const base = Array.isArray(anchorChoices) && anchorChoices.length === this.axes.length
+            ? this._clampChoices(anchorChoices, fixedSpeciesIdx)
+            : this._clampChoices(this._curChoices, fixedSpeciesIdx);
+        const cands = [];
+        const seen = new Set([base.join(',')]);
+
+        const pushConfCand = (choices, actionClass, domAxisOverride = null) => {
+            if (cands.length >= targetCount) return false;
+            const ch = this._clampChoices(choices, fixedSpeciesIdx);
+            const key = ch.join(',');
+            if (seen.has(key)) return false;
+            seen.add(key);
+            const diff = this._findDominantDiff(base, ch);
+            const domAxis = domAxisOverride !== null ? domAxisOverride : diff.domAxis;
+            cands.push({
+                choices: ch,
+                actionClass,
+                strategy: QCSP_ACTION_NAMES[actionClass] || 'local_step',
+                domAxis,
+                domCh: ch[domAxis] | 0,
+                dist: diff.dist,
+                visits: this._visitCountFor(ch),
+                altRecourseAct: QCSP_ACTION_DRAMATIC_JUMP
+            });
+            return true;
+        };
+
+        const activeAxes = (Array.isArray(conflictedAxes) && conflictedAxes.length > 0
+            ? conflictedAxes
+            : this.axes.map((_, i) => i)
+        ).filter((p) => {
+            const ax = this.axes[p];
+            return ax && ax.channels.length > 1 && ax.locked !== true && !(p === 0 && fixedSpeciesIdx !== null);
+        });
+
+        for (let ai = 0; ai < activeAxes.length && cands.length < targetCount; ai++) {
+            const p = activeAxes[ai];
+            const C = this.axes[p].channels.length;
+            const scoredChannels = [];
+            for (let c = 0; c < C; c++) {
+                if (c === base[p]) continue;
+                scoredChannels.push({ c, bias: this.table[L.offMarginal + p * L.maxChannels + c] | 0 });
+            }
+            scoredChannels.sort((a, b) => b.bias - a.bias);
+            const limit = Math.min(scoredChannels.length, 6);
+            for (let k = 0; k < limit; k++) {
+                const nxt = [...base];
+                nxt[p] = scoredChannels[k].c;
+                pushConfCand(nxt, QCSP_ACTION_LOCAL_STEP, p);
+            }
+        }
+
+        for (let i = 0; i < activeAxes.length && cands.length < targetCount; i++) {
+            const p1 = activeAxes[i];
+            const C1 = this.axes[p1].channels.length;
+            for (let j = i + 1; j < activeAxes.length && cands.length < targetCount; j++) {
+                const p2 = activeAxes[j];
+                if (this.axes[p2].channels.length !== C1 || base[p1] === base[p2]) continue;
+                const sw = [...base];
+                sw[p1] = base[p2];
+                sw[p2] = base[p1];
+                pushConfCand(sw, QCSP_ACTION_LOCAL_MULTI, p1);
+            }
+        }
+
+        return cands;
+    }
+
     _selectMetaProfile() {
         // Pure-integer UCB over the 4 self-tuning meta profiles (zero fixed rules)
         let bestIdx = 0;
@@ -2250,14 +2408,14 @@ export class GoldenQCSPHypervisor {
 
     _upsertHashTracked(key, bias) {
         const k = key >>> 0;
-        const b = Math.max(-48, Math.min(48, bias | 0));
+        const b = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, bias | 0));
         if (k === 0) return false;
         const tbl = this.table;
-        const h0 = (Math.imul(k, 2654435761) >>> 13) & QCSP_GEN_HASH_MASK;
+        const h0 = (Math.imul(k, KNUTH_GOLDEN_HASH_32) >>> 13) & QCSP_GEN_HASH_MASK; // @pg4 PRNG_HASH
 
         if (this.extended) {
             const ep = (this._hashEpoch & 0xFFFF) >>> 0;
-            const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0;
+            const metaWord = (((ep << 8) | ((b + 128) & 255)) >>> 0) | 0; // @pg4 CODEC_PACK
             let firstTombIdx = -1;
             for (let pr = 0; pr < 4; pr++) {
                 const idx = QCSP_GEN_EXT_OFF_HASH + (((h0 + pr) & QCSP_GEN_HASH_MASK) << 1);
@@ -2296,7 +2454,7 @@ export class GoldenQCSPHypervisor {
             return false;
         }
 
-        const packed = b === 0 ? 0 : ((((k & 0xFFFFFF) << 8) | ((b + 128) & 255)) | 0);
+        const packed = b === 0 ? 0 : ((((k & 0xFFFFFF) << 8) | ((b + 128) & 255)) | 0); // @pg4 CODEC_PACK
         let firstTombIdx = -1;
         for (let pr = 0; pr < 4; pr++) {
             const idx = QCSP_GEN_OFF_HASH + ((h0 + pr) & QCSP_GEN_HASH_MASK);
@@ -2365,24 +2523,24 @@ export class GoldenQCSPHypervisor {
         }
         const margAvg = Math.trunc(margSum / Math.max(1, P));
 
-        // 2. Tier 2: Regime-Conditioned Action-Class & Axis-Channel Orthogonal Residuals
+        // 2. Tier 2: Regime-Conditioned Action-Class & Axis-Channel Orthogonal Residuals (F_10 = 55 clamp)
         const actIdx = L.offActRegime + reg * 8 + act;
-        const actTarget = Math.max(-48, Math.min(48, targetReward - (margAvg >> 1)));
-        tbl[actIdx] = emaStep(tbl[actIdx] | 0, actTarget, 48);
+        const actTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - (margAvg >> 1)));
+        tbl[actIdx] = emaStep(tbl[actIdx] | 0, actTarget, QCSP_BIAS_CLAMP_FIB10);
 
         for (let a = 0; a < P; a++) {
             const ch = (chs[a] ?? 0) & L.chMask;
             const mVal = tbl[L.offMarginal + a * L.maxChannels + ch] | 0;
             const rIdx = regOff + a * L.maxChannels + ch;
-            const resTarget = Math.max(-48, Math.min(48, targetReward - mVal));
-            tbl[rIdx] = emaStep(tbl[rIdx] | 0, resTarget, 48);
+            const resTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - mVal));
+            tbl[rIdx] = emaStep(tbl[rIdx] | 0, resTarget, QCSP_BIAS_CLAMP_FIB10);
         }
 
-        // 3. Tier 3: Exact-Key Pairwise & Action-Sequence Orthogonal Residuals
+        // 3. Tier 3: Exact-Key Pairwise & Action-Sequence Orthogonal Residuals (F_10 = 55 clamp)
         const seqK = encSeq(reg, prevAct, act, tr.domAxis & L.axisMask, tr.domCh & L.chMask);
         const prevSeq = lookHash(tbl, seqK);
-        const seqTarget = Math.max(-48, Math.min(48, targetReward - (tbl[actIdx] | 0)));
-        this._upsertHashTracked(seqK, emaStep(prevSeq, seqTarget, 48));
+        const seqTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - (tbl[actIdx] | 0)));
+        this._upsertHashTracked(seqK, emaStep(prevSeq, seqTarget, QCSP_BIAS_CLAMP_FIB10));
 
         for (let a1 = 0; a1 < pLim; a1++) {
             const c1 = (chs[a1] ?? 0) & L.chMask;
@@ -2392,8 +2550,8 @@ export class GoldenQCSPHypervisor {
                 const m2 = tbl[L.offMarginal + a2 * L.maxChannels + c2] | 0;
                 const pk = encPair(a1, c1, a2, c2, trend);
                 const prevP = lookHash(tbl, pk);
-                const pairTarget = Math.max(-48, Math.min(48, targetReward - ((m1 + m2) >> 1)));
-                this._upsertHashTracked(pk, emaStep(prevP, pairTarget, 48));
+                const pairTarget = Math.max(-QCSP_BIAS_CLAMP_FIB10, Math.min(QCSP_BIAS_CLAMP_FIB10, targetReward - ((m1 + m2) >> 1)));
+                this._upsertHashTracked(pk, emaStep(prevP, pairTarget, QCSP_BIAS_CLAMP_FIB10));
             }
         }
     }

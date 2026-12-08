@@ -53,7 +53,7 @@ export const DEFAULT_BIDIR_TF_CONFIG = {
     enableAuxHead: true,   // Per-node dense auxiliary target head (e.g. ownership/marginals)
     dirtySlots: 8,         // 2..16 Fibonacci limbs per Dirty-Dorf cell
     maxWeightOrd: 11,      // Max Fibonacci ordinal (F_11 = 89; rich integer range up to 8*89 = 712)
-    actCap: 512,           // Symmetric activation clamp matching Zero-Mean LayerNorm scale
+    actCap: 610,           // Fibonacci F_15 symmetric activation clamp matching Zero-Mean LayerNorm scale
     attnTau: 34,           // Golden phi-exponential attention temperature (F_9 = 34)
     polMargin: 233,        // Legal-move ranking margin (F_13 = 233)
     valWeight: 2,          // Value gradient multiplier
@@ -65,6 +65,7 @@ export const DEFAULT_BIDIR_TF_CONFIG = {
     stepCapHead: 3,        // Max Dirty-Dorf ordinal jump on heads
     stepCapBody: 3,        // Max Dirty-Dorf ordinal jump on body
     stepCapIn: 3,          // Max Dirty-Dorf ordinal jump on encoder
+    mulMode: 'i32_mac',    // 'i32_mac' | 'gloat16_uniform' (Pure-Golden GLOAT16_UNIFORM_252 scaling)
     batchSize: 32,
     maxEvalChunk: 128,
     seed: 1597
@@ -949,9 +950,11 @@ fn grn_qkv_fwd(
         workgroupBarrier();
     }
     if (tid == 0u) {
-        wg_s[18] = glog_q12(u32(max(16, wg_r0[0] >> P.proj_shift)));
-        wg_s[19] = glog_q12(u32(max(16, wg_r1[0] >> P.proj_shift)));
-        wg_s[20] = glog_q12(u32(max(16, wg_r2[0] >> P.proj_shift)));
+        let floor_q12: i32 = 4 * GLOG_Q12_TWO; // glog_q12(16)
+        let sh_q12: i32 = i32(P.proj_shift) * GLOG_Q12_TWO;
+        wg_s[18] = max(floor_q12, glog_q12(u32(max(1, wg_r0[0]))) - sh_q12);
+        wg_s[19] = max(floor_q12, glog_q12(u32(max(1, wg_r1[0]))) - sh_q12);
+        wg_s[20] = max(floor_q12, glog_q12(u32(max(1, wg_r2[0]))) - sh_q12);
     }
     workgroupBarrier();
     let gm_q = wg_s[18];
@@ -2045,7 +2048,7 @@ fn pool_and_heads_fwd(
             acc_val += w_val[wva + d] * va + w_val[wvm + d] * vm;
         }
         let pass_logit = (acc_pass >> pass_sh) + w_val[off_b_pass()];
-        let val_pred = clamp((acc_val >> val_sh) + w_val[off_b_val()], -1024, 1024);
+        let val_pred = clamp((acc_val >> val_sh) + w_val[off_b_val()], -987, 987);
         act_buf[pol_s + N] = pass_logit;
         act_buf[P.off_val_out + s] = val_pred;
 
@@ -3652,11 +3655,18 @@ export class GoldenBidirectionalTransformerWebGPU {
         if (total === 0) return { trainMs: 0, steps: 0 };
 
         const totalEpochs = Math.max(1, options.totalEpochs ?? 10);
-        const annealBoost = epoch > Math.floor(totalEpochs * 0.7) ? 2 : 0;
-        const divHead = Math.max(1, (cfg.lrMultHead ?? Math.max(2, (cfg.gradDivHeadOrd | 0) - 11)) + annealBoost);
-        const divAttn = Math.max(2, (cfg.lrMultAttn ?? Math.max(8, (cfg.gradDivAttnOrd | 0) - 4)) + annealBoost * 2);
-        const divFfn = Math.max(2, (cfg.lrMultFfn ?? Math.max(6, (cfg.gradDivFfnOrd | 0) - 7)) + annealBoost * 2);
-        const divIn = Math.max(2, (cfg.lrMultIn ?? Math.max(6, (cfg.gradDivInOrd | 0) - 7)) + annealBoost * 2);
+        const third1 = Math.max(1, Math.floor(totalEpochs / 3));
+        const third2 = Math.max(2, Math.floor((totalEpochs * 2) / 3));
+        const coolStage = epoch > third2 ? 2 : (epoch > third1 ? 1 : 0);
+        const baseHead = cfg.lrMultHead ?? Math.max(2, (cfg.gradDivHeadOrd | 0) - 11);
+        const baseAttn = cfg.lrMultAttn ?? Math.max(8, (cfg.gradDivAttnOrd | 0) - 4);
+        const baseFfn = cfg.lrMultFfn ?? Math.max(6, (cfg.gradDivFfnOrd | 0) - 7);
+        const baseIn = cfg.lrMultIn ?? Math.max(6, (cfg.gradDivInOrd | 0) - 7);
+        const divHead = Math.max(1, baseHead + coolStage * 2);
+        const bodyBoost = coolStage === 2 ? 2 : 0;
+        const divAttn = Math.max(2, baseAttn + (baseAttn <= 8 ? bodyBoost : 0));
+        const divFfn = Math.max(2, baseFfn + (baseFfn <= 8 ? bodyBoost : 0));
+        const divIn = Math.max(2, baseIn + (baseIn <= 8 ? bodyBoost : 0));
         const capHead = cfg.stepCapHead | 0;
         const capBody = cfg.stepCapBody | 0;
         const capIn = cfg.stepCapIn | 0;
@@ -4297,9 +4307,11 @@ export class GoldenBidirectionalTransformerCPUInference {
                         absK += Math.abs(ck);
                         absV += Math.abs(cv);
                     }
-                    const gMadQ = glogQ12JS(Math.max(16, absQ >> this.projShift));
-                    const gMadK = glogQ12JS(Math.max(16, absK >> this.projShift));
-                    const gMadV = glogQ12JS(Math.max(16, absV >> this.projShift));
+                    const floorQ12 = 4 * 5900;
+                    const shQ12 = this.projShift * 5900;
+                    const gMadQ = Math.max(floorQ12, glogQ12JS(Math.max(1, absQ)) - shQ12);
+                    const gMadK = Math.max(floorQ12, glogQ12JS(Math.max(1, absK)) - shQ12);
+                    const gMadV = Math.max(floorQ12, glogQ12JS(Math.max(1, absV)) - shQ12);
                     for (let d = 0; d < D; d++) {
                         xq[nOff + d] = clampAct(glogDivShlI32PreJS(xq[nOff + d], 6, gMadQ));
                         xk[nOff + d] = clampAct(glogDivShlI32PreJS(xk[nOff + d], 6, gMadK));
@@ -4632,7 +4644,7 @@ export class GoldenBidirectionalTransformerCPUInference {
             accVal += w[wValAvg + d] * pAvg[d] + w[wValMax + d] * vm;
         }
         polLogits[N] = (accPass >> passSh) + bPass;
-        const valPred = Math.max(-1024, Math.min(1024, (accVal >> valSh) + bVal));
+        const valPred = Math.max(-987, Math.min(987, (accVal >> valSh) + bVal));
 
         return { polLogits, valPred, auxPreds };
     }

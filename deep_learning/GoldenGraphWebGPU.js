@@ -21,7 +21,7 @@ import { WGSL_MWN_GOLDEN_ARITH } from '../engine/wgsl_libs/mwn_golden_arith.js';
 
 export const DEFAULT_GNN_CONFIG = {
     hiddenDim: 64,         // Channel width D (fixed 64 to align with @workgroup_size(64))
-    numHops: 4,            // Message-passing pondering hops (1..6)
+    numHops: 4,            // Message-passing pondering hops (1..8)
     weightTied: false,     // true = shared recurrent pondering weights across all hops
     numNodeFeatures: 16,   // Binary node feature count F_in (<= 32)
     dirtySlots: 8,         // 2..16 Fibonacci limbs per Dirty Dorf cell
@@ -35,6 +35,7 @@ export const DEFAULT_GNN_CONFIG = {
     stepCapHead: 3,        // Max Dirty Dorf step ordinal on heads
     stepCapMp: 3,          // Max Dirty Dorf step ordinal on MP hops
     stepCapIn: 3,          // Max Dirty Dorf step ordinal on encoder
+    mulMode: 'i32_mac',    // 'i32_mac' | 'gloat16_uniform' (Pure-Golden GLOAT16_UNIFORM_252 scaling)
     seed: 1597
 };
 
@@ -1875,6 +1876,7 @@ export class GoldenGraphWebGPUEngine {
 }
 
 export const GOLDEN_GNN_CHECKPOINT_FORMAT = 'numerak-golden-go-gnn-v1';
+export const GOLDEN_GNN_CHECKPOINT_V2_FORMAT = 'numerak-golden-gnn-v2';
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LOOKUP = (() => {
@@ -1963,7 +1965,7 @@ export function computeWeightChecksum(wPacked, wVal) {
 }
 
 export function decodeCheckpointWeights(checkpoint) {
-    if (!checkpoint || checkpoint.format !== GOLDEN_GNN_CHECKPOINT_FORMAT) {
+    if (!checkpoint || (checkpoint.format !== GOLDEN_GNN_CHECKPOINT_FORMAT && checkpoint.format !== GOLDEN_GNN_CHECKPOINT_V2_FORMAT)) {
         throw new Error(`Unsupported Golden GNN checkpoint format: ${checkpoint?.format}`);
     }
     const arch = checkpoint.architecture;

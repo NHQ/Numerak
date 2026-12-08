@@ -58,7 +58,7 @@ function indexToPath(heapIndex) {
   const chars = [];
   while (idx > 1) {
     chars.push((idx & 1) === 1 ? 'R' : 'L');
-    idx = Math.floor(idx / 2);
+    idx = idx >>> 1; // @pg4 CODEC_PACK: binary heap parent index
   }
   return chars.reverse().join('');
 }
@@ -75,11 +75,11 @@ export function superductAST(ast, { targetMaxDepth = 0 } = {}) {
     .filter((idx) => idx > 1)
     .sort((a, b) => b - a);
 
-  const parentCandidates = new Set(indices.map((idx) => Math.floor(idx / 2)));
+  const parentCandidates = new Set(indices.map((idx) => idx >>> 1)); // @pg4 CODEC_PACK: parent index
   const sortedParents = Array.from(parentCandidates).sort((a, b) => b - a);
 
   for (const pIdx of sortedParents) {
-    const depth = Math.floor(Math.log2(pIdx));
+    const depth = pIdx > 0 ? (31 - Math.clz32(pIdx | 0)) : 0; // @pg4 CODEC_PACK: exact floor log2
     if (depth >= targetMaxDepth && out.getImplicitN(pIdx) !== null) {
       out.superduct(indexToPath(pIdx));
     }
@@ -192,6 +192,25 @@ export function recoverStepsFromASTPacket(packet) {
   return recoverDorfFromASTPacket(packet).toSteps();
 }
 
+function bigIntPow(base, exp) {
+  let result = 1n;
+  let b = BigInt(base);
+  let e = exp | 0;
+  while (e > 0) {
+    if ((e & 1) === 1) result *= b;
+    e >>>= 1;
+    if (e > 0) b *= b;
+  }
+  return result;
+}
+
+function roundDivBigIntToI32(numB, denB) {
+  if (denB <= 0n) throw new RangeError('Integer Hadamard denominator must be positive');
+  const half = denB >> 1n; // @pg4 CODEC_PACK: integer half-up rounding
+  const q = numB >= 0n ? ((numB + half) / denB) : -(((-numB) + half) / denB);
+  return Number(q) | 0;
+}
+
 /**
  * Matched Multi-Level Order-k Fibonacci-Hadamard Forward Transform.
  * Uses GoldenHadamard.fwhtFibonacciInt32 (2x2 butterfly [[F_{k+1}, F_k], [F_k, -F_{k+1}]]).
@@ -202,14 +221,16 @@ export function encodeFibonacciHadamardBlock(vec, k = 2) {
   if (!isPowerOfTwo(n)) {
     throw new RangeError(`encodeFibonacciHadamardBlock requires power-of-two length, got ${n}`);
   }
-  const ord = Math.max(1, k | 0);
+  const kInt = k | 0;
+  const ord = kInt > 1 ? kInt : 1;
   const spectrum = new Int32Array(n);
   for (let i = 0; i < n; i++) spectrum[i] = vec[i] | 0;
   fwhtFibonacciInt32(spectrum, ord);
-  const stages = Math.log2(n) | 0;
+  const stages = 31 - Math.clz32(n >>> 0); // @pg4 CODEC_PACK: log2 of power-of-2 block size
   const oddFibScale = FIB_I32[2 * ord + 1]; // F_{k+1}^2 + F_k^2 = F_{2k+1}
-  const normFactor = Math.pow(oddFibScale, stages);
-  return { spectrum, order: ord, length: n, oddFibScale, normFactor };
+  const normFactorBig = bigIntPow(oddFibScale, stages);
+  const normFactor = Number(normFactorBig);
+  return { spectrum, order: ord, length: n, oddFibScale, normFactor, normFactorBig };
 }
 
 /**
@@ -218,7 +239,8 @@ export function encodeFibonacciHadamardBlock(vec, k = 2) {
  */
 export function decodeFibonacciHadamardBlock(encodedOrSpectrum, k = 2) {
   const spectrum = encodedOrSpectrum.spectrum ? encodedOrSpectrum.spectrum : encodedOrSpectrum;
-  const ord = Math.max(1, (encodedOrSpectrum.order ?? k) | 0);
+  const rawOrd = (encodedOrSpectrum.order ?? k) | 0;
+  const ord = rawOrd > 1 ? rawOrd : 1;
   const n = spectrum.length;
   if (!isPowerOfTwo(n)) {
     throw new RangeError(`decodeFibonacciHadamardBlock requires power-of-two length, got ${n}`);
@@ -227,12 +249,12 @@ export function decodeFibonacciHadamardBlock(encodedOrSpectrum, k = 2) {
   for (let i = 0; i < n; i++) buf[i] = spectrum[i] | 0;
   fwhtFibonacciInt32(buf, ord);
 
-  const stages = Math.log2(n) | 0;
+  const stages = 31 - Math.clz32(n >>> 0); // @pg4 CODEC_PACK: log2 of power-of-2 block size
   const oddFibScale = FIB_I32[2 * ord + 1];
-  const denom = Math.pow(oddFibScale, stages);
+  const denomBig = bigIntPow(oddFibScale, stages);
   const out = new Int32Array(n);
   for (let i = 0; i < n; i++) {
-    out[i] = Math.round(buf[i] / denom) | 0;
+    out[i] = roundDivBigIntToI32(BigInt(buf[i]), denomBig);
   }
   return out;
 }

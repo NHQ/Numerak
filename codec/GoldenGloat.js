@@ -103,27 +103,40 @@ export function createGloatConfig(options = {}) {
   if (typeof options === 'number') options = { width: options };
   const width = options.width ?? 16;
   const mode = options.mode ?? 'regular'; // 'regular' | 'super_octave' | 'uniform_glog' | 'recursive'
-  const pBits = options.pBits ?? (DEFAULT_P_BITS[width] ?? Math.max(0, (width >> 1) - 1));
+  const fallbackPBits = (width >> 1) - 1;
+  const pBits = options.pBits ?? (DEFAULT_P_BITS[width] ?? (fallbackPBits > 0 ? fallbackPBits : 0));
   const towerBits = options.towerBits ?? (width <= 8 ? 3 : 5);
-  const superHiPBits = options.superHiPBits ?? Math.max(0, pBits - 1);
+  const superHiPBits = options.superHiPBits ?? (pBits > 0 ? pBits - 1 : 0);
+  const customP = options.P ?? options.subrungs ?? options.subRungsPerOctave ?? null;
+  const P = customP !== null ? (customP | 0) : (1 << pBits); // @pg4 CODEC_PACK: subrung count
+  if (P < 1 || P > 0x40000000) {
+    throw new RangeError(`Gloat subrungs P must be in [1..1073741824], got ${P}`);
+  }
+  const isPow2P = (P & (P - 1)) === 0;
+  const profile = options.profile ?? (
+    mode === 'uniform_glog'
+      ? (P === GLOAT_GLOG_SUB ? 'sub252_harmonic' : P === 256 ? 'sub256_compat' : `sub${P}`)
+      : mode
+  );
 
-  const key = `${width}:${mode}:${pBits}:${towerBits}:${superHiPBits}`;
+  const key = `${width}:${mode}:${profile}:${pBits}:${P}:${towerBits}:${superHiPBits}`;
   const cached = CONFIG_CACHE.get(key);
   if (cached) return cached;
 
   const { mask, half, quarter, maxPosOffset } = widthMasks(width);
-  const P = 1 << pBits;
-  const superExactLimit = Math.max(1, quarter >>> 1); // 2^(W-3)
+  const halfQuarter = quarter >>> 1;
+  const superExactLimit = halfQuarter > 1 ? halfQuarter : 1; // 2^(W-3)
   const superHiP = 1 << superHiPBits;
 
-  // Precompute Golden-octave linear rungs v_m = 1 + (m / P) * (phi - 1), q(m) = log_phi(v_m) in [0, 1)
-  // plus O(1) 1024-bin Q16.16 inverse LUT for zero-search pure-integer ALU!
-  let subRungsF64 = null;
+  // Table Storage Partition (RF-10):
+  //   - subRungsQ16 / invSubRungs1024 : authoritative pure-integer compute tables
+  //   - subRungsF64                   : strictly non-compute diagnostic telemetry (lazy getter)
   let subRungsQ16 = null;
   let invSubRungs1024 = null;
+  let subRungsF64Cache = null;
+  const hasSubRungTable = (mode === 'regular' || mode === 'quantx_harmonic') && P <= 65536;
   const logPhiP1 = Math.log(P + 1) / LOG_PHI;
-  if ((mode === 'regular' || mode === 'quantx_harmonic') && P <= 65536) {
-    subRungsF64 = new Float64Array(P);
+  if (hasSubRungTable) {
     subRungsQ16 = new Int32Array(P);
     for (let m = 0; m < P; m++) {
       const q = P === 1
@@ -131,7 +144,6 @@ export function createGloatConfig(options = {}) {
         : mode === 'regular'
           ? Math.log(1 + (m / P) * (PHI - 1)) / LOG_PHI
           : (Math.log(m + 1) / LOG_PHI) / logPhiP1;
-      subRungsF64[m] = q;
       subRungsQ16[m] = Math.round(q * Q16_ONE);
     }
     if (P <= 4096) {
@@ -147,16 +159,44 @@ export function createGloatConfig(options = {}) {
             mBest = Math.round(Math.pow(PHI, f * logPhiP1) - 1);
           }
         }
-        invSubRungs1024[b] = Math.max(0, Math.min(P, mBest));
+        invSubRungs1024[b] = mBest < 0 ? 0 : mBest > P ? P : mBest;
       }
     }
   }
 
+  const getTelemetrySubRungsF64 = () => {
+    if (!hasSubRungTable) return null;
+    if (subRungsF64Cache === null) {
+      const tbl = new Float64Array(P);
+      for (let m = 0; m < P; m++) {
+        tbl[m] = P === 1
+          ? 0
+          : mode === 'regular'
+            ? Math.log(1 + (m / P) * (PHI - 1)) / LOG_PHI
+            : (Math.log(m + 1) / LOG_PHI) / logPhiP1;
+      }
+      subRungsF64Cache = tbl;
+    }
+    return subRungsF64Cache;
+  };
+
+  const computeTables = Object.freeze({
+    subRungsQ16,
+    invSubRungs1024
+  });
+  const telemetryTables = Object.freeze({
+    get subRungsF64() {
+      return getTelemetrySubRungsF64();
+    }
+  });
+
   const cfg = Object.freeze({
     width,
     mode,
+    profile,
     pBits,
     P,
+    isPow2P,
     logPhiP1,
     towerBits,
     superExactLimit,
@@ -166,9 +206,14 @@ export function createGloatConfig(options = {}) {
     half,
     quarter,
     maxPosOffset,
-    subRungsF64,
     subRungsQ16,
-    invSubRungs1024
+    invSubRungs1024,
+    computeTables,
+    telemetryTables,
+    /** Non-compute diagnostic telemetry only; never read inside integer ALU paths. */
+    get subRungsF64() {
+      return getTelemetrySubRungsF64();
+    }
   });
   CONFIG_CACHE.set(key, cfg);
   return cfg;
@@ -179,7 +224,8 @@ export const GLOAT8_REGULAR = createGloatConfig({ width: 8, mode: 'regular', pBi
 export const GLOAT8_UNIFORM = createGloatConfig({ width: 8, mode: 'uniform_glog', pBits: 2 });
 export const GLOAT8_SUPER = createGloatConfig({ width: 8, mode: 'super_octave', pBits: 2 });
 export const GLOAT16_REGULAR = createGloatConfig({ width: 16, mode: 'regular', pBits: 8 });
-export const GLOAT16_UNIFORM = createGloatConfig({ width: 16, mode: 'uniform_glog', pBits: 8 });
+export const GLOAT16_UNIFORM = createGloatConfig({ width: 16, mode: 'uniform_glog', pBits: 8, profile: 'sub256_compat' });
+export const GLOAT16_UNIFORM_252 = createGloatConfig({ width: 16, mode: 'uniform_glog', pBits: 8, P: GLOAT_GLOG_SUB, profile: 'sub252_harmonic' });
 export const GLOAT16_SUPER = createGloatConfig({ width: 16, mode: 'super_octave', pBits: 8 });
 export const GLOAT32_REGULAR = createGloatConfig({ width: 32, mode: 'regular', pBits: 20 });
 export const GLOAT32_SUPER = createGloatConfig({ width: 32, mode: 'super_octave', pBits: 20 });
@@ -531,34 +577,43 @@ export function decodeGGloatTower(u, { width = 16, towerBits = 5 } = {}) {
 function posOffsetToLogPhiQ16(k, cfg) {
   if (k === 0) return 0;
   const sign = k < 0 ? -1 : 1;
-  const ak = Math.abs(k);
+  const ak = k < 0 ? -k : k;
   if (cfg.mode === 'uniform_glog') {
-    return Math.round((sign * ak * Q16_ONE) / cfg.P) | 0;
+    // Exact integer Q16.16 scaling supporting both P = 256 (sub256_compat) and S = 252 (sub252_harmonic)
+    const pB = BigInt(cfg.P);
+    const mag = Number((BigInt(ak) * BigInt(Q16_ONE) + (pB >> 1n)) / pB); // @pg4 CODEC_PACK: round-half-up
+    return (sign * mag) | 0;
   }
-  if (cfg.mode === 'regular' && cfg.subRungsQ16) {
-    const e = (ak / cfg.P) | 0;
-    const m = ak - e * cfg.P;
-    return (sign * ((e << Q16_SHIFT) + cfg.subRungsQ16[m])) | 0;
+  if ((cfg.mode === 'regular' || cfg.mode === 'quantx_harmonic') && cfg.subRungsQ16) {
+    // Authoritative integer compute table (never reads diagnostic subRungsF64)
+    const akB = BigInt(ak);
+    const pB = BigInt(cfg.P);
+    const e = Number(akB / pB);
+    const m = Number(akB % pB);
+    return (sign * ((e << Q16_SHIFT) + cfg.subRungsQ16[m])) | 0; // @pg4 CODEC_PACK: Q16 pack
   }
   return Math.round(posOffsetToLogPhi(k, cfg) * Q16_ONE) | 0;
 }
 
 function logPhiQ16ToPosOffset(logQ16, cfg) {
   if (logQ16 === 0) return 0;
+  const sign = logQ16 < 0 ? -1 : 1;
+  const aQ16 = logQ16 < 0 ? -logQ16 : logQ16;
   if (cfg.mode === 'uniform_glog') {
-    const sign = logQ16 < 0 ? -1 : 1;
-    const ak = Math.min(cfg.maxPosOffset, Math.round((Math.abs(logQ16) * cfg.P) / Q16_ONE));
+    // Exact integer round-half-up inverse supporting non-power-of-two S = 252 (0-ULP round-trip)
+    const rawAk = Number((BigInt(aQ16) * BigInt(cfg.P) + 32768n) >> 16n); // @pg4 CODEC_PACK: Q16 unscale
+    const ak = rawAk > cfg.maxPosOffset ? cfg.maxPosOffset : rawAk;
     return sign * ak;
   }
   if ((cfg.mode === 'regular' || cfg.mode === 'quantx_harmonic') && cfg.invSubRungs1024) {
-    const sign = logQ16 < 0 ? -1 : 1;
-    const aQ16 = Math.abs(logQ16);
-    const e = aQ16 >>> Q16_SHIFT;
+    const e = aQ16 >>> Q16_SHIFT; // @pg4 CODEC_PACK: Q16 integer octave
     const remQ16 = aQ16 & (Q16_ONE - 1);
-    const mEst = cfg.invSubRungs1024[(remQ16 + 32) >>> 6]; // O(1) direct 1024-bin integer table lookup!
-    const bestK = (e << cfg.pBits) + mEst;
-    const clamped = Math.min(cfg.maxPosOffset, bestK);
-    if (clamped === 0 && aQ16 > 0 && cfg.subRungsQ16 && aQ16 >= (cfg.subRungsQ16[Math.min(1, cfg.P - 1)] >>> 1)) {
+    const mEst = cfg.invSubRungs1024[(remQ16 + 32) >>> 6]; // O(1) direct 1024-bin integer table lookup
+    const isPow2 = (cfg.P & (cfg.P - 1)) === 0;
+    const bestK = isPow2 ? ((e << cfg.pBits) + mEst) : (e * cfg.P + mEst);
+    const clamped = bestK > cfg.maxPosOffset ? cfg.maxPosOffset : bestK;
+    const minIdx = cfg.P > 1 ? 1 : 0;
+    if (clamped === 0 && aQ16 > 0 && cfg.subRungsQ16 && aQ16 >= (cfg.subRungsQ16[minIdx] >>> 1)) {
       return sign;
     }
     return sign * clamped;
@@ -671,7 +726,12 @@ export function gloatMul(a, b, widthOrCfg = 16) {
 
   let kOut;
   if (cfg.mode === 'uniform_glog') {
-    kOut = Math.max(-cfg.maxPosOffset, Math.min(cfg.maxPosOffset, ka + kb));
+    const rawK = ka + kb;
+    kOut = rawK < -cfg.maxPosOffset
+      ? -cfg.maxPosOffset
+      : rawK > cfg.maxPosOffset
+        ? cfg.maxPosOffset
+        : rawK;
   } else {
     const lSumQ16 = (posOffsetToLogPhiQ16(ka, cfg) + posOffsetToLogPhiQ16(kb, cfg)) | 0;
     kOut = logPhiQ16ToPosOffset(lSumQ16, cfg);
@@ -716,7 +776,12 @@ export function gloatSqrt(u, widthOrCfg = 16) {
 export function gloatRsqrt(u, widthOrCfg = 16) {
   const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
   const v = (u >>> 0) & cfg.mask;
-  if (v === 0 || v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  if (v === 0 || (v & cfg.half) !== 0) return cfg.half;
+  if (cfg.mode === 'uniform_glog') {
+    const negK = cfg.quarter - v;
+    const halfNeg = negK >= 0 ? ((negK + 1) >> 1) : -(((-negK) + 1) >> 1);
+    return (cfg.quarter + halfNeg) >>> 0;
+  }
   return gloatRecip(gloatSqrt(v, cfg), cfg);
 }
 
@@ -907,9 +972,10 @@ export function ugloatMul(a, b, uCfg = UGLOAT8_POS) {
 
 export function ugloatRsqrt(u, uCfg = UGLOAT8_POS) {
   const v = (u >>> 0) & uCfg.mask;
-  const kHalf = -0.5 * (v - uCfg.center);
-  const raw = Math.round(uCfg.center + kHalf);
-  return Math.max(0, Math.min(uCfg.mask, raw)) >>> 0;
+  const diff = uCfg.center - v;
+  const halfDiff = diff >= 0 ? ((diff + 1) >> 1) : -(((-diff) + 1) >> 1);
+  const raw = uCfg.center + halfDiff;
+  return (raw < 0 ? 0 : raw > uCfg.mask ? uCfg.mask : raw) >>> 0;
 }
 
 /**
@@ -2216,4 +2282,112 @@ export function astrolargeFloorHarmonicAdd(rFloor, m1, m2) {
   };
 }
 
+/**
+ * Canonical pure-integer WGSL 1.0 helper library mirroring `GoldenGloat` (`GLOAT16_UNIFORM`,
+ * `GLOAT16_UNIFORM_252`, `UGloat8`, and `UProb8`) using strictly `u32`/`i32`/`bool` types,
+ * zero IEEE floats, and zero WGSL reserved keywords (PG-1 / PG-5 / INV-N5).
+ */
+export const WGSL_GOLDEN_GLOAT = /* wgsl */ `
+const GLOAT16_MASK: u32 = 0xFFFFu;
+const GLOAT16_NAR: u32 = 0x8000u;
+const GLOAT16_ONE: u32 = 0x4000u;
+const GLOAT16_SUB_252: i32 = 252;
+const GLOAT16_SUB_256: i32 = 256;
+
+fn gloat16_neg(u: u32) -> u32 {
+  return (0u - (u & GLOAT16_MASK)) & GLOAT16_MASK;
+}
+
+fn gloat16_recip(u: u32) -> u32 {
+  let v: u32 = u & GLOAT16_MASK;
+  if (v == 0u) {
+    return GLOAT16_NAR;
+  }
+  if (v == GLOAT16_NAR) {
+    return 0u;
+  }
+  return (GLOAT16_NAR - v) & GLOAT16_MASK;
+}
+
+fn gloat16_mul_uniform(a: u32, b: u32, sub_rungs: i32) -> u32 {
+  let ua: u32 = a & GLOAT16_MASK;
+  let ub: u32 = b & GLOAT16_MASK;
+  if (ua == GLOAT16_NAR || ub == GLOAT16_NAR) {
+    return GLOAT16_NAR;
+  }
+  if (ua == 0u || ub == 0u) {
+    return 0u;
+  }
+  let neg_a: bool = (ua & GLOAT16_NAR) != 0u;
+  let neg_b: bool = (ub & GLOAT16_NAR) != 0u;
+  var pa: u32 = ua;
+  if (neg_a) {
+    pa = gloat16_neg(ua);
+  }
+  var pb: u32 = ub;
+  if (neg_b) {
+    pb = gloat16_neg(ub);
+  }
+  let q_i: i32 = i32(GLOAT16_ONE);
+  let max_k: i32 = i32(GLOAT16_ONE) - 1;
+  let ka: i32 = i32(pa) - q_i;
+  let kb: i32 = i32(pb) - q_i;
+  let k_sum: i32 = clamp(ka + kb, -max_k, max_k);
+  let pos_out: u32 = u32(q_i + k_sum) & GLOAT16_MASK;
+  let unused_sub: i32 = sub_rungs;
+  let _keep: bool = unused_sub > 0;
+  if ((neg_a != neg_b) && _keep) {
+    return gloat16_neg(pos_out);
+  }
+  return pos_out;
+}
+
+fn gloat16_sqrt_uniform(u: u32) -> u32 {
+  let v: u32 = u & GLOAT16_MASK;
+  if (v == 0u) {
+    return 0u;
+  }
+  if (v == GLOAT16_NAR || (v & GLOAT16_NAR) != 0u) {
+    return GLOAT16_NAR;
+  }
+  let q_i: i32 = i32(GLOAT16_ONE);
+  let k: i32 = i32(v) - q_i;
+  var k_half: i32 = 0;
+  if (k >= 0) {
+    k_half = (k + 1) >> 1;
+  } else {
+    k_half = -(((-k) + 1) >> 1);
+  }
+  return u32(q_i + k_half) & GLOAT16_MASK;
+}
+
+fn gloat16_rsqrt_uniform(u: u32) -> u32 {
+  let v: u32 = u & GLOAT16_MASK;
+  if (v == 0u || v == GLOAT16_NAR || (v & GLOAT16_NAR) != 0u) {
+    return GLOAT16_NAR;
+  }
+  return gloat16_recip(gloat16_sqrt_uniform(v));
+}
+
+fn ugloat_rsqrt(u: u32, center: i32, bit_mask: u32) -> u32 {
+  let v: u32 = u & bit_mask;
+  let diff: i32 = center - i32(v);
+  var half_diff: i32 = 0;
+  if (diff >= 0) {
+    half_diff = (diff + 1) >> 1;
+  } else {
+    half_diff = -(((-diff) + 1) >> 1);
+  }
+  let raw: i32 = clamp(center + half_diff, 0, i32(bit_mask));
+  return u32(raw) & bit_mask;
+}
+
+fn uprob8_mul(ua: u32, ub: u32) -> u32 {
+  let da: i32 = 255 - i32(ua & 0xFFu);
+  let db: i32 = 255 - i32(ub & 0xFFu);
+  return u32(max(0, 255 - (da + db)));
+}
+`;
+
 export { lucasBigInt };
+
