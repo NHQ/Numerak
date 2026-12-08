@@ -700,21 +700,32 @@ export function trainBotanicalLatentGenerator(opts = {}) {
   const mW2 = new Float64Array(OUTPUT_DIM_40 * HIDDEN_DIM_16);
   const mb2 = new Float64Array(OUTPUT_DIM_40);
 
-  for (let k = 0; k < HIDDEN_DIM_16; k++) {
-    const owner = hiddenAxisOwner[k];
-    const subIdx = k % 3;
-    for (let j = 0; j < LATENT_DIM_6; j++) {
-      const base = j === owner ? 1.55 + 0.15 * rand() : 0.012 + 0.012 * rand();
-      mW1[k * LATENT_DIM_6 + j] = Math.max(epsWeight, base);
-    }
-    mb1[k] = -1.85 - 0.15 * subIdx + 0.04 * (rand() - 0.5);
-  }
+  const warmGen = opts.initialCheckpoint
+    ? loadBotanicalLatentCheckpoint(opts.initialCheckpoint)
+    : (opts.initialGenerator ?? null);
 
-  for (let i = 0; i < OUTPUT_DIM_40; i++) {
+  if (warmGen?.W1Flat?.length === mW1.length && warmGen?.W2Flat?.length === mW2.length) {
+    mW1.set(warmGen.W1Flat);
+    mb1.set(warmGen.b1);
+    mW2.set(warmGen.W2Flat);
+    mb2.set(warmGen.b2);
+  } else {
     for (let k = 0; k < HIDDEN_DIM_16; k++) {
-      mW2[i * HIDDEN_DIM_16 + k] = Math.max(epsWeight, 0.06 + 0.04 * rand());
+      const owner = hiddenAxisOwner[k];
+      const subIdx = k % 3;
+      for (let j = 0; j < LATENT_DIM_6; j++) {
+        const base = j === owner ? 1.55 + 0.15 * rand() : 0.012 + 0.012 * rand();
+        mW1[k * LATENT_DIM_6 + j] = Math.max(epsWeight, base);
+      }
+      mb1[k] = -1.85 - 0.15 * subIdx + 0.04 * (rand() - 0.5);
     }
-    mb2[i] = -2.35 + 0.15 * (rand() - 0.5);
+
+    for (let i = 0; i < OUTPUT_DIM_40; i++) {
+      for (let k = 0; k < HIDDEN_DIM_16; k++) {
+        mW2[i * HIDDEN_DIM_16 + k] = Math.max(epsWeight, 0.06 + 0.04 * rand());
+      }
+      mb2[i] = -2.35 + 0.15 * (rand() - 0.5);
+    }
   }
 
   const generator = {
@@ -1078,3 +1089,116 @@ export function interpolateLatentTrajectory(
 
   return frames;
 }
+
+export const BOTANICAL_LATENT_CHECKPOINT_FORMAT = 'numerak-botanical-latent-34plus6-v1';
+
+/**
+ * Serializes a trained 6 -> 16 -> 40 botanical latent generator and its training report
+ * into a portable JSON checkpoint object.
+ */
+export function exportBotanicalLatentCheckpoint(generator, meta = {}) {
+  if (!generator || !generator.W1Flat || !generator.W2Flat) {
+    throw new TypeError('exportBotanicalLatentCheckpoint requires a trained botanical generator');
+  }
+  const rep = generator.trainingReport ?? null;
+  return {
+    format: BOTANICAL_LATENT_CHECKPOINT_FORMAT,
+    version: 1,
+    createdAt: new Date().toISOString(),
+    architecture: {
+      inputDim: generator.inputDim ?? LATENT_DIM_6,
+      hiddenDim: generator.hiddenDim ?? HIDDEN_DIM_16,
+      outputDim: generator.outputDim ?? OUTPUT_DIM_40,
+      gloatWidth: generator.gloatWidth ?? 16,
+      epsWeight: generator.epsWeight ?? DEFAULT_EPS_WEIGHT
+    },
+    weights: {
+      W1Flat: Array.from(generator.W1Flat),
+      b1: Array.from(generator.b1),
+      W2Flat: Array.from(generator.W2Flat),
+      b2: Array.from(generator.b2)
+    },
+    bounds: {
+      sMin: Array.from(generator.sMin),
+      sMax: Array.from(generator.sMax),
+      deltaS: Array.from(generator.deltaS)
+    },
+    trainingReport: rep
+      ? {
+          initialLoss: rep.initialLoss,
+          finalLoss: rep.finalLoss,
+          archetypeAgreement: rep.archetypeAgreement,
+          meanArchetypeAgreement: rep.meanArchetypeAgreement,
+          perArchetypeAgreement: rep.perArchetypeAgreement,
+          converged: rep.converged
+        }
+      : null,
+    meta: { ...meta }
+  };
+}
+
+/**
+ * Restores an immediately runnable 6 -> 16 -> 40 botanical latent generator
+ * from a serialized checkpoint produced by exportBotanicalLatentCheckpoint().
+ */
+export function loadBotanicalLatentCheckpoint(checkpoint) {
+  if (!checkpoint || checkpoint.format !== BOTANICAL_LATENT_CHECKPOINT_FORMAT) {
+    throw new Error(`Invalid botanical latent checkpoint format: ${checkpoint?.format}`);
+  }
+  const arch = checkpoint.architecture ?? {};
+  const inputDim = arch.inputDim ?? LATENT_DIM_6;
+  const hiddenDim = arch.hiddenDim ?? HIDDEN_DIM_16;
+  const outputDim = arch.outputDim ?? OUTPUT_DIM_40;
+  const epsWeight = arch.epsWeight ?? DEFAULT_EPS_WEIGHT;
+
+  const w1Flat = Float64Array.from(checkpoint.weights.W1Flat);
+  const b1 = Float64Array.from(checkpoint.weights.b1);
+  const w2Flat = Float64Array.from(checkpoint.weights.W2Flat);
+  const b2 = Float64Array.from(checkpoint.weights.b2);
+  if (w1Flat.length !== hiddenDim * inputDim || w2Flat.length !== outputDim * hiddenDim) {
+    throw new RangeError('Botanical latent checkpoint weight dimension mismatch');
+  }
+
+  const sMin = Float64Array.from(checkpoint.bounds?.sMin ?? CHANNEL_BOUNDS_40.sMin);
+  const sMax = Float64Array.from(checkpoint.bounds?.sMax ?? CHANNEL_BOUNDS_40.sMax);
+  const deltaS = Float64Array.from(checkpoint.bounds?.deltaS ?? CHANNEL_BOUNDS_40.deltaS);
+
+  const W1 = Array.from({ length: hiddenDim }, (_, k) =>
+    Float64Array.from(w1Flat.subarray(k * inputDim, (k + 1) * inputDim))
+  );
+  const W2 = Array.from({ length: outputDim }, (_, i) =>
+    Float64Array.from(w2Flat.subarray(i * hiddenDim, (i + 1) * hiddenDim))
+  );
+
+  const generator = {
+    inputDim,
+    hiddenDim,
+    outputDim,
+    latentNames: LATENT_NAMES_6,
+    gloatWidth: arch.gloatWidth ?? 16,
+    epsWeight,
+    W1,
+    W1Flat: w1Flat,
+    b1,
+    W2,
+    W2Flat: w2Flat,
+    b2,
+    sMin,
+    sMax,
+    deltaS,
+    s_min: Float64Array.from(sMin),
+    s_max: Float64Array.from(sMax),
+    delta_s: Float64Array.from(deltaS)
+  };
+  generator.generatorWeights = { W1, b1, W2, b2, sMin, deltaS };
+
+  if (checkpoint.trainingReport) {
+    Object.defineProperty(generator, 'trainingReport', {
+      value: { generator, ...checkpoint.trainingReport },
+      enumerable: false,
+      configurable: true
+    });
+  }
+  return generator;
+}
+

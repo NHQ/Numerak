@@ -3,6 +3,7 @@ node_modules/
 data/*-ubyte
 visualizer/docs/.vitepress/cache/
 visualizer/docs/.vitepress/dist/
+visualizer/docs/.vitepress/.temp/
 out/
 tests/toroidal_engine/output/
 tests/toroidal_engine/output_v2/

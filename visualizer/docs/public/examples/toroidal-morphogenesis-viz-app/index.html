@@ -1,0 +1,1761 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Numerak Toroidal Botanical Morphogenesis Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b12;
+      --bg-elev: #0e1522;
+      --bg-card: #121c2c;
+      --bg-input: #0a101b;
+      --border: #223149;
+      --border-strong: #32496d;
+      --text: #e6eef8;
+      --muted: #8fa3bf;
+      --emerald: #22c55e;
+      --cyan: #22d3ee;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --indigo: #818cf8;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      block-size: 100%;
+      inline-size: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    canvas, svg, img {
+      display: block;
+      max-inline-size: 100%;
+    }
+
+    input[type="range"],
+    input[type="checkbox"] {
+      accent-color: var(--cyan);
+      cursor: pointer;
+    }
+
+    button, select, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    /* Root App Shell */
+    .app-shell {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      block-size: 100dvb;
+      inline-size: 100%;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-block: 0.55rem;
+      padding-inline: 1rem;
+      background: var(--bg-elev);
+      border-block-end: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      min-inline-size: 0;
+    }
+
+    .brand-dot {
+      inline-size: 10px;
+      block-size: 10px;
+      border-radius: 999px;
+      background: radial-gradient(circle at 35% 35%, #67e8f9, #0891b2);
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.7);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin: 0;
+      white-space: nowrap;
+    }
+
+    .pill {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding-block: 0.16rem;
+      padding-inline: 0.52rem;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(34, 211, 238, 0.1);
+      color: var(--cyan);
+      white-space: nowrap;
+    }
+
+    .pill-amber {
+      background: rgba(245, 158, 11, 0.12);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    .pill-emerald {
+      background: rgba(34, 197, 94, 0.12);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    /* Accessible Tablist */
+    .tablist {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      padding-block: 0.38rem;
+      padding-inline: 0.75rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(34, 197, 94, 0.16));
+      border-color: var(--cyan);
+      color: #fff;
+    }
+
+    /* Two-column Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(290px, 348px) minmax(0, 1fr);
+      min-block-size: 0;
+      min-inline-size: 0;
+    }
+
+    @media (max-width: 920px) {
+      .workspace {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(220px, 42dvb) minmax(0, 1fr);
+      }
+      .sidebar {
+        border-inline-end: none;
+        border-block-end: 1px solid var(--border);
+      }
+    }
+
+    .sidebar {
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      background: var(--bg-elev);
+      border-inline-end: 1px solid var(--border);
+      padding: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      min-block-size: 0;
+    }
+
+    .panel-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.68rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .panel-title {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .control-row {
+      display: flex;
+      flex-direction: column;
+      gap: 0.22rem;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.76rem;
+      color: var(--text);
+    }
+
+    .mono-val {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--cyan);
+    }
+
+    .select-box {
+      inline-size: 100%;
+      padding-block: 0.36rem;
+      padding-inline: 0.55rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      font-size: 0.78rem;
+    }
+
+    .toggle-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.42rem;
+    }
+
+    .toggle-chip {
+      display: flex;
+      align-items: center;
+      gap: 0.42rem;
+      padding: 0.36rem 0.5rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      font-size: 0.75rem;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .toggle-chip:has(input:checked) {
+      border-color: var(--cyan);
+      background: rgba(34, 211, 238, 0.11);
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      flex: 1 1 auto;
+      padding-block: 0.38rem;
+      padding-inline: 0.65rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .btn:hover {
+      border-color: var(--cyan);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0891b2, #059669);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    /* Main Stage Area */
+    .stage-main {
+      min-block-size: 0;
+      min-inline-size: 0;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      background: radial-gradient(circle at 50% 30%, #101b2e 0%, #070b12 72%);
+    }
+
+    .tabpanel {
+      min-block-size: 0;
+      min-inline-size: 0;
+      padding: 0.75rem;
+      overflow: auto;
+      scrollbar-gutter: stable;
+    }
+
+    .tabpanel[hidden] {
+      display: none;
+    }
+
+    .deferred-section {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 600px;
+    }
+
+    @supports not (content-visibility: auto) {
+      .deferred-section {
+        contain: layout style paint;
+      }
+    }
+
+    /* Tab 1: 3D Viewport + Ontogeny Scrubber */
+    .viewport-layout {
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      gap: 0.65rem;
+      block-size: 100%;
+      min-block-size: 0;
+    }
+
+    .canvas-stage {
+      position: relative;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: radial-gradient(ellipse at 50% 35%, #16233a 0%, #09101a 68%, #05080f 100%);
+      min-block-size: 280px;
+      overflow: hidden;
+    }
+
+    #viewport3d {
+      inline-size: 100%;
+      block-size: 100%;
+      cursor: grab;
+    }
+
+    #viewport3d:active {
+      cursor: grabbing;
+    }
+
+    .hud-overlay {
+      position: absolute;
+      inset-block-start: 0.65rem;
+      inset-inline-start: 0.65rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      pointer-events: none;
+    }
+
+    .hud-legend {
+      position: absolute;
+      inset-block-end: 0.65rem;
+      inset-inline-end: 0.65rem;
+      background: rgba(7, 11, 18, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.38rem 0.6rem;
+      font-size: 0.72rem;
+      display: flex;
+      gap: 0.75rem;
+      pointer-events: none;
+    }
+
+    .swatch {
+      display: inline-block;
+      inline-size: 8px;
+      block-size: 8px;
+      border-radius: 2px;
+      margin-inline-end: 0.3rem;
+    }
+
+    .ontogeny-bar {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.55rem 0.8rem;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0.85rem;
+    }
+
+    /* Tab 2: Chamber Crossing Slice & Organ DAG */
+    .chamber-grid {
+      container: chamber / inline-size;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 0.8rem;
+    }
+
+    .slice-canvas-wrap {
+      aspect-ratio: 1 / 1;
+      inline-size: 100%;
+      max-inline-size: 460px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      background: #060a12;
+      margin-inline: auto;
+    }
+
+    #sliceCanvas {
+      inline-size: 100%;
+      block-size: 100%;
+    }
+
+    /* Tab 3: Dawn WebGPU Gallery & Comparison */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 0.85rem;
+    }
+
+    .plate-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.65rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .plate-img {
+      inline-size: 100%;
+      block-size: auto;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: #05080f;
+    }
+
+    .wipe-stage {
+      position: relative;
+      inline-size: 100%;
+      max-inline-size: 460px;
+      aspect-ratio: 1 / 1;
+      margin-inline: auto;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      background: #060a12;
+    }
+
+    /* Telemetry Strip */
+    .telemetry-bar {
+      border-block-start: 1px solid var(--border);
+      background: var(--bg-elev);
+      padding-block: 0.42rem;
+      padding-inline: 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.74rem;
+    }
+
+    .stat-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.9rem;
+    }
+
+    .stat-item {
+      color: var(--muted);
+    }
+
+    .stat-item strong {
+      font-family: var(--mono);
+      color: var(--text);
+      margin-inline-start: 0.25rem;
+    }
+
+    table.dag-table {
+      inline-size: 100%;
+      border-collapse: collapse;
+      font-size: 0.74rem;
+      font-family: var(--mono);
+    }
+
+    .dag-table th, .dag-table td {
+      padding: 0.34rem 0.45rem;
+      border-block-end: 1px solid var(--border);
+      text-align: start;
+    }
+
+    .dag-table th {
+      color: var(--muted);
+      font-family: var(--sans);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1 class="brand-title">Numerak Toroidal Morphogenesis Visualizer</h1>
+        <span class="pill">T² × T² Four-Chamber SDF</span>
+        <span class="pill pill-emerald">GPU qCSP + NMT6</span>
+      </div>
+      <nav class="tablist" role="tablist" aria-label="Studio Views">
+        <button id="tab-live" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-live" type="button">
+          1. Live 3D Torus Field
+        </button>
+        <button id="tab-chambers" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-chambers" tabindex="-1" type="button">
+          2. T² Crossing Chamber Lab
+        </button>
+        <button id="tab-gallery" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-gallery" tabindex="-1" type="button">
+          3. Dawn WebGPU Gallery
+        </button>
+        <button id="tab-dag" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-dag" tabindex="-1" type="button">
+          4. Organ-DAG &amp; Niches
+        </button>
+      </nav>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Morphogenesis Parameters">
+        <!-- Niche & Optical Mode -->
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Ecological Niche &amp; Optics</h2>
+            <span class="pill pill-amber" id="badgeNiche">Lotus</span>
+          </div>
+          <div class="control-row">
+            <label class="control-label" for="nicheSelect">
+              <span>GPU-Trained / 40D Species Preset</span>
+            </label>
+            <select id="nicheSelect" class="select-box">
+              <option value="sapphire_lotus">Sapphire Sunburst Lotus (13-petal)</option>
+              <option value="succulent_rosette">Jade Succulent Rosette (0-branch, 16-leaf)</option>
+              <option value="corkscrew_vine">Crimson Corkscrew Vine (2 tendrils)</option>
+              <option value="multi_bloom_umbel">Multi-Bloom Branch Umbel (7 roots)</option>
+              <option value="golden_pagoda_spire">Golden Pagoda Spire (Fibonacci tiers)</option>
+              <option value="abyssal_cassini_kelp">Abyssal Cassini Kelp (Rhizotron)</option>
+              <option value="emerald_fern_cascade">Emerald Fern Cascade (8-branch)</option>
+              <option value="crystal_diaphanous_chalice">Crystal Diaphanous Chalice</option>
+              <option value="seed_dormant">Dormant Seed + Radicle Hook</option>
+            </select>
+          </div>
+
+          <div class="toggle-grid">
+            <label class="toggle-chip" title="Overlay underlying translucent cyan torusA and amber torusB crossing manifolds">
+              <input id="chkManifolds" type="checkbox" checked />
+              <span>Manifolds On</span>
+            </label>
+            <label class="toggle-chip" title="Make plant organ tissues semi-translucent">
+              <input id="chkDiaphanous" type="checkbox" />
+              <span>Diaphanous</span>
+            </label>
+            <label class="toggle-chip" title="Cut half-space plane for interior vascular cross-section">
+              <input id="chkCutaway" type="checkbox" />
+              <span>Cutaway x,z&lt;0</span>
+            </label>
+            <label class="toggle-chip" title="Auto-rotate 3D camera turntable">
+              <input id="chkSpin" type="checkbox" checked />
+              <span>Auto Orbit</span>
+            </label>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label">
+              <span>Manifold Glass Opacity (T²)</span>
+              <span class="mono-val" id="valManOpacity">0.24</span>
+            </div>
+            <input id="rngManOpacity" type="range" min="0.06" max="0.72" step="0.02" value="0.24" />
+          </div>
+        </section>
+
+        <!-- 6D + Grouped 40D Channels -->
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Latent Z₆ &amp; 40D Morphogens</h2>
+            <span class="mono-val" id="valWireSize">1429 B</span>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label"><span>Stele Height (CLIFFORD_B)</span><span class="mono-val" id="valStele">0.78</span></div>
+            <input id="rngStele" type="range" min="0.18" max="1.38" step="0.02" value="0.78" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Branch Peeling (ALPHA4)</span><span class="mono-val" id="valPeel">0.56</span></div>
+            <input id="rngPeel" type="range" min="0.05" max="1.00" step="0.02" value="0.56" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Leaf Phyllotaxis (BRAID)</span><span class="mono-val" id="valLeaf">0.74</span></div>
+            <input id="rngLeaf" type="range" min="0.05" max="1.00" step="0.02" value="0.74" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Corolla Bloom (PISANO_0)</span><span class="mono-val" id="valBloom">0.94</span></div>
+            <input id="rngBloom" type="range" min="0.02" max="1.00" step="0.02" value="0.94" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Helical Tendril (CHEB_T5)</span><span class="mono-val" id="valTendril">0.68</span></div>
+            <input id="rngTendril" type="range" min="0.02" max="1.00" step="0.02" value="0.68" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Cassini Roots (CASSINI_0)</span><span class="mono-val" id="valRoot">0.72</span></div>
+            <input id="rngRoot" type="range" min="0.05" max="1.00" step="0.02" value="0.72" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Golden Ratio Div. (×137.51°)</span><span class="mono-val" id="valPhi">1.000</span></div>
+            <input id="rngPhi" type="range" min="0.50" max="1.618" step="0.005" value="1.000" />
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Floral Hue (ALBEDO RGB)</span><span class="mono-val" id="valHue">220°</span></div>
+            <input id="rngHue" type="range" min="0" max="355" step="5" value="220" />
+          </div>
+        </section>
+
+        <!-- NMT6 Codec Inspector -->
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Sub-252 Gloat &amp; NMT6 Wire</h2>
+            <span class="pill">sub252_harmonic</span>
+          </div>
+          <div class="control-row">
+            <label class="control-label" for="codecSel"><span>Wire Width / pBits</span><span class="mono-val" id="valPsnr">69.0 dB</span></label>
+            <select id="codecSel" class="select-box">
+              <option value="12:5:40.9">12b / pBits=5 (1048 B · 40.9 dB)</option>
+              <option value="16:8:49.8">16b / pBits=8 (1248 B · 49.8 dB)</option>
+              <option value="18:10:69.0" selected>18b / pBits=10 (1429 B · 69.0 dB)</option>
+              <option value="24:12:72.8">24b / pBits=12 (1725 B · 72.8 dB)</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button id="btnResetCam" class="btn" type="button">Reset Camera</button>
+            <button id="btnCopyCli" class="btn btn-primary" type="button">Copy Dawn CLI</button>
+          </div>
+          <div id="cliHint" style="font-family:var(--mono);font-size:0.68rem;color:var(--muted);word-break:break-all;"></div>
+        </section>
+      </aside>
+
+      <main class="stage-main">
+        <!-- TAB 1: LIVE 3D TORUS VIEWPORT -->
+        <section id="panel-live" class="tabpanel" role="tabpanel" aria-labelledby="tab-live">
+          <div class="viewport-layout">
+            <div class="canvas-stage">
+              <canvas id="viewport3d"></canvas>
+              <div class="hud-overlay">
+                <span class="pill" id="hudStagePill">Stage 10/10 · Mature Crown</span>
+                <span class="pill pill-amber" id="hudManifoldPill">Manifolds: Translucent T²</span>
+                <span class="pill pill-emerald" id="hudOrganPill">Organs: 42</span>
+              </div>
+              <div class="hud-legend">
+                <span><span class="swatch" style="background:#22d3ee"></span>torusA Carrier (F_a=0)</span>
+                <span><span class="swatch" style="background:#f59e0b"></span>torusB Carver (F_b=0)</span>
+                <span><span class="swatch" style="background:#4ade80"></span>Crossing Leaf/Stem</span>
+              </div>
+            </div>
+
+            <div class="ontogeny-bar">
+              <button id="btnPlayOntogeny" class="btn" type="button" style="min-inline-size:96px">▶ Play Growth</button>
+              <div class="control-row">
+                <div class="control-label">
+                  <span>Ontogeny Growth Trajectory: <strong id="ontogenyName">10 · Mature_Canopy_Crown</strong></span>
+                  <span class="mono-val" id="ontogenyFrac">t = 1.00</span>
+                </div>
+                <input id="rngOntogeny" type="range" min="0" max="1" step="0.01" value="1.00" />
+              </div>
+              <span class="mono-val" id="hudCurv">κ_pol = 0.058</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: T^2 CROSSING CHAMBER SLICE -->
+        <section id="panel-chambers" class="tabpanel deferred-section" role="tabpanel" aria-labelledby="tab-chambers" hidden>
+          <div class="chamber-grid">
+            <div class="panel-card">
+              <div class="panel-head">
+                <h2 class="panel-title">Four-Chamber Sign Field Slice Fₐ(x,y) ∩ ±F_b(x,y)</h2>
+                <span class="pill">NEG_POS Crescent Carver</span>
+              </div>
+              <div class="slice-canvas-wrap">
+                <canvas id="sliceCanvas" width="440" height="440"></canvas>
+              </div>
+              <p style="margin:0;font-size:0.75rem;color:var(--muted);">
+                Cyan curve = <strong style="color:var(--cyan)">Fₐ = 0</strong> (peeling carrier torus). Amber curve = <strong style="color:var(--amber)">F_b = 0</strong> (transversal negative-space carver). Glowing green region = selected chamber <strong style="color:var(--emerald)">smaxTau(±Fₐ, ±F_b, τ) ≤ 0</strong> forming razor botanical blades where ‖∇Fₐ × ∇F_b‖ &gt; 0.
+              </p>
+            </div>
+            <div class="panel-card">
+              <div class="panel-head">
+                <h2 class="panel-title">Chamber Algebra Controls</h2>
+                <span class="mono-val" id="sliceChamberLabel">NEG_POS (-fa inside, +fb carved)</span>
+              </div>
+              <div class="control-row">
+                <label class="control-label" for="chamberModeSel"><span>Chamber Mode</span></label>
+                <select id="chamberModeSel" class="select-box">
+                  <option value="0">0 · POS_POS (fa≤0 ∩ fb≤0 Union Lens)</option>
+                  <option value="1" selected>1 · NEG_POS (fa≤0 ∩ fb≥0 Carved Blade)</option>
+                  <option value="2">2 · NEG_NEG (fa≥0 ∩ fb≤0 Inverse Petals)</option>
+                  <option value="3">3 · POS_NEG (fa≥0 ∩ fb≥0 Void Exterior)</option>
+                </select>
+              </div>
+              <div class="control-row">
+                <div class="control-label"><span>torusB Carving Offset Δx</span><span class="mono-val" id="valSliceDx">0.14</span></div>
+                <input id="rngSliceDx" type="range" min="-0.38" max="0.42" step="0.01" value="0.14" />
+              </div>
+              <div class="control-row">
+                <div class="control-label"><span>torusB Major R_b</span><span class="mono-val" id="valSliceRb">0.34</span></div>
+                <input id="rngSliceRb" type="range" min="0.15" max="0.58" step="0.01" value="0.34" />
+              </div>
+              <div class="control-row">
+                <div class="control-label"><span>Poloidal Eccentricity b/r</span><span class="mono-val" id="valSlicePol">2.10</span></div>
+                <input id="rngSlicePol" type="range" min="0.80" max="4.00" step="0.05" value="2.10" />
+              </div>
+              <div class="control-row">
+                <div class="control-label"><span>LogSumExp τ Barrier</span><span class="mono-val" id="valSliceTau">0.014</span></div>
+                <input id="rngSliceTau" type="range" min="0.004" max="0.060" step="0.002" value="0.014" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: DAWN WEBGPU GALLERY -->
+        <section id="panel-gallery" class="tabpanel deferred-section" role="tabpanel" aria-labelledby="tab-gallery" hidden>
+          <div class="panel-card" style="margin-block-end:0.8rem;">
+            <div class="panel-head">
+              <h2 class="panel-title">Dawn Metal WebGPU Render Plates (renders_v2 / renders)</h2>
+              <div class="btn-row" style="flex:0 0 auto;">
+                <button id="btnReloadPlates" class="btn" type="button">↻ Refresh WebGPU Plates</button>
+              </div>
+            </div>
+            <p id="galleryStatus" style="margin:0;font-size:0.75rem;color:var(--muted);">
+              Loading high-resolution Dawn Metal raymarched PNGs &amp; APNG animations…
+            </p>
+          </div>
+          <div class="gallery-grid" id="galleryGrid"></div>
+        </section>
+
+        <!-- TAB 4: ORGAN DAG & GPU ATTRACTORS -->
+        <section id="panel-dag" class="tabpanel deferred-section" role="tabpanel" aria-labelledby="tab-dag" hidden>
+          <div class="chamber-grid">
+            <div class="panel-card">
+              <div class="panel-head">
+                <h2 class="panel-title">Active Organ-DAG Hierarchy (Curvature Stratified)</h2>
+                <span class="mono-val" id="dagNodeTotal">42 nodes</span>
+              </div>
+              <div style="overflow-x:auto;">
+                <table class="dag-table">
+                  <thead>
+                    <tr>
+                      <th>Role</th>
+                      <th>Chamber</th>
+                      <th>Count</th>
+                      <th>R_A / r_A / b_A</th>
+                      <th>κ_pol = r/b²</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dagTbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-head">
+                <h2 class="panel-title">GPU qCSP Closed-Loop Summary</h2>
+                <span class="pill pill-emerald" id="gpuSummaryStatus">Live Synced</span>
+              </div>
+              <div style="overflow-x:auto;">
+                <table class="dag-table">
+                  <thead>
+                    <tr>
+                      <th>Attractor Niche</th>
+                      <th>Score</th>
+                      <th>Nodes</th>
+                      <th>Wire</th>
+                      <th>PSNR</th>
+                    </tr>
+                  </thead>
+                  <tbody id="gpuAttractorsTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="telemetry-bar">
+          <div class="stat-group">
+            <span class="stat-item">View:<strong id="footMode">Clear + Manifolds On (24%)</strong></span>
+            <span class="stat-item">Organs:<strong id="footNodes">42</strong></span>
+            <span class="stat-item">Leaves:<strong id="footLeaves">11</strong></span>
+            <span class="stat-item">Petals:<strong id="footPetals">13</strong></span>
+            <span class="stat-item">Roots:<strong id="footRoots">5</strong></span>
+            <span class="stat-item">Branches:<strong id="footBranches">4</strong></span>
+          </div>
+          <span class="stat-item">Drag viewport to orbit · Wheel to zoom · <strong>Arrow keys</strong> switch tabs</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    const GOLDEN_ANGLE_RAD = Math.PI * (3 - Math.sqrt(5));
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+    const PRESETS = {
+      sapphire_lotus: {
+        name: 'Lotus', stele: 0.62, peel: 0.22, leaf: 0.56, bloom: 0.96, tendril: 0.24, root: 0.58, phi: 1.000, hue: 220, diaph: false
+      },
+      succulent_rosette: {
+        name: 'Rosette', stele: 0.26, peel: 0.12, leaf: 0.96, bloom: 0.08, tendril: 0.04, root: 0.48, phi: 1.000, hue: 162, diaph: false
+      },
+      corkscrew_vine: {
+        name: 'Vine', stele: 0.98, peel: 0.58, leaf: 0.86, bloom: 0.92, tendril: 0.98, root: 0.70, phi: 1.000, hue: 12, diaph: false
+      },
+      multi_bloom_umbel: {
+        name: 'Umbel', stele: 0.86, peel: 0.86, leaf: 0.78, bloom: 0.88, tendril: 0.88, root: 0.98, phi: 1.000, hue: 318, diaph: true
+      },
+      golden_pagoda_spire: {
+        name: 'Pagoda', stele: 1.24, peel: 0.88, leaf: 0.74, bloom: 0.88, tendril: 0.44, root: 0.72, phi: 1.000, hue: 42, diaph: false
+      },
+      abyssal_cassini_kelp: {
+        name: 'Kelp', stele: 0.46, peel: 0.28, leaf: 0.45, bloom: 0.22, tendril: 0.86, root: 0.99, phi: 1.000, hue: 174, diaph: true
+      },
+      emerald_fern_cascade: {
+        name: 'Fern', stele: 0.84, peel: 0.96, leaf: 0.96, bloom: 0.12, tendril: 0.10, root: 0.68, phi: 1.000, hue: 128, diaph: false
+      },
+      crystal_diaphanous_chalice: {
+        name: 'Chalice', stele: 0.72, peel: 0.44, leaf: 0.76, bloom: 0.96, tendril: 0.88, root: 0.62, phi: 1.000, hue: 198, diaph: true
+      },
+      seed_dormant: {
+        name: 'Seed', stele: 0.18, peel: 0.05, leaf: 0.05, bloom: 0.02, tendril: 0.02, root: 0.28, phi: 1.000, hue: 48, diaph: false
+      }
+    };
+
+    const ONTOGENY_STAGE_NAMES = [
+      'Dormant_Seed_Radicle',
+      'Primary_Root_Hook',
+      'Hypocotyl_Emergence',
+      'Cotyledon_Flare',
+      'Basal_Leaf_Rosette',
+      'Juvenile_Stem_Elongation',
+      'Peeling_Branches_Nucleation',
+      'Apical_Floral_Bud',
+      'Opening_Corolla_Cup',
+      'Tendril_Helical_Extend',
+      'Mature_MultiBloom_Crown'
+    ];
+
+    function rgbToHueDeg(r, g, b) {
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const d = mx - mn;
+      if (d < 0.04) return 165;
+      let h = 0;
+      if (mx === r) h = ((g - b) / d) % 6;
+      else if (mx === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      return Math.round(((h * 60) + 360) % 360);
+    }
+
+    const state = {
+      presetKey: 'sapphire_lotus',
+      userEdited: false,
+      manifoldsOn: true,
+      diaphanous: false,
+      cutaway: false,
+      autoSpin: true,
+      manifoldOpacity: 0.24,
+      stele: 0.62,
+      peel: 0.22,
+      leaf: 0.56,
+      bloom: 0.96,
+      tendril: 0.24,
+      root: 0.58,
+      phiMult: 1.000,
+      hue: 220,
+      ontogeny: 1.0,
+      playingOntogeny: false,
+      yaw: 0.42,
+      pitch: 0.26,
+      zoom: 1.08,
+      sliceChamber: 1,
+      sliceDx: 0.14,
+      sliceRb: 0.34,
+      slicePol: 2.10,
+      sliceTau: 0.014
+    };
+
+    const el = (id) => document.getElementById(id);
+
+    // Accessible Tabs with Keyboard Navigation (ArrowLeft, ArrowRight, Home, End)
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    function selectTab(targetTab, moveFocus = false) {
+      for (const t of tabs) {
+        const active = t === targetTab;
+        t.setAttribute('aria-selected', String(active));
+        t.tabIndex = active ? 0 : -1;
+        const panel = el(t.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !active;
+      }
+      if (moveFocus) targetTab.focus();
+      if (targetTab.id === 'tab-chambers') drawChamberSlice();
+      if (targetTab.id === 'tab-dag') updateDagAndSummaryTables();
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => selectTab(tab, false));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') selectTab(tabs[(idx + 1) % tabs.length], true);
+        else if (e.key === 'ArrowLeft') selectTab(tabs[(idx - 1 + tabs.length) % tabs.length], true);
+        else if (e.key === 'Home') selectTab(tabs[0], true);
+        else if (e.key === 'End') selectTab(tabs[tabs.length - 1], true);
+      });
+    });
+
+    function computeEffectiveMorph() {
+      const g = state.ontogeny;
+      const gLeaf = clamp((g - 0.18) / 0.82, 0, 1);
+      const gBranch = clamp((g - 0.42) / 0.58, 0, 1);
+      const gBloom = clamp((g - 0.58) / 0.42, 0, 1);
+      const gTendril = clamp((g - 0.76) / 0.24, 0, 1);
+      const gRoot = clamp((g + 0.12) / 1.12, 0.12, 1);
+
+      const effStele = clamp(0.10 + state.stele * (0.14 + 0.86 * g), 0.12, 1.38);
+      const effPeel = state.peel * gBranch;
+      const effLeaf = state.leaf * gLeaf;
+      const effBloom = state.bloom * gBloom;
+      const effTendril = state.tendril * gTendril;
+      const effRoot = state.root * gRoot;
+
+      const branchCount = effPeel >= 0.42 ? clamp(Math.round(1 + ((effPeel - 0.42) / 0.58) * 7), 1, 8) : 0;
+      const leafCount = effLeaf >= 0.24 ? clamp(Math.round(2 + ((effLeaf - 0.24) / 0.76) * 14), 2, 16) : 0;
+      const petalCount = effBloom >= 0.36 ? (effBloom > 0.84 ? 13 : effBloom > 0.62 ? 8 : 5) : 0;
+      const tendrilCount = effTendril >= 0.52 ? (effTendril > 0.84 ? 2 : 1) : 0;
+      const rootCount = clamp(Math.round(1 + effRoot * 6), 1, 7);
+      const budCount = g > 0.48 && branchCount > 0 ? Math.min(4, branchCount) : 0;
+      const isSeedCoat = g < 0.22;
+
+      return {
+        g, effStele, effPeel, effLeaf, effBloom, effTendril, effRoot,
+        branchCount, leafCount, petalCount, tendrilCount, rootCount, budCount, isSeedCoat
+      };
+    }
+
+    // 3D Geometry Projection & Z-Sorted Torus Manifold Engine
+    function makeProjector(width, height) {
+      const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+      const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+      const dist = 3.9 / Math.max(0.45, state.zoom);
+      const scalePx = Math.min(width, height) * 0.72 * state.zoom;
+      const ox = width * 0.5;
+      const oy = height * 0.58;
+
+      return (x, y, z) => {
+        const yOff = y - 0.42;
+        const rx = x * cy - z * sy;
+        const rz = x * sy + z * cy;
+        const ry = yOff * cp - rz * sp;
+        const fz = yOff * sp + rz * cp + dist;
+        const inv = 1 / Math.max(0.35, fz);
+        return {
+          sx: ox + rx * scalePx * inv * 1.9,
+          sy: oy - ry * scalePx * inv * 1.9,
+          depth: fz,
+          wx: x, wy: y, wz: z
+        };
+      };
+    }
+
+    function pushQuad(list, p0, p1, p2, p3, fill, stroke, alpha) {
+      const z = 0.25 * (p0.depth + p1.depth + p2.depth + p3.depth);
+      list.push({ kind: 'quad', p0, p1, p2, p3, fill, stroke, alpha, z });
+    }
+
+    function pushSegment(list, p0, p1, stroke, lw, alpha) {
+      list.push({ kind: 'seg', p0, p1, stroke, lw, alpha, z: 0.5 * (p0.depth + p1.depth) });
+    }
+
+    function addTorusManifoldShell(list, proj, center, majorR, minorR, polB, tiltX, yaw, thetaSteps, phiSteps, shellType, baseAlpha) {
+      const ca = Math.cos(yaw), sa = Math.sin(yaw);
+      const ct = Math.cos(tiltX), st = Math.sin(tiltX);
+      const evalPt = (th, ph) => {
+        const rad = majorR + minorR * Math.cos(ph);
+        const lx = rad * Math.cos(th);
+        const ly = polB * Math.sin(ph);
+        const lz = rad * Math.sin(th);
+        const ty = ly * ct - lz * st;
+        const tz = ly * st + lz * ct;
+        const wx = center[0] + lx * ca - tz * sa;
+        const wy = center[1] + ty;
+        const wz = center[2] + lx * sa + tz * ca;
+        return proj(wx, wy, wz);
+      };
+
+      const isCarver = shellType === 'torusB';
+      const fillCol = isCarver ? 'rgba(245, 158, 11,' : 'rgba(34, 211, 238,';
+      const ringCol = isCarver ? 'rgba(253, 224, 71,' : 'rgba(165, 243, 252,';
+
+      const grid = [];
+      for (let i = 0; i <= thetaSteps; i++) {
+        const row = [];
+        const th = (i / thetaSteps) * Math.PI * 2;
+        for (let j = 0; j <= phiSteps; j++) {
+          const ph = (j / phiSteps) * Math.PI * 2;
+          row.push(evalPt(th, ph));
+        }
+        grid.push(row);
+      }
+
+      for (let i = 0; i < thetaSteps; i++) {
+        for (let j = 0; j < phiSteps; j++) {
+          const p0 = grid[i][j];
+          const p1 = grid[i + 1][j];
+          const p2 = grid[i + 1][j + 1];
+          const p3 = grid[i][j + 1];
+          const edgeX = p1.sx - p0.sx, edgeY = p1.sy - p0.sy;
+          const edge2X = p3.sx - p0.sx, edge2Y = p3.sy - p0.sy;
+          const area = Math.abs(edgeX * edge2Y - edgeY * edge2X);
+          const fresBoost = clamp(1 - area / 900, 0.25, 1.0);
+          const aFill = clamp(baseAlpha * (0.18 + 0.82 * fresBoost), 0.02, 0.44);
+          const isMeridian = (i % 3 === 0) || (j % 2 === 0);
+          pushQuad(
+            list,
+            p0, p1, p2, p3,
+            `${fillCol}${aFill.toFixed(3)})`,
+            isMeridian ? `${ringCol}${(clamp(baseAlpha * 1.45, 0.10, 0.72)).toFixed(3)})` : null,
+            1
+          );
+        }
+      }
+    }
+
+    function buildBotanical3DScene(morph, proj) {
+      const prims = [];
+      const organAlpha = state.diaphanous ? 0.44 : 0.96;
+      const divAngle = GOLDEN_ANGLE_RAD * state.phiMult;
+      const stemH = 0.25 + 1.05 * morph.effStele;
+      const stemBaseR = 0.046;
+
+      // 1. Rhizotron Collar Slab (y = 0)
+      const slabPts = [
+        proj(-1.25, 0, -1.25),
+        proj(1.25, 0, -1.25),
+        proj(1.25, 0, 1.25),
+        proj(-1.25, 0, 1.25)
+      ];
+      pushQuad(prims, slabPts[0], slabPts[1], slabPts[2], slabPts[3], 'rgba(138, 108, 56, 0.14)', 'rgba(214, 175, 92, 0.42)', 1);
+
+      for (let g = -2; g <= 2; g++) {
+        const k = g * 0.5;
+        pushSegment(prims, proj(-1.25, 0, k), proj(1.25, 0, k), 'rgba(214, 175, 92, 0.16)', 1, 1);
+        pushSegment(prims, proj(k, 0, -1.25), proj(k, 0, 1.25), 'rgba(214, 175, 92, 0.16)', 1, 1);
+      }
+
+      // 2. Stele Stem / Seed Coat
+      if (morph.isSeedCoat) {
+        addTorusManifoldShell(prims, proj, [0, 0.09, 0], 0.04, 0.09, 0.11, 0.1, 0, 14, 10, 'seed', 0.85);
+      }
+      const stemSegs = 9;
+      for (let s = 0; s < stemSegs; s++) {
+        const y0 = (s / stemSegs) * stemH;
+        const y1 = ((s + 1) / stemSegs) * stemH;
+        const r0 = stemBaseR * (1 - 0.28 * (s / stemSegs));
+        const r1 = stemBaseR * (1 - 0.28 * ((s + 1) / stemSegs));
+        const twist0 = state.tendril > 0.65 ? Math.sin(y0 * 5.2) * 0.055 : 0;
+        const twist1 = state.tendril > 0.65 ? Math.sin(y1 * 5.2) * 0.055 : 0;
+        const sides = 7;
+        for (let k = 0; k < sides; k++) {
+          const a0 = (k / sides) * Math.PI * 2;
+          const a1 = ((k + 1) / sides) * Math.PI * 2;
+          if (state.cutaway && Math.cos(a0) < 0 && Math.sin(a0) < 0) continue;
+          const p0 = proj(twist0 + r0 * Math.cos(a0), y0, r0 * Math.sin(a0));
+          const p1 = proj(twist0 + r0 * Math.cos(a1), y0, r0 * Math.sin(a1));
+          const p2 = proj(twist1 + r1 * Math.cos(a1), y1, r1 * Math.sin(a1));
+          const p3 = proj(twist1 + r1 * Math.cos(a0), y1, r1 * Math.sin(a0));
+          const shade = 44 + Math.round(16 * Math.cos(a0 - 0.7));
+          pushQuad(prims, p0, p1, p2, p3, `hsla(138, 64%, ${shade}%, ${organAlpha})`, 'rgba(134, 239, 172, 0.22)', 1);
+        }
+      }
+
+      // 3. Peeling Branches (curvature stratified ascending spiral)
+      for (let b = 0; b < morph.branchCount; b++) {
+        const frac = (b + 1) / (morph.branchCount + 1);
+        const startY = stemH * (0.24 + 0.56 * frac);
+        const az = b * divAngle;
+        const len = 0.34 + 0.26 * (1 - 0.45 * frac) * morph.effPeel;
+        const bSegs = 6;
+        let prev = proj(0, startY, 0);
+        for (let j = 1; j <= bSegs; j++) {
+          const u = j / bSegs;
+          const rad = len * u;
+          const archY = startY + (0.18 + 0.14 * frac) * Math.sin(u * 1.4) + 0.06 * u;
+          const cur = proj(rad * Math.cos(az), archY, rad * Math.sin(az));
+          pushSegment(prims, prev, cur, `hsla(135, 68%, 48%, ${organAlpha})`, Math.max(2, 5.5 - u * 3.5), 1);
+          prev = cur;
+        }
+        if (b < morph.budCount) {
+          const tipRad = len * 1.02;
+          const tipY = startY + (0.18 + 0.14 * frac) * Math.sin(1.4) + 0.07;
+          const tipP = proj(tipRad * Math.cos(az), tipY, tipRad * Math.sin(az));
+          prims.push({ kind: 'dot', p: tipP, r: 5.5, fill: `hsla(${state.hue}, 82%, 66%, ${organAlpha})`, z: tipP.depth });
+        }
+      }
+
+      // 4. Crossing Leaves (phyllotaxis spiral blades)
+      for (let l = 0; l < morph.leafCount; l++) {
+        const frac = l / Math.max(1, morph.leafCount);
+        const isRosette = morph.branchCount === 0 && morph.effStele < 0.45;
+        const ly = isRosette ? (0.08 + 0.16 * frac) : (stemH * (0.22 + 0.60 * frac));
+        const az = l * divAngle;
+        const leafLen = (isRosette ? 0.48 : 0.36 + 0.18 * (1 - 0.5 * frac)) * (0.55 + 0.55 * morph.effLeaf);
+        const leafWidth = isRosette ? 0.12 : 0.078;
+        const ca = Math.cos(az), sa = Math.sin(az);
+        const px = -sa, pz = ca;
+        const segs = 4;
+        let pLPrev = proj(0, ly, 0), pRPrev = proj(0, ly, 0);
+        for (let uStep = 1; uStep <= segs; uStep++) {
+          const u = uStep / segs;
+          const dist = leafLen * u;
+          const arch = dist * (isRosette ? 0.38 : 0.46) - 0.12 * u * u;
+          const halfW = leafWidth * Math.sin(Math.PI * Math.pow(u, 0.72));
+          const cx = dist * ca, cz = dist * sa, cy = ly + arch;
+          const pL = proj(cx + px * halfW, cy, cz + pz * halfW);
+          const pR = proj(cx - px * halfW, cy, cz - pz * halfW);
+          const lit = 40 + Math.round(14 * (1 - u * 0.4));
+          pushQuad(prims, pLPrev, pRPrev, pR, pL, `hsla(146, 65%, ${lit}%, ${organAlpha})`, 'rgba(110, 231, 183, 0.34)', 1);
+          pLPrev = pL;
+          pRPrev = pR;
+        }
+      }
+
+      // 5. Corolla Petals + Golden Stamens
+      const cupY = stemH * 0.96;
+      for (let p = 0; p < morph.petalCount; p++) {
+        const az = p * divAngle;
+        const ca = Math.cos(az), sa = Math.sin(az);
+        const px = -sa, pz = ca;
+        const petalLen = 0.28 + 0.14 * morph.effBloom;
+        const pW = 0.072;
+        const tierLift = 0.14 + 0.10 * ((p % 2 === 0) ? 1 : 0.55);
+        const baseL = proj(0.03 * ca + px * 0.02, cupY, 0.03 * sa + pz * 0.02);
+        const baseR = proj(0.03 * ca - px * 0.02, cupY, 0.03 * sa - pz * 0.02);
+        const midL = proj(0.55 * petalLen * ca + px * pW, cupY + 0.55 * tierLift, 0.55 * petalLen * sa + pz * pW);
+        const midR = proj(0.55 * petalLen * ca - px * pW, cupY + 0.55 * tierLift, 0.55 * petalLen * sa - pz * pW);
+        const tip = proj(petalLen * ca, cupY + tierLift, petalLen * sa);
+        const h = (state.hue + (p % 3) * 8) % 360;
+        pushQuad(prims, baseL, baseR, midR, midL, `hsla(${h}, 86%, 58%, ${organAlpha})`, 'rgba(255,255,255,0.28)', 1);
+        pushQuad(prims, midL, midR, tip, tip, `hsla(${h}, 92%, 68%, ${organAlpha})`, 'rgba(255,255,255,0.34)', 1);
+      }
+      if (morph.petalCount > 0) {
+        for (let s = 0; s < 5; s++) {
+          const sa = s * divAngle;
+          const pTip = proj(0.075 * Math.cos(sa), cupY + 0.16, 0.075 * Math.sin(sa));
+          pushSegment(prims, proj(0, cupY + 0.02, 0), pTip, 'rgba(251, 191, 36, 0.92)', 1.8, 1);
+          prims.push({ kind: 'dot', p: pTip, r: 3.4, fill: '#fbbf24', z: pTip.depth });
+        }
+      }
+
+      // 6. Helical Corkscrew Tendrils
+      for (let t = 0; t < morph.tendrilCount; t++) {
+        const az0 = t * Math.PI + 0.4;
+        const hSegs = 26;
+        let prev = proj(0.02 * Math.cos(az0), stemH * 0.88, 0.02 * Math.sin(az0));
+        for (let k = 1; k <= hSegs; k++) {
+          const u = k / hSegs;
+          const th = az0 + u * Math.PI * 5.2;
+          const rad = 0.08 * Math.sin(u * Math.PI) + 0.03;
+          const ty = stemH * 0.88 + 0.42 * u;
+          const pt = proj(rad * Math.cos(th), ty, rad * Math.sin(th));
+          pushSegment(prims, prev, pt, `hsla(84, 78%, 58%, ${organAlpha})`, 2.2, 1);
+          prev = pt;
+        }
+      }
+
+      // 7. Subterranean Cassini Roots
+      for (let r = 0; r < morph.rootCount; r++) {
+        const az = r * divAngle + 0.35;
+        const depth = 0.30 + 0.46 * morph.effRoot * (r === 0 ? 1.1 : 0.72 + 0.25 * (r % 2));
+        const rSegs = 7;
+        let prev = proj(0, 0, 0);
+        for (let j = 1; j <= rSegs; j++) {
+          const u = j / rSegs;
+          const harm = 1 + 0.22 * Math.cos((r + 2) * u * Math.PI * 2);
+          const spread = (r === 0 ? 0.05 : 0.28) * u * harm;
+          const ry = -depth * u;
+          const pt = proj(spread * Math.cos(az), ry, spread * Math.sin(az));
+          pushSegment(prims, prev, pt, `hsla(36, 72%, 64%, ${organAlpha})`, Math.max(1.4, 5.2 * (1 - 0.68 * u)), 1);
+          prev = pt;
+        }
+      }
+
+      // 8. TRANSLUCENT ENVELOPING T^2 MANIFOLDS ("Manifolds On")
+      if (state.manifoldsOn) {
+        const alpha = state.manifoldOpacity;
+        // Primary Stele Carrier Manifold (torusA - cyan glass)
+        addTorusManifoldShell(prims, proj, [0, stemH * 0.48, 0], 0.38, 0.20, stemH * 0.56 + 0.14, 0.0, 0, 18, 12, 'torusA', alpha);
+
+        // Canopy / Leaf Enveloping Torus & Crossing Carver Torus (torusA cyan + torusB amber)
+        if (morph.leafCount > 0) {
+          const leafCarveSpan = 0.28 + 0.32 * morph.effLeaf;
+          addTorusManifoldShell(prims, proj, [0, stemH * 0.48, 0], 0.46 + 0.12 * morph.effLeaf, 0.16, 0.28, 0.22, 0.4, 16, 10, 'torusA', alpha * 0.88);
+          addTorusManifoldShell(prims, proj, [0.16, stemH * 0.54, 0.08], leafCarveSpan * 0.74, 0.12, 0.24, -0.45, 1.05, 16, 10, 'torusB', alpha * 0.96);
+        }
+
+        // Corolla Cup Negative-Space Crossing Carver Ring (torusB - amber gold halo around flower)
+        if (morph.petalCount > 0) {
+          addTorusManifoldShell(prims, proj, [0, cupY + 0.08, 0], 0.34, 0.10, 0.16, 0.12, 0.6, 18, 10, 'torusB', alpha * 1.05);
+        }
+
+        // Subterranean Cassini Root Envelope Torus
+        if (morph.rootCount > 0) {
+          addTorusManifoldShell(prims, proj, [0, -0.24, 0], 0.26, 0.11, 0.24, 0.15, 0.2, 14, 10, 'torusB', alpha * 0.78);
+        }
+      }
+
+      return prims;
+    }
+
+    function renderViewport3D() {
+      const canvas = el('viewport3d');
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const w = rect.width, h = rect.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Subtle atmospheric backdrop horizon line
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#0a1426');
+      grad.addColorStop(0.58, '#101d32');
+      grad.addColorStop(0.59, '#19140e');
+      grad.addColorStop(1, '#0b0805');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const morph = computeEffectiveMorph();
+      const proj = makeProjector(w, h);
+      const prims = buildBotanical3DScene(morph, proj);
+      prims.sort((a, b) => b.z - a.z);
+
+      for (const item of prims) {
+        if (item.kind === 'quad') {
+          ctx.beginPath();
+          ctx.moveTo(item.p0.sx, item.p0.sy);
+          ctx.lineTo(item.p1.sx, item.p1.sy);
+          ctx.lineTo(item.p2.sx, item.p2.sy);
+          ctx.lineTo(item.p3.sx, item.p3.sy);
+          ctx.closePath();
+          ctx.fillStyle = item.fill;
+          ctx.fill();
+          if (item.stroke) {
+            ctx.strokeStyle = item.stroke;
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+          }
+        } else if (item.kind === 'seg') {
+          ctx.beginPath();
+          ctx.moveTo(item.p0.sx, item.p0.sy);
+          ctx.lineTo(item.p1.sx, item.p1.sy);
+          ctx.strokeStyle = item.stroke;
+          ctx.lineWidth = item.lw;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        } else if (item.kind === 'dot') {
+          ctx.beginPath();
+          ctx.arc(item.p.sx, item.p.sy, item.r, 0, Math.PI * 2);
+          ctx.fillStyle = item.fill;
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+
+      // Update live telemetry badges
+      const stageIdx = Math.min(10, Math.round(morph.g * 10));
+      el('ontogenyName').textContent = `${stageIdx} · ${ONTOGENY_STAGE_NAMES[stageIdx]}`;
+      el('ontogenyFrac').textContent = `t = ${morph.g.toFixed(2)}`;
+      el('hudStagePill').textContent = `Stage ${stageIdx}/10 · ${ONTOGENY_STAGE_NAMES[stageIdx].split('_')[0]}`;
+      el('hudManifoldPill').textContent = state.manifoldsOn ? `Manifolds: On (${Math.round(state.manifoldOpacity * 100)}%)` : 'Manifolds: Off';
+      const totalOrgans = 1 + morph.branchCount + morph.leafCount + morph.petalCount + morph.tendrilCount + morph.rootCount + morph.budCount;
+      el('hudOrganPill').textContent = `Organs: ${totalOrgans}`;
+      const r0 = 0.14;
+      const b0 = 0.85 + 0.65 * morph.effStele;
+      el('hudCurv').textContent = `κ_pol = ${(r0 / (b0 * b0)).toFixed(3)}`;
+
+      const viewDesc = `${state.diaphanous ? 'Diaphanous' : 'Clear'} + ${state.manifoldsOn ? `Manifolds On (${Math.round(state.manifoldOpacity * 100)}%)` : 'Manifolds Off'}`;
+      el('footMode').textContent = viewDesc;
+      el('footNodes').textContent = totalOrgans;
+      el('footLeaves').textContent = morph.leafCount;
+      el('footPetals').textContent = morph.petalCount;
+      el('footRoots').textContent = morph.rootCount;
+      el('footBranches').textContent = morph.branchCount;
+    }
+
+    // Interactive 2D Cross-Section Chamber Field Lab
+    function drawChamberSlice() {
+      const c = el('sliceCanvas');
+      const ctx = c.getContext('2d');
+      const w = c.width, h = c.height;
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      const mode = state.sliceChamber;
+      const dx = state.sliceDx;
+      const Rb = state.sliceRb;
+      const pol = state.slicePol;
+      const tau = state.sliceTau;
+      const Ra = 0.42, rA = 0.14, bA = rA * pol;
+      const rB = 0.13, bB = rB * (0.9 + 0.4 * pol);
+
+      const smax = (a, b, t) => {
+        const m = Math.max(a, b);
+        const da = (a - m) / t, db = (b - m) / t;
+        return m + t * Math.log(Math.exp(da) + Math.exp(db));
+      };
+
+      for (let py = 0; py < h; py++) {
+        const y = ((h - 1 - py) / h - 0.5) * 1.9;
+        for (let px = 0; px < w; px++) {
+          const x = (px / w - 0.5) * 1.9;
+          const fa = Math.min(rA, bA) * (Math.hypot((Math.abs(x) - Ra) / rA, y / bA) - 1);
+          const fb = Math.min(rB, bB) * (Math.hypot((Math.abs(x - dx) - Rb) / rB, (y - 0.08) / bB) - 1);
+
+          let field;
+          if (mode === 0) field = smax(fa, fb, tau);
+          else if (mode === 1) field = smax(fa, -fb, tau);
+          else if (mode === 2) field = smax(-fa, fb, tau);
+          else field = smax(-fa, -fb, tau);
+
+          let r = 10, g = 16, b = 28;
+          if (field <= 0) {
+            const depth = clamp(-field * 12, 0.15, 1);
+            r = Math.round(18 + 20 * depth);
+            g = Math.round(92 + 128 * depth);
+            b = Math.round(68 + 64 * depth);
+          } else {
+            const rings = Math.exp(-field * 18) * 0.25;
+            r = Math.round(10 + rings * 30);
+            g = Math.round(16 + rings * 50);
+            b = Math.round(28 + rings * 75);
+          }
+
+          // Superimpose F_a=0 (cyan) and F_b=0 (amber) contours
+          if (Math.abs(fa) < 0.012) {
+            const k = 1 - Math.abs(fa) / 0.012;
+            r = Math.round(r * (1 - k) + 34 * k);
+            g = Math.round(g * (1 - k) + 211 * k);
+            b = Math.round(b * (1 - k) + 238 * k);
+          }
+          if (Math.abs(fb) < 0.012) {
+            const k = 1 - Math.abs(fb) / 0.012;
+            r = Math.round(r * (1 - k) + 245 * k);
+            g = Math.round(g * (1 - k) + 158 * k);
+            b = Math.round(b * (1 - k) + 11 * k);
+          }
+
+          const idx = (py * w + px) * 4;
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+
+    // Load Real Dawn WebGPU Plates (prefers renders_v2/, falls back cleanly to renders/)
+    async function loadWebGpuGallery() {
+      const grid = el('galleryGrid');
+      const status = el('galleryStatus');
+      const candidates = [
+        { title: 'Translucent Manifolds On Quartet (Clear · Diaphanous · Manifolds · Both)', primary: './renders_v2/manifolds_on_compare.png', fallback: './renders/manifolds_probe.png' },
+        { title: '10-Phase Continuous Seed → Crown Ontogeny Strip', primary: './renders_v2/seed_to_plant_growth_strip.png', fallback: './renders/seed_to_plant_growth_strip.png' },
+        { title: 'Animated Seed → Crown Growth (APNG)', primary: './renders_v2/seed_to_plant_growth.apng', fallback: './renders/seed_to_plant_growth.apng' },
+        { title: '8-Species 40D Morphology Sweep Grid', primary: './renders_v2/morphologies_40d_grid.png', fallback: './renders/morphologies_40d_grid.png' },
+        { title: '8-Niche GPU QCSP Closed-Loop Attractor Grid (Clear vs Manifolds On)', primary: './renders_v2/learned_attractors_grid.png', fallback: './renders/learned_attractors_grid.png' },
+        { title: 'QCSP Bridge End-to-End Compare (Clear · Diaphanous · Manifolds)', primary: './renders_v2/qcsp_bridge_compare.png', fallback: './renders/qcsp_bridge_compare.png' }
+      ];
+
+      grid.innerHTML = '';
+      let v2Found = 0;
+
+      for (const item of candidates) {
+        const card = document.createElement('article');
+        card.className = 'plate-card';
+        const head = document.createElement('div');
+        head.className = 'panel-head';
+        const title = document.createElement('h3');
+        title.className = 'panel-title';
+        title.textContent = item.title;
+        const badge = document.createElement('span');
+        badge.className = 'pill';
+        badge.textContent = 'WebGPU';
+        head.append(title, badge);
+
+        const img = document.createElement('img');
+        img.className = 'plate-img';
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.src = item.primary;
+        img.addEventListener('load', () => {
+          if (img.src.includes('renders_v2')) {
+            v2Found++;
+            badge.textContent = 'renders_v2 Ready';
+            badge.classList.add('pill-emerald');
+            status.textContent = `Loaded ${v2Found} Dawn Metal WebGPU v2 plates (with 10-stage ontogeny, 8 GPU niches, and translucent Manifolds On quartets).`;
+          }
+        });
+        img.addEventListener('error', () => {
+          if (!img.dataset.triedFallback && item.fallback) {
+            img.dataset.triedFallback = '1';
+            badge.textContent = 'renders v1';
+            img.src = item.fallback;
+          } else {
+            badge.textContent = 'Training...';
+          }
+        });
+
+        card.append(head, img);
+        grid.appendChild(card);
+      }
+      status.textContent = 'Connecting to local WebGPU PNG/APNG outputs (if GPU training is still finishing, click Refresh WebGPU Plates in a few seconds).';
+    }
+
+    async function updateDagAndSummaryTables() {
+      const m = computeEffectiveMorph();
+      const total = 1 + m.branchCount + m.leafCount + m.petalCount + m.tendrilCount + m.rootCount + m.budCount;
+      el('dagNodeTotal').textContent = `${total} active nodes`;
+      const bStem = 0.85 + 0.65 * m.effStele;
+      const rows = [
+        ['STELE_STEM', 'POS_POS (0)', 1, `0.06 / 0.14 / ${bStem.toFixed(2)}`, (0.14 / (bStem * bStem)).toFixed(3)],
+        ['PEELING_BRANCH', 'POS_POS (0)', m.branchCount, `0.24 / 0.09 / ${(bStem * 0.52).toFixed(2)}`, (0.09 / ((bStem * 0.52) ** 2)).toFixed(3)],
+        ['CROSSING_LEAF', 'NEG_POS (1)', m.leafCount, `0.42 / 0.14 / 0.34`, (0.14 / (0.34 * 0.34)).toFixed(3)],
+        ['COROLLA_PETAL', 'NEG_POS (1)', m.petalCount, `0.32 / 0.08 / 0.24`, (0.08 / (0.24 * 0.24)).toFixed(3)],
+        ['CHILD_TENDRIL', 'POS_NEG (3)', m.tendrilCount, `0.08 / 0.03 / 0.22`, (0.03 / (0.22 * 0.22)).toFixed(3)],
+        ['LATERAL_ROOT', 'POS_POS + Cassini', m.rootCount, `0.18 / 0.09 / 0.38`, (0.09 / (0.38 * 0.38)).toFixed(3)]
+      ];
+      const dagRowEls = rows.map((r) => {
+        const tr = document.createElement('tr');
+        for (const c of r) {
+          const td = document.createElement('td');
+          td.textContent = String(c);
+          tr.appendChild(td);
+        }
+        return tr;
+      });
+      el('dagTbody').replaceChildren(...dagRowEls);
+    }
+
+    const FALLBACK_ATTRACTORS = [
+      { niche: 'succulent_rosette', label: 'Attractor_Succulent_Rosette', bestConfirmedScore: 179.91, nodeCount: 17, wireBytes: 1039, psnrDb: 58.49 },
+      { niche: 'sapphire_lotus', label: 'Attractor_Sapphire_Lotus', bestConfirmedScore: 196.01, nodeCount: 34, wireBytes: 1902, psnrDb: 49.6 },
+      { niche: 'corkscrew_vine', label: 'Attractor_Corkscrew_Vine', bestConfirmedScore: 217.92, nodeCount: 36, wireBytes: 1936, psnrDb: 48.38 },
+      { niche: 'multi_bloom_umbel', label: 'Attractor_MultiBloom_Umbel', bestConfirmedScore: 206.66, nodeCount: 48, wireBytes: 2552, psnrDb: 51.46 },
+      { niche: 'golden_pagoda_spire', label: 'Attractor_Golden_Pagoda_Spire', bestConfirmedScore: 229.19, nodeCount: 35, wireBytes: 1903, psnrDb: 49.18 },
+      { niche: 'abyssal_cassini_kelp', label: 'Attractor_Abyssal_Cassini_Kelp', bestConfirmedScore: 212.65, nodeCount: 35, wireBytes: 1914, psnrDb: 49.89 },
+      { niche: 'emerald_fern_cascade', label: 'Attractor_Emerald_Fern_Cascade', bestConfirmedScore: 219.03, nodeCount: 23, wireBytes: 1298, psnrDb: 55.12 },
+      { niche: 'crystal_diaphanous_chalice', label: 'Attractor_Crystal_Chalice', bestConfirmedScore: 217.06, nodeCount: 31, wireBytes: 1739, psnrDb: 52.91 }
+    ];
+
+    function hydratePresetsFromAttractors(atts, { forceApply = false } = {}) {
+      const sel = el('nicheSelect');
+      const prevKey = sel.value || state.presetKey;
+      const syncedKeys = [];
+
+      for (const a of atts) {
+        const key = a.niche || a.label.toLowerCase().replace(/^attractor_/, '');
+        const base = PRESETS[key] || {
+          name: (a.label || key).replace(/^Attractor_/, '').split('_').at(-1) || key,
+          stele: 0.62, peel: 0.35, leaf: 0.56, bloom: 0.60, tendril: 0.30, root: 0.58,
+          phi: 1.000, hue: 165, diaph: false
+        };
+        const z6 = Array.isArray(a.z6) && a.z6.length >= 6 ? a.z6 : null;
+        const ch40 = Array.isArray(a.channels40) && a.channels40.length >= 40 ? a.channels40 : null;
+        const derivedHue = ch40 ? rgbToHueDeg(ch40[37], ch40[38], ch40[39]) : base.hue;
+        const derivedDiaph = ch40 ? ch40[36] > 0.45 : (typeof base.diaph === 'boolean' ? base.diaph : a.secondaryLabel === 'diaphanous_on');
+
+        PRESETS[key] = {
+          name: base.name,
+          stele: z6 ? clamp(Number(z6[0]), 0.18, 1.38) : base.stele,
+          peel: z6 ? clamp(Number(z6[1]), 0.05, 1.00) : base.peel,
+          leaf: z6 ? clamp(Number(z6[2]), 0.05, 1.00) : base.leaf,
+          root: z6 ? clamp(Number(z6[3]), 0.05, 1.00) : base.root,
+          bloom: z6 ? clamp(Number(z6[4]), 0.02, 1.00) : base.bloom,
+          tendril: z6 ? clamp(Number(z6[5]), 0.02, 1.00) : base.tendril,
+          phi: base.phi ?? 1.000,
+          hue: ch40 && (Math.max(ch40[37], ch40[38], ch40[39]) - Math.min(ch40[37], ch40[38], ch40[39]) > 0.08) ? derivedHue : base.hue,
+          diaph: derivedDiaph,
+          score: a.bestConfirmedScore,
+          nodeCount: a.nodeCount,
+          z6Synced: Boolean(z6)
+        };
+        syncedKeys.push({
+          key,
+          label: `${(a.label || key).replace(/^Attractor_/, '').replaceAll('_', ' ')} (${a.bestConfirmedScore} · ${a.nodeCount} nodes)`
+        });
+      }
+
+      const optionEls = syncedKeys.map((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.key;
+        opt.textContent = item.label;
+        return opt;
+      });
+      if (PRESETS.seed_dormant) {
+        const seedOpt = document.createElement('option');
+        seedOpt.value = 'seed_dormant';
+        seedOpt.textContent = 'Dormant Seed + Radicle Hook';
+        optionEls.push(seedOpt);
+      }
+      sel.replaceChildren(...optionEls);
+
+      const targetKey = PRESETS[prevKey] ? prevKey : (syncedKeys[0]?.key ?? 'seed_dormant');
+      sel.value = targetKey;
+      if (forceApply || !state.userEdited) {
+        applyPreset(targetKey, { fromSync: true });
+      }
+    }
+
+    async function syncTrainerPresetsAndSummary({ forceApply = false } = {}) {
+      let atts = FALLBACK_ATTRACTORS;
+      let sourceTag = 'Builtin Defaults';
+      try {
+        let resp = await fetch('./renders_v2/niche_attractors_v1.json', { cache: 'no-store' });
+        if (resp.ok) {
+          const json = await resp.json();
+          if (Array.isArray(json?.attractors) && json.attractors.length > 0) {
+            atts = json.attractors;
+            sourceTag = 'niche_attractors_v1.json';
+          }
+        } else {
+          resp = await fetch('./renders_v2/cli_summary.json', { cache: 'no-store' });
+          if (!resp.ok) resp = await fetch('./renders/cli_summary.json', { cache: 'no-store' });
+          if (resp.ok) {
+            const json = await resp.json();
+            if (Array.isArray(json?.studies?.learnedAttractors) && json.studies.learnedAttractors.length > 0) {
+              atts = json.studies.learnedAttractors;
+              sourceTag = 'cli_summary.json';
+            }
+          }
+        }
+      } catch {
+        // Offline / file:// protocol fallback uses verified GPU metrics above
+      }
+
+      hydratePresetsFromAttractors(atts, { forceApply });
+      el('gpuSummaryStatus').textContent = `${atts.length} GPU Species (${sourceTag})`;
+      const rowEls = atts.map((a) => {
+        const tr = document.createElement('tr');
+        const cells = [
+          (a.label || a.niche).replace(/^Attractor_/, ''),
+          a.bestConfirmedScore,
+          a.nodeCount,
+          `${a.wireBytes} B`,
+          `${a.psnrDb} dB`
+        ];
+        for (const val of cells) {
+          const td = document.createElement('td');
+          td.textContent = String(val);
+          tr.appendChild(td);
+        }
+        return tr;
+      });
+      el('gpuAttractorsTbody').replaceChildren(...rowEls);
+    }
+
+    function syncControlsToState({ markEdited = false } = {}) {
+      if (markEdited) state.userEdited = true;
+      state.manifoldsOn = el('chkManifolds').checked;
+      state.diaphanous = el('chkDiaphanous').checked;
+      state.cutaway = el('chkCutaway').checked;
+      state.autoSpin = el('chkSpin').checked;
+      state.manifoldOpacity = Number(el('rngManOpacity').value);
+      state.stele = Number(el('rngStele').value);
+      state.peel = Number(el('rngPeel').value);
+      state.leaf = Number(el('rngLeaf').value);
+      state.bloom = Number(el('rngBloom').value);
+      state.tendril = Number(el('rngTendril').value);
+      state.root = Number(el('rngRoot').value);
+      state.phiMult = Number(el('rngPhi').value);
+      state.hue = Number(el('rngHue').value);
+      state.ontogeny = Number(el('rngOntogeny').value);
+
+      el('valManOpacity').textContent = state.manifoldOpacity.toFixed(2);
+      el('valStele').textContent = state.stele.toFixed(2);
+      el('valPeel').textContent = state.peel.toFixed(2);
+      el('valLeaf').textContent = state.leaf.toFixed(2);
+      el('valBloom').textContent = state.bloom.toFixed(2);
+      el('valTendril').textContent = state.tendril.toFixed(2);
+      el('valRoot').textContent = state.root.toFixed(2);
+      el('valPhi').textContent = state.phiMult.toFixed(3);
+      el('valHue').textContent = `${state.hue}°`;
+
+      const [wStr, pStr, psnrStr] = el('codecSel').value.split(':');
+      el('valPsnr').textContent = `${psnrStr} dB`;
+      const baseBytes = wStr === '12' ? 1048 : wStr === '16' ? 1248 : wStr === '18' ? 1429 : 1725;
+      el('valWireSize').textContent = `${baseBytes} B`;
+
+      const manFlag = state.manifoldsOn ? 'on' : 'off';
+      const diaphFlag = state.diaphanous ? 'on' : 'off';
+      el('cliHint').textContent = `node engine/ToroidalEngineCli.js --task all --extended --save-models --steps 10 --wire-width ${wStr} --wire-pbits ${pStr} --diaphanous ${diaphFlag} --manifolds ${manFlag} --manifold-opacity ${state.manifoldOpacity.toFixed(2)}`;
+
+      if (!el('panel-dag').hidden) updateDagAndSummaryTables();
+    }
+
+    function applyPreset(key, { fromSync = false } = {}) {
+      const p = PRESETS[key];
+      if (!p) return;
+      if (!fromSync) state.userEdited = false;
+      state.presetKey = key;
+      el('badgeNiche').textContent = p.z6Synced ? `${p.name} · GPU` : p.name;
+      el('rngStele').value = p.stele;
+      el('rngPeel').value = p.peel;
+      el('rngLeaf').value = p.leaf;
+      el('rngBloom').value = p.bloom;
+      el('rngTendril').value = p.tendril;
+      el('rngRoot').value = p.root;
+      el('rngPhi').value = p.phi;
+      el('rngHue').value = p.hue;
+      el('chkDiaphanous').checked = p.diaph;
+      if (key === 'seed_dormant') el('rngOntogeny').value = 0.0;
+      else if (Number(el('rngOntogeny').value) < 0.15) el('rngOntogeny').value = 1.0;
+      syncControlsToState({ markEdited: false });
+    }
+
+    // Event bindings
+    el('nicheSelect').addEventListener('change', (e) => applyPreset(e.target.value));
+    [
+      'chkManifolds', 'chkDiaphanous', 'chkCutaway', 'chkSpin',
+      'rngManOpacity', 'rngStele', 'rngPeel', 'rngLeaf', 'rngBloom',
+      'rngTendril', 'rngRoot', 'rngPhi', 'rngHue', 'rngOntogeny', 'codecSel'
+    ].forEach((id) => el(id).addEventListener('input', () => syncControlsToState({ markEdited: true })));
+
+    ['chamberModeSel', 'rngSliceDx', 'rngSliceRb', 'rngSlicePol', 'rngSliceTau'].forEach((id) => {
+      el(id).addEventListener('input', () => {
+        state.sliceChamber = Number(el('chamberModeSel').value);
+        state.sliceDx = Number(el('rngSliceDx').value);
+        state.sliceRb = Number(el('rngSliceRb').value);
+        state.slicePol = Number(el('rngSlicePol').value);
+        state.sliceTau = Number(el('rngSliceTau').value);
+        el('valSliceDx').textContent = state.sliceDx.toFixed(2);
+        el('valSliceRb').textContent = state.sliceRb.toFixed(2);
+        el('valSlicePol').textContent = state.slicePol.toFixed(2);
+        el('valSliceTau').textContent = state.sliceTau.toFixed(3);
+        const names = ['POS_POS (Union)', 'NEG_POS (Carved Blade)', 'NEG_NEG (Inverse)', 'POS_NEG (Exterior)'];
+        el('sliceChamberLabel').textContent = names[state.sliceChamber];
+        drawChamberSlice();
+      });
+    });
+
+    el('btnPlayOntogeny').addEventListener('click', () => {
+      state.playingOntogeny = !state.playingOntogeny;
+      el('btnPlayOntogeny').textContent = state.playingOntogeny ? '❚❚ Pause Growth' : '▶ Play Growth';
+      if (state.playingOntogeny && state.ontogeny >= 0.99) {
+        state.ontogeny = 0.0;
+        el('rngOntogeny').value = 0.0;
+      }
+    });
+
+    el('btnResetCam').addEventListener('click', () => {
+      state.yaw = 0.42;
+      state.pitch = 0.26;
+      state.zoom = 1.08;
+    });
+
+    el('btnCopyCli').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(el('cliHint').textContent);
+        el('btnCopyCli').textContent = 'Copied!';
+        setTimeout(() => { el('btnCopyCli').textContent = 'Copy Dawn CLI'; }, 1500);
+      } catch {
+        // Clipboard blocked fallback
+      }
+    });
+
+    el('btnReloadPlates').addEventListener('click', () => {
+      loadWebGpuGallery();
+      syncTrainerPresetsAndSummary({ forceApply: true });
+      updateDagAndSummaryTables();
+    });
+
+    // Drag to Orbit + Wheel to Zoom
+    const vp = el('viewport3d');
+    let dragging = false, lastX = 0, lastY = 0;
+    vp.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      vp.setPointerCapture(e.pointerId);
+    });
+    vp.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      state.yaw += (e.clientX - lastX) * 0.008;
+      state.pitch = clamp(state.pitch + (e.clientY - lastY) * 0.006, -0.75, 1.15);
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    vp.addEventListener('pointerup', () => { dragging = false; });
+    vp.addEventListener('pointercancel', () => { dragging = false; });
+    vp.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.zoom = clamp(state.zoom * (e.deltaY > 0 ? 0.93 : 1.07), 0.55, 2.2);
+    }, { passive: false });
+
+    // Animation loop
+    let lastTs = performance.now();
+    function tick(now) {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+      if (state.autoSpin && !dragging && !el('panel-live').hidden) {
+        state.yaw += dt * 0.42;
+      }
+      if (state.playingOntogeny) {
+        state.ontogeny += dt * 0.14;
+        if (state.ontogeny >= 1.0) {
+          state.ontogeny = 1.0;
+          state.playingOntogeny = false;
+          el('btnPlayOntogeny').textContent = '▶ Play Growth';
+        }
+        el('rngOntogeny').value = state.ontogeny.toFixed(2);
+      }
+      if (!el('panel-live').hidden) {
+        renderViewport3D();
+      }
+      requestAnimationFrame(tick);
+    }
+
+    applyPreset('sapphire_lotus');
+    loadWebGpuGallery();
+    updateDagAndSummaryTables();
+    syncTrainerPresetsAndSummary({ forceApply: false });
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

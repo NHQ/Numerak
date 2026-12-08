@@ -1,0 +1,34 @@
+{
+  "format": "numerak-botanical-manifest-v1",
+  "backend": "webgpu",
+  "modelsDir": "models/botanical",
+  "extended": true,
+  "steps": 6,
+  "wireConfig": {
+    "width": 18,
+    "pBits": 10,
+    "codecProfile": "sub252_harmonic"
+  },
+  "ontogenySteps": 0,
+  "learnedAttractorsCount": 8,
+  "files": [
+    "checkpoints/qcsp_bridge_succulent_rosette_v1.json",
+    "phenotypes/succulent_rosette.nmt6",
+    "checkpoints/qcsp_bridge_sapphire_lotus_v1.json",
+    "phenotypes/sapphire_lotus.nmt6",
+    "checkpoints/qcsp_bridge_corkscrew_vine_v1.json",
+    "phenotypes/corkscrew_vine.nmt6",
+    "checkpoints/qcsp_bridge_multi_bloom_umbel_v1.json",
+    "phenotypes/multi_bloom_umbel.nmt6",
+    "checkpoints/qcsp_bridge_golden_pagoda_spire_v1.json",
+    "phenotypes/golden_pagoda_spire.nmt6",
+    "checkpoints/qcsp_bridge_abyssal_cassini_kelp_v1.json",
+    "phenotypes/abyssal_cassini_kelp.nmt6",
+    "checkpoints/qcsp_bridge_emerald_fern_cascade_v1.json",
+    "phenotypes/emerald_fern_cascade.nmt6",
+    "checkpoints/qcsp_bridge_crystal_diaphanous_chalice_v1.json",
+    "phenotypes/crystal_diaphanous_chalice.nmt6",
+    "niche_attractors_v1.json",
+    "botanical_manifest.json"
+  ]
+}

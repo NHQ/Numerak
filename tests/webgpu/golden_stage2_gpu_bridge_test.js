@@ -18,6 +18,12 @@ import {
   createMetamorphicTorusSpec,
   GoldenNeuralQCSPBridge
 } from '../../deep_learning/GoldenNeuralQCSPBridge.js';
+import {
+  createDefaultTrainedBotanicalGenerator,
+  exportBotanicalLatentCheckpoint,
+  loadBotanicalLatentCheckpoint,
+  interpolateLatentTrajectory
+} from '../../engine/manifold_torus/BotanicalLatent34Plus6Trainer.js';
 import { assertPositiveJsModuleContracts } from '../helpers/PositiveSyntaxGates.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -155,8 +161,61 @@ describe('DSL v3 Stage-2: GPU Factored Causal Rollouts & Closed-Loop Morphogenet
       assert.ok(rtOnto.confirmedCount >= 1);
       assert.ok(rtOnto.convergedPhases >= 4, `Expected >= 4/5 ontogeny phases converged, got ${rtOnto.convergedPhases}`);
       assert.equal(rtOnto.gpuProposalInvPassed, true);
+
+      // 3. Export bridge checkpoint bundle and verify JSON round-trip + warm-start on fresh bridge
+      const exportedBundle = await bridge.exportCheckpoints({ testSuite: 'stage2_roundtrip' });
+      const parsedBundle = JSON.parse(JSON.stringify(exportedBundle));
+      assert.equal(parsedBundle.format, 'numerak-neural-qcsp-bridge-v1');
+      assert.equal(parsedBundle.causalCheckpoint?.format, 'numerak-causal-ast-generator-v1');
+      assert.equal(typeof parsedBundle.causalCheckpoint?.gpuCheckpoint?.checksum, 'string');
+      assert.ok(parsedBundle.causalCheckpoint.gpuCheckpoint.checksum.length > 0);
+      assert.ok(parsedBundle.causalCheckpoint?.gpuCheckpoint?.weights?.wPackedBase64);
+      assert.ok(parsedBundle.bidirCheckpoint?.checksum);
+
+      const bridge2 = new GoldenNeuralQCSPBridge(device, {
+        codec: GLOAT16_UNIFORM_252,
+        causalSeqLen: 48,
+        causalDModel: 64,
+        bidirDModel: 64,
+        enableFactoredGloatGpu: true,
+        seed: 2584
+      });
+      try {
+        const warmRes = await bridge2.runMorphogeneticClosedLoop(ontoSpec, {
+          GoldenProcessRunnerClass: GoldenProcessRunner,
+          rounds: 1,
+          batchSize: 4,
+          targetCount: 48,
+          causalEpochsPerRound: 2,
+          bidirEpochsPerRound: 1,
+          seed: 2584,
+          checkpointBundle: parsedBundle
+        });
+        assert.ok(warmRes.rounds[0].confirmedCount >= 1);
+        assert.equal(warmRes.rounds[0].gpuProposalInvPassed, true);
+      } finally {
+        bridge2.destroy();
+      }
     } finally {
       bridge.destroy();
+    }
+  });
+
+  it('round-trips BotanicalLatent34Plus6Trainer checkpoints bit-identically through JSON', () => {
+    const genA = createDefaultTrainedBotanicalGenerator();
+    const ckpt = JSON.parse(JSON.stringify(exportBotanicalLatentCheckpoint(genA, { tag: 'unit_test' })));
+    assert.equal(ckpt.format, 'numerak-botanical-latent-34plus6-v1');
+    const genB = loadBotanicalLatentCheckpoint(ckpt);
+
+    const zStart = Float64Array.from([0.1, 0.1, 0.2, 0.3, 0.1, 0.1]);
+    const zEnd = Float64Array.from([0.9, 0.85, 0.9, 0.95, 0.9, 0.92]);
+    const trajA = interpolateLatentTrajectory(genA, zStart, zEnd, 5);
+    const trajB = interpolateLatentTrajectory(genB, zStart, zEnd, 5);
+    assert.equal(trajA.length, trajB.length);
+    for (let f = 0; f < trajA.length; f++) {
+      for (let c = 0; c < 40; c++) {
+        assert.equal(trajA[f].channels40[c], trajB[f].channels40[c], `Channel mismatch at frame ${f} axis ${c}`);
+      }
     }
   });
 });

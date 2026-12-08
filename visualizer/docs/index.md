@@ -10,8 +10,11 @@ hero:
       text: Get Started
       link: /guide/introduction
     - theme: alt
-      text: Golden Numerical System
-      link: /guide/golden-numerical-system
+      text: Theory & Whitepapers
+      link: /theory/index
+    - theme: alt
+      text: Research Studies
+      link: /studies/index
     - theme: alt
       text: API Reference
       link: /api/math/tensor_api

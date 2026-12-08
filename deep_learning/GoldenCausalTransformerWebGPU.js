@@ -2152,6 +2152,118 @@ export class GoldenCausalTransformerWebGPU {
     return true;
   }
 
+  async exportCheckpoint(meta = {}) {
+    if (!this._buffers?.wPackedBuf || !this._layout) {
+      throw new Error('GoldenCausalTransformerWebGPU must be initialized before exportCheckpoint()');
+    }
+    const dev = this.device;
+    const b = this._buffers;
+    const L = this._layout;
+    const cfg = this.config;
+
+    const readPacked = dev.createBuffer({ size: b.wPackedBuf.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const readVal = dev.createBuffer({ size: b.wValBuf.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const readRem = dev.createBuffer({ size: b.remBuf.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = dev.createCommandEncoder();
+    enc.copyBufferToBuffer(b.wPackedBuf, 0, readPacked, 0, b.wPackedBuf.size);
+    enc.copyBufferToBuffer(b.wValBuf, 0, readVal, 0, b.wValBuf.size);
+    enc.copyBufferToBuffer(b.remBuf, 0, readRem, 0, b.remBuf.size);
+    dev.queue.submit([enc.finish()]);
+
+    await Promise.all([
+      readPacked.mapAsync(GPUMapMode.READ),
+      readVal.mapAsync(GPUMapMode.READ),
+      readRem.mapAsync(GPUMapMode.READ)
+    ]);
+    const wPacked = new Uint32Array(readPacked.getMappedRange(0, L.totalWeightCells * 16).slice(0));
+    const wVal = new Int32Array(readVal.getMappedRange(0, L.totalWeightCells * 4).slice(0));
+    const wRem = new Int32Array(readRem.getMappedRange(0, L.totalWeightCells * 8).slice(0));
+    readPacked.unmap();
+    readVal.unmap();
+    readRem.unmap();
+    readPacked.destroy();
+    readVal.destroy();
+    readRem.destroy();
+
+    const checksum = computeCausalWeightChecksum(wPacked, wVal, wRem);
+    let nonZeroCount = 0;
+    let maxAbsWeight = 0;
+    for (let i = 0; i < L.totalWeightCells; i++) {
+      const v = wVal[i];
+      if (v !== 0) {
+        nonZeroCount += 1;
+        const av = Math.abs(v);
+        if (av > maxAbsWeight) maxAbsWeight = av;
+      }
+    }
+
+    return {
+      format: GOLDEN_CAUSAL_TF_CHECKPOINT_FORMAT,
+      version: 1,
+      createdAt: new Date().toISOString(),
+      endianness: 'little',
+      checksum,
+      architecture: {
+        inMode: cfg.inMode,
+        vocabOrPatch: L.vocabOrPatch,
+        seqLen: L.T,
+        dModel: L.D,
+        numHeads: L.H,
+        ffnDim: L.F,
+        numLayers: L.L,
+        numClasses: L.K,
+        mulMode: cfg.mulMode,
+        enablePisanoRoPE: Boolean(cfg.enablePisanoRoPE),
+        enableCassiniSSM: Boolean(cfg.enableCassiniSSM),
+        enableDCA: cfg.enableDCA !== false,
+        dirtySlots: cfg.dirtySlots | 0,
+        maxWeightOrd: cfg.maxWeightOrd | 0,
+        actCap: cfg.actCap | 0,
+        totalWeightCells: L.totalWeightCells
+      },
+      weightStats: {
+        totalWeightCells: L.totalWeightCells,
+        nonZeroWeights: nonZeroCount,
+        sparsityPct: +((1 - nonZeroCount / Math.max(1, L.totalWeightCells)) * 100).toFixed(2),
+        maxAbsWeight
+      },
+      meta: { ...meta },
+      weights: {
+        wPackedBase64: bytesToBase64Causal(new Uint8Array(wPacked.buffer)),
+        wValBase64: bytesToBase64Causal(new Uint8Array(wVal.buffer)),
+        wRemBase64: bytesToBase64Causal(new Uint8Array(wRem.buffer))
+      }
+    };
+  }
+
+  loadCheckpoint(checkpoint) {
+    if (!checkpoint || checkpoint.format !== GOLDEN_CAUSAL_TF_CHECKPOINT_FORMAT) {
+      throw new Error(`Invalid GoldenCausalTransformer checkpoint format: ${checkpoint?.format}`);
+    }
+    if (!this._buffers?.wPackedBuf || !this._layout) {
+      throw new Error('GoldenCausalTransformerWebGPU must be initialized via setup() before loadCheckpoint()');
+    }
+    const arch = checkpoint.architecture ?? {};
+    const L = this._layout;
+    if (arch.totalWeightCells !== L.totalWeightCells || arch.dModel !== L.D || arch.numLayers !== L.L || arch.numClasses !== L.K) {
+      throw new RangeError(`Causal checkpoint architecture mismatch: expected (${L.L}L,${L.D}D,${L.K}K,${L.totalWeightCells}W), got (${arch.numLayers}L,${arch.dModel}D,${arch.numClasses}K,${arch.totalWeightCells}W)`);
+    }
+    const pBytes = base64ToBytesCausal(checkpoint.weights.wPackedBase64);
+    const vBytes = base64ToBytesCausal(checkpoint.weights.wValBase64);
+    const rBytes = base64ToBytesCausal(checkpoint.weights.wRemBase64);
+    const wPacked = new Uint32Array(pBytes.buffer, pBytes.byteOffset, pBytes.byteLength >>> 2).slice();
+    const wVal = new Int32Array(vBytes.buffer, vBytes.byteOffset, vBytes.byteLength >>> 2).slice();
+    const wRem = new Int32Array(rBytes.buffer, rBytes.byteOffset, rBytes.byteLength >>> 2).slice();
+    const chk = computeCausalWeightChecksum(wPacked, wVal, wRem);
+    if (checkpoint.checksum && chk !== checkpoint.checksum) {
+      throw new Error(`Causal checkpoint checksum mismatch: expected ${checkpoint.checksum}, computed ${chk}`);
+    }
+    this.device.queue.writeBuffer(this._buffers.wPackedBuf, 0, wPacked);
+    this.device.queue.writeBuffer(this._buffers.wValBuf, 0, wVal);
+    this.device.queue.writeBuffer(this._buffers.remBuf, 0, wRem);
+    return { restoredWeights: L.totalWeightCells, checksum: chk };
+  }
+
   destroy() {
     const b = this._buffers;
     if (!b) return;
@@ -2163,4 +2275,66 @@ export class GoldenCausalTransformerWebGPU {
     }
     this._buffers = null;
   }
+}
+
+export const GOLDEN_CAUSAL_TF_CHECKPOINT_FORMAT = 'numerak-golden-causal-tf-v1';
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64Causal(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const tri = (a << 16) | (b << 8) | c;
+    out += B64_ALPHABET[(tri >>> 18) & 63];
+    out += B64_ALPHABET[(tri >>> 12) & 63];
+    out += i + 1 < bytes.length ? B64_ALPHABET[(tri >>> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? B64_ALPHABET[tri & 63] : '=';
+  }
+  return out;
+}
+
+function base64ToBytesCausal(b64) {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(b64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const clean = b64.replace(/=+$/, '');
+  const out = new Uint8Array((clean.length * 3) >>> 2);
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_ALPHABET.indexOf(clean[i]);
+    const c1 = B64_ALPHABET.indexOf(clean[i + 1]);
+    const c2 = i + 2 < clean.length ? B64_ALPHABET.indexOf(clean[i + 2]) : 0;
+    const c3 = i + 3 < clean.length ? B64_ALPHABET.indexOf(clean[i + 3]) : 0;
+    const tri = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    out[p++] = (tri >>> 16) & 255;
+    if (i + 2 < clean.length) out[p++] = (tri >>> 8) & 255;
+    if (i + 3 < clean.length) out[p++] = tri & 255;
+  }
+  return out.subarray(0, p);
+}
+
+function fnv1aCausal(h, u32Val) {
+  let x = (h ^ (u32Val & 0xff)) >>> 0;
+  x = Math.imul(x, 16777619) >>> 0;
+  x = Math.imul(x ^ ((u32Val >>> 8) & 0xff), 16777619) >>> 0;
+  x = Math.imul(x ^ ((u32Val >>> 16) & 0xff), 16777619) >>> 0;
+  x = Math.imul(x ^ ((u32Val >>> 24) & 0xff), 16777619) >>> 0;
+  return x;
+}
+
+function computeCausalWeightChecksum(wPacked, wVal, wRem) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < wPacked.length; i++) h = fnv1aCausal(h, wPacked[i]);
+  for (let i = 0; i < wVal.length; i++) h = fnv1aCausal(h, wVal[i] >>> 0);
+  if (wRem) {
+    for (let i = 0; i < wRem.length; i++) h = fnv1aCausal(h, wRem[i] >>> 0);
+  }
+  return h.toString(16).padStart(8, '0');
 }

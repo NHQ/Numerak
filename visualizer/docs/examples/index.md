@@ -9,6 +9,17 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-emerald">
+    <div class="example-info">
+      <h2>Toroidal Botanical Morphogenesis &amp; Manifold Studio (T² × T² + WebGPU)</h2>
+      <p>Interactive 3D crossing-torus botanical visualizer with independent translucent <strong>Manifolds On</strong> (cyan carrier <code>torusA</code> &amp; amber carver <code>torusB</code>), <strong>Diaphanous</strong> organ tissue optics, continuous 10-stage seed-to-crown ontogeny playback, 2D four-chamber sign-field slice lab (<code>POS_POS</code> / <code>NEG_POS</code>), 8 GPU-trained ecological niches, and Dawn Metal WebGPU render plates.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/toroidal-morphogenesis-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/toroidal-morphogenesis-viz/" class="link-primary btn-emerald">Open Studio &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-gold">
     <div class="example-info">
       <h2>Golden GNN Multi-Scale Go Studio (5x5 / 9x9 / 13x13 / 19x19)</h2>

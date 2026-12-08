@@ -113,11 +113,58 @@ export default defineConfig({
     nav: [
       { text: 'Home', link: '/' },
       { text: 'Guide', link: '/guide/introduction' },
+      { text: 'Theory', link: '/theory/index' },
+      { text: 'Studies', link: '/studies/index' },
       { text: 'API Reference', link: '/api/math/tensor_api' },
       { text: 'Engine Internals', link: '/engine/runtime' },
       { text: 'Examples', link: '/examples/index' }
     ],
     sidebar: {
+      '/studies/': [
+        {
+          text: 'Overview',
+          items: [
+            { text: 'All Studies', link: '/studies/index' }
+          ]
+        },
+        {
+          text: "I. Knight's Tour & Ed25519",
+          items: [
+            { text: 'Phase 1: Fibonacci Knight & Gears', link: '/studies/knights_tour_golden_spirograph_study' },
+            { text: 'Phase 2: Metric Isomorphism & Marks', link: '/studies/knights_tour_extended_study' },
+            { text: 'Phase 3: Stop Density & Macro Modulo-M', link: '/studies/knights_tour_phase3_study' },
+            { text: 'Phase 4: M=64 Walk & Ed25519 Analysis', link: '/studies/knights_tour_phase4_ed25519_study' }
+          ]
+        },
+        {
+          text: 'II. Golden SAT & Language L_φ',
+          items: [
+            { text: 'Phase 1: φ-SAT Entropy & Priors', link: '/studies/golden_satisfiability_study' },
+            { text: 'Phase 2: B_φ Logic & Quantum Bands', link: '/studies/golden_satisfiability_extended_study' },
+            { text: 'Phase 3: PAWS_GLOAT252 & BandCDCL', link: '/studies/golden_satisfiability_phase3_study' },
+            { text: 'Phase 4A: (4/3)^N Scaling & VIG', link: '/studies/golden_satisfiability_phase4_scaling_study' },
+            { text: 'Phase 4: WebGPU PAWS & Architecture', link: '/studies/self_evolving_language_and_qcsp_architecture' },
+            { text: 'Phase 4B: L_φ AST & Anti-Unification', link: '/studies/golden_language_lphi_phase4_study' }
+          ]
+        },
+        {
+          text: 'III. Toroidal Morphogenesis',
+          items: [
+            { text: '10-Stage Ontogeny & Manifolds On', link: '/studies/cli_morphogenesis_showcase' },
+            { text: 'Studio UI & NMT6 Parameter Study', link: '/studies/studio_ui_parameter_study' }
+          ]
+        }
+      ],
+      '/theory/': [
+        {
+          text: 'Theory & Whitepapers',
+          items: [
+            { text: 'Overview', link: '/theory/index' },
+            { text: 'Golden Floating Point (Gloat / iEEEEE)', link: '/theory/golden_gloat_ieeeee_whitepaper' },
+            { text: 'General Ordinal Integer Logarithms', link: '/theory/golden_ordinal_integer_logarithms_whitepaper' }
+          ]
+        }
+      ],
       '/examples/': [
         {
           text: 'Examples',
@@ -128,6 +175,7 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Toroidal Botanical Morphogenesis Studio', link: '/examples/toroidal-morphogenesis-viz/guide' },
             { text: 'Golden GNN Multi-Scale Go Studio', link: '/examples/go-viz/guide' },
             { text: 'Golden Dynamic CSP Hypervisor', link: '/examples/hypervisor-viz/guide' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/guide' },
@@ -143,6 +191,7 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Toroidal Morphogenesis Studio (T² × T²)', link: '/examples/toroidal-morphogenesis-viz/' },
             { text: 'Golden GNN Go Studio (5x5..19x19)', link: '/examples/go-viz/' },
             { text: 'Golden Dynamic CSP Hypervisor (RPC + Meta-CSP)', link: '/examples/hypervisor-viz/' },
             { text: 'Golden Neural WebGPU Graph Studio', link: '/examples/neural-graph-viz/' },
