@@ -48,7 +48,15 @@ export const MASK64 = 0xffffffffffffffffn;
 
 // Integer-gLog rational resonances for base-bridge conversions
 export const BASE_GLOG_RESONANCES = Object.freeze({
-  2: Object.freeze({ num: 363, den: 252, approx: 363 / 252, exact: Math.log(2) / LOG_PHI, ppm: 38.9 }),
+  2: Object.freeze({
+    num: 363,
+    den: 252,
+    approx: 363 / 252,
+    exact: 1 / LOG2_PHI,
+    ppm: 38.9,
+    sturmian14: Object.freeze({ num: 10698, den: 7427, ppm: 0.00107 }),
+    sturmian24: Object.freeze({ num: 9148265, den: 6351109, ppm: 0.0 })
+  }),
   10: Object.freeze({ num: 1804, den: 377, approx: 1804 / 377, exact: Math.log(10) / LOG_PHI, ppm: 36.3, alt252: { num: 1206, den: 252 }, alt144: { num: 689, den: 144, ppm: 52.2 } }),
   e: Object.freeze({ num: 20465, den: 9848, approx: 20465 / 9848, exact: 1 / LOG_PHI, ppm: 0.01576, fib89: { num: 185, den: 89, ppm: 271.8 } }),
   12: Object.freeze({ num: 1947, den: 377, approx: 1947 / 377, exact: Math.log(12) / LOG_PHI, ppm: 93.4 }),
@@ -766,6 +774,188 @@ export function gloatSub(a, b, widthOrCfg = 16) {
   return gloatAdd(a, gloatNeg(b, cfg), cfg);
 }
 
+// --- Pure-Integer Sturmian Gloat Logarithms & Exponents (Base phi, Base e, Harmonic, Factorial) ---
+// Uses integer ratios 10698/7427 (log_phi(2)), 20465/9848 (1/ln(phi)), 968/807 (gamma/ln(phi)),
+// and 15659/8200 (ln(2*pi)/(2*ln(phi))) in Q16.16 integer arithmetic with zero IEEE floats.
+
+const HARMONIC_EXACT_Q16 = (() => {
+  const lut = new Int32Array(33);
+  let num = 0n;
+  let den = 1n;
+  const gcd = (a, b) => { while (b !== 0n) { const t = a % b; a = b; b = t; } return a; };
+  for (let n = 1n; n <= 32n; n++) {
+    const nn = num * n + den;
+    const nd = den * n;
+    const g = gcd(nn, nd);
+    num = nn / g;
+    den = nd / g;
+    lut[Number(n)] = Number(((num << 16n) + (den >> 1n)) / den);
+  }
+  return lut;
+})();
+
+const FACTORIAL_GLOG_Q16 = (() => {
+  // Precompute round(65536 * glog(n_factorial)) for n = 0..16 via integer Q32 Cayley + 10698/7427
+  const lut = new Int32Array(17);
+  lut[0] = -C_Q16;
+  lut[1] = -C_Q16;
+  let fact = 1n;
+  for (let n = 2n; n <= 16n; n++) {
+    fact *= n;
+    const e2 = BigInt(fact.toString(2).length - 1);
+    const mQ32 = ((fact << 32n) >> e2) - (1n << 32n);
+    // z = m / (2 + m) in Q32
+    const zQ32 = (mQ32 << 32n) / ((2n << 32n) + mQ32);
+    const z2 = (zQ32 * zQ32) >> 32n;
+    const z4 = (z2 * z2) >> 32n;
+    const lnFracQ32 = 2n * ((zQ32 * ((1n << 32n) + z2 / 3n + z4 / 5n)) >> 32n);
+    const logPhiQ16 = Number(((e2 << 16n) * 10698n) / 7427n + (((lnFracQ32 >> 16n) * 20465n + 4924n) / 9848n));
+    lut[Number(n)] = logPhiQ16 - C_Q16;
+  }
+  return lut;
+})();
+
+function absQ16ToLogPhiQ16(absValBig) {
+  const e2 = BigInt(absValBig.toString(2).length - 1);
+  const mQ32 = e2 >= 32n
+    ? ((absValBig >> (e2 - 32n)) - (1n << 32n))
+    : ((absValBig << (32n - e2)) - (1n << 32n));
+  const zQ32 = (mQ32 << 32n) / ((2n << 32n) + mQ32);
+  const z2 = (zQ32 * zQ32) >> 32n;
+  const z4 = (z2 * z2) >> 32n;
+  const ln1pMQ32 = 2n * ((zQ32 * ((1n << 32n) + z2 / 3n + z4 / 5n)) >> 32n);
+  const octPhiQ16 = ((e2 - 16n) * 65536n * 10698n) / 7427n;
+  const fracPhiQ16 = ((ln1pMQ32 >> 16n) * 20465n + 4924n) / 9848n;
+  return Number(octPhiQ16 + fracPhiQ16);
+}
+
+export function q16LinearToGloat(valQ16, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const vBig = BigInt(valQ16);
+  if (vBig === 0n) return 0;
+  const neg = vBig < 0n;
+  const absBig = neg ? -vBig : vBig;
+  const logPhiQ16 = absQ16ToLogPhiQ16(absBig);
+  const kOut = logPhiQ16ToPosOffset(logPhiQ16, cfg);
+  const posOut = (cfg.quarter + kOut) >>> 0;
+  return neg ? gloatNeg(posOut, cfg) : posOut;
+}
+
+export function gloatToQ16Linear(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0) return 0n;
+  if (v === cfg.half) return null;
+  const neg = (v & cfg.half) !== 0;
+  const pv = neg ? gloatNeg(v, cfg) : v;
+  const logPhiQ16 = BigInt(posOffsetToLogPhiQ16(pv - cfg.quarter, cfg));
+  // log2(x) = log_phi(x) * 7427 / 10698
+  const prod = logPhiQ16 * 7427n;
+  const log2Q16 = prod >= 0n ? ((prod + 5349n) / 10698n) : ((prod - 5349n) / 10698n);
+  const e2 = log2Q16 >> 16n;
+  const fQ16 = log2Q16 & 65535n;
+  // 2^f via Cayley tanh(0.5 * f * ln(2)) where 0.5 * ln(2) in Q32 = 1488522236n
+  const wQ32 = (fQ16 * 1488522236n) >> 16n;
+  const w2 = (wQ32 * wQ32) >> 32n;
+  const w4 = (w2 * w2) >> 32n;
+  const zQ32 = (wQ32 * ((1n << 32n) - w2 / 3n + (2n * w4) / 15n)) >> 32n;
+  const pow2FracQ32 = (((1n << 32n) + zQ32) << 32n) / ((1n << 32n) - zQ32);
+  const shift = e2 - 16n;
+  const absQ16 = shift >= 0n ? (pow2FracQ32 << shift) : ((pow2FracQ32 + (1n << (-shift - 1n))) >> (-shift));
+  return neg ? -absQ16 : absQ16;
+}
+
+export function gloatGLog(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0 || v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  const logPhiQ16 = posOffsetToLogPhiQ16(v - cfg.quarter, cfg);
+  return q16LinearToGloat(logPhiQ16 - C_Q16, cfg);
+}
+
+export function gloatGExp(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const gQ16 = gloatToQ16Linear(u, cfg);
+  if (gQ16 === null) return cfg.half;
+  const totalPhiQ16 = Number(gQ16) + C_Q16;
+  const kOut = logPhiQ16ToPosOffset(totalPhiQ16, cfg);
+  return (cfg.quarter + kOut) >>> 0;
+}
+
+export function gloatELog(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0 || v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  const logPhiQ16 = BigInt(posOffsetToLogPhiQ16(v - cfg.quarter, cfg));
+  const lnQ16 = (logPhiQ16 * 9848n + (logPhiQ16 >= 0n ? 10232n : -10232n)) / 20465n;
+  return q16LinearToGloat(lnQ16, cfg);
+}
+
+export function gloatEExp(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const yQ16 = gloatToQ16Linear(u, cfg);
+  if (yQ16 === null) return cfg.half;
+  const logPhiQ16 = Number((yQ16 * 20465n + (yQ16 >= 0n ? 4924n : -4924n)) / 9848n);
+  const kOut = logPhiQ16ToPosOffset(logPhiQ16, cfg);
+  return (cfg.quarter + kOut) >>> 0;
+}
+
+export function gloatHLog(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0) return 0;
+  if (v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  const xQ16 = gloatToQ16Linear(v, cfg);
+  if ((xQ16 & 65535n) === 0n && xQ16 >= 65536n && xQ16 <= (32n << 16n)) {
+    return q16LinearToGloat(HARMONIC_EXACT_Q16[Number(xQ16 >> 16n)], cfg);
+  }
+  const xpHalfQ16 = xQ16 + 32768n;
+  const logPhiXpHalfQ16 = BigInt(absQ16ToLogPhiQ16(xpHalfQ16));
+  const gammaPhiQ16 = (65536n * 968n + 403n) / 807n;
+  const bernPhiQ16 = ((65536n * 65536n * 65536n * 20465n) / (24n * xpHalfQ16 * xpHalfQ16 * 9848n));
+  const hPhiQ16 = logPhiXpHalfQ16 + gammaPhiQ16 + bernPhiQ16;
+  const hQ16 = (hPhiQ16 * 9848n + 10232n) / 20465n;
+  return q16LinearToGloat(hQ16, cfg);
+}
+
+export function gloatHExp(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0) return 0;
+  if (v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  const hQ16 = gloatToQ16Linear(v, cfg);
+  const gammaPhiQ16 = (65536n * 968n + 403n) / 807n;
+  const expPhiQ16 = Number((hQ16 * 20465n + 4924n) / 9848n - gammaPhiQ16);
+  const uExp = (cfg.quarter + logPhiQ16ToPosOffset(expPhiQ16, cfg)) >>> 0;
+  const wQ16 = gloatToQ16Linear(uExp, cfg);
+  const corrQ16 = wQ16 > 16384n ? ((65536n * 65536n) / (24n * wQ16)) : 0n;
+  const xQ16 = wQ16 - 32768n - corrQ16;
+  return xQ16 > 0n ? q16LinearToGloat(xQ16, cfg) : 0;
+}
+
+export function gloatFLog(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  const v = (u >>> 0) & cfg.mask;
+  if (v === 0) return q16LinearToGloat(-C_Q16, cfg);
+  if (v === cfg.half || (v & cfg.half) !== 0) return cfg.half;
+  const xQ16 = gloatToQ16Linear(v, cfg);
+  if ((xQ16 & 65535n) === 0n && xQ16 <= (16n << 16n)) {
+    return q16LinearToGloat(FACTORIAL_GLOG_Q16[Number(xQ16 >> 16n)], cfg);
+  }
+  const logPhiXQ16 = BigInt(posOffsetToLogPhiQ16(v - cfg.quarter, cfg));
+  const term1 = ((xQ16 + 32768n) * logPhiXQ16) >> 16n;
+  const term2 = (xQ16 * 20465n + 4924n) / 9848n;
+  const stirlingPhiQ16 = (65536n * 15659n + 4100n) / 8200n;
+  const bernPhiQ16 = (65536n * 65536n * 20465n) / (12n * xQ16 * 9848n);
+  const gOrdQ16 = term1 - term2 + stirlingPhiQ16 + bernPhiQ16 - BigInt(C_Q16);
+  return q16LinearToGloat(gOrdQ16, cfg);
+}
+
+export function gloatFExp(u, widthOrCfg = 16) {
+  const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+  return gloatGExp(gloatFLog(u, cfg), cfg);
+}
+
 // --- Unsigned Gloating Point (`UGloat` & `UProb8`) ---
 // Half-step centered strictly positive lattice: k(u) = u - (2^(W-1) - 0.5) for u in [0 .. 2^W - 1].
 // Because k((2^W - 1) - u) === -k(u), 1-NOT-gate bitwise complement (~u & mask) is 100% LOSSLESS RECIPROCAL
@@ -1300,6 +1490,11 @@ export function gloatDecodeMatmul(codes, widthOrCfg = 16) {
   const out = new Float64Array(n);
 
   // Decompose each finite code into (signedSubBandScale, octaveIdx) and multiply by precomputed phi^e basis
+  if ((cfg.mode !== 'regular' && cfg.mode !== 'uniform_glog') || cfg.P > 4096) {
+    for (let i = 0; i < n; i++) out[i] = decodeGloat(codes[i], cfg);
+    return out;
+  }
+
   const maxOct = Math.ceil(cfg.maxPosOffset / Math.max(1, cfg.P)) + 2;
   const minOct = -maxOct;
   const basisLen = maxOct - minOct + 1;
@@ -1309,15 +1504,11 @@ export function gloatDecodeMatmul(codes, widthOrCfg = 16) {
   }
   const subScale = new Float64Array(cfg.P);
   for (let m = 0; m < cfg.P; m++) {
-    const q = cfg.mode === 'uniform_glog'
-      ? m / cfg.P
-      : (cfg.subRungsF64 ? cfg.subRungsF64[m] : (cfg.P === 1 ? 0 : (Math.log(m + 1) / LOG_PHI) / cfg.logPhiP1));
-    subScale[m] = Math.pow(PHI, q);
-  }
-
-  if (cfg.mode !== 'regular' && cfg.mode !== 'uniform_glog') {
-    for (let i = 0; i < n; i++) out[i] = decodeGloat(codes[i], cfg);
-    return out;
+    if (cfg.mode === 'regular') {
+      subScale[m] = 1 + (m / cfg.P) * (PHI - 1);
+    } else {
+      subScale[m] = Math.pow(PHI, m / cfg.P);
+    }
   }
 
   for (let i = 0; i < n; i++) {

@@ -121,6 +121,90 @@ fn golden_exp_phi256_fast(delta: i32, prep: vec4<u32>) -> i32 {
     if (decay_q12 >= u32(GLOG_Q12_256)) { return 0; }
     return min(256, i32(gexp_q12(GLOG_Q12_256 - i32(decay_q12))));
 }
+
+// Sturmian Q12 integer bridge constants:
+//   20465 / 9848  = 1 / ln(phi)          (2-3 cycle bridge between phi and e)
+//   4913  / 4096  = round(4096 * 968 / 807)       (gamma / ln(phi) in Q12)
+//   7822  / 4096  = round(4096 * 15659 / 8200)    (ln(2*pi) / (2*ln(phi)) in Q12)
+const GLOG_Q12_GAMMA_PHI: i32 = 4913;
+const GLOG_Q12_STIRLING_PHI: i32 = 7822;
+
+fn elog_q12(x: u32) -> i32 {
+    if (x == 0u) { return -1000000; }
+    let g: i32 = glog_q12(x);
+    return (g * 9848 + 10232) / 20465;
+}
+
+fn eexp_q12(ln_q12: i32) -> u32 {
+    if (ln_q12 < 0) { return 0u; }
+    if (ln_q12 == 0) { return 1u; }
+    let clamped: i32 = min(88080, ln_q12);
+    let g: i32 = (clamped * 20465 + 4924) / 9848;
+    return gexp_q12(g);
+}
+
+fn hlog_q12(n: u32) -> i32 {
+    if (n == 0u) { return 0; }
+    if (n <= 16u) {
+        var acc_q16: u32 = 0u;
+        for (var k: u32 = 1u; k <= n; k = k + 1u) {
+            acc_q16 = acc_q16 + ((65536u + (k >> 1u)) / k);
+        }
+        return i32((acc_q16 + 8u) >> 4u);
+    }
+    let g_h: i32 = glog_q12(n) + GLOG_Q12_GAMMA_PHI;
+    return (g_h * 9848 + 10232) / 20465 + i32((2048u + (n >> 1u)) / n);
+}
+
+fn hexp_q12(h_q12: i32) -> u32 {
+    if (h_q12 < 4096) { return 0u; }
+    let clamped: i32 = min(90444, h_q12);
+    let g_phi: i32 = (clamped * 20465 + 4924) / 9848 - GLOG_Q12_GAMMA_PHI;
+    let scaled8: u32 = gexp_q12(g_phi + 3 * GLOG_Q12_TWO);
+    if (scaled8 <= 4u) { return 0u; }
+    return scaled8 >> 3u;
+}
+
+fn fexp_q12(n: u32) -> u32 {
+    if (n <= 1u) { return 1u; }
+    if (n >= 13u) { return 4294967295u; }
+    var p: u32 = 1u;
+    for (var k: u32 = 2u; k <= n; k = k + 1u) {
+        p = p * k;
+    }
+    return p;
+}
+
+fn flog_q12(n: u32) -> i32 {
+    if (n <= 1u) { return 0; }
+    if (n <= 12u) {
+        return glog_q12(fexp_q12(n));
+    }
+    let ni: i32 = i32(min(65535u, n));
+    let g_n: i32 = glog_q12(u32(ni));
+    let term_n_log: i32 = ((2 * ni + 1) * g_n + 1) / 2;
+    // 4096 * 20465 / 9848 = 512 * 20465 / 1231 = 8512 - 517 / 1231
+    let term_n_e: i32 = ni * 8512 - (ni * 517 + 615) / 1231;
+    return term_n_log - term_n_e + GLOG_Q12_STIRLING_PHI + i32(709u / u32(ni));
+}
+
+fn fact_log_q12(x: u32) -> i32 {
+    if (x <= 1u) { return 4096; }
+    var n: u32 = 1u;
+    var cur_f: u32 = 1u;
+    for (var k: u32 = 2u; k <= 12u; k = k + 1u) {
+        let next_f: u32 = cur_f * k;
+        if (next_f <= x) {
+            n = k;
+            cur_f = next_f;
+        }
+    }
+    let g_x: i32 = glog_q12(x);
+    let g_cur: i32 = glog_q12(cur_f);
+    let g_span: i32 = max(1, glog_q12(n + 1u));
+    let theta_q12: i32 = clamp(((g_x - g_cur) << 12) / g_span, 0, 4095);
+    return (i32(n) << 12) + theta_q12;
+}
 `;
 
 export function glogQ12JS(xIn) {
@@ -225,3 +309,86 @@ export function goldenExpPhi256FastJS(deltaIn, prep) {
     if (decayQ12 >= GLOG_Q12_256) return 0;
     return Math.min(256, gexpQ12JS(GLOG_Q12_256 - (decayQ12 | 0)) | 0);
 }
+
+export const GLOG_Q12_GAMMA_PHI = 4913;
+export const GLOG_Q12_STIRLING_PHI = 7822;
+
+export function elogQ12JS(xIn) {
+    const x = xIn >>> 0;
+    if (x === 0) return -1000000;
+    const g = glogQ12JS(x);
+    return Math.trunc((g * 9848 + 10232) / 20465) | 0;
+}
+
+export function eexpQ12JS(lnQ12In) {
+    const lnQ12 = lnQ12In | 0;
+    if (lnQ12 < 0) return 0;
+    if (lnQ12 === 0) return 1;
+    const clamped = Math.min(88080, lnQ12);
+    const g = Math.trunc((clamped * 20465 + 4924) / 9848) | 0;
+    return gexpQ12JS(g) >>> 0;
+}
+
+export function hlogQ12JS(nIn) {
+    const n = nIn >>> 0;
+    if (n === 0) return 0;
+    if (n <= 16) {
+        let accQ16 = 0;
+        for (let k = 1; k <= n; k++) {
+            accQ16 = (accQ16 + Math.trunc((65536 + (k >>> 1)) / k)) >>> 0;
+        }
+        return ((accQ16 + 8) >>> 4) | 0;
+    }
+    const gH = (glogQ12JS(n) + GLOG_Q12_GAMMA_PHI) | 0;
+    return (Math.trunc((gH * 9848 + 10232) / 20465) + Math.trunc((2048 + (n >>> 1)) / n)) | 0;
+}
+
+export function hexpQ12JS(hQ12In) {
+    const hQ12 = hQ12In | 0;
+    if (hQ12 < 4096) return 0;
+    const clamped = Math.min(90444, hQ12);
+    const gPhi = (Math.trunc((clamped * 20465 + 4924) / 9848) - GLOG_Q12_GAMMA_PHI) | 0;
+    const scaled8 = gexpQ12JS(gPhi + 3 * GLOG_Q12_TWO) >>> 0;
+    if (scaled8 <= 4) return 0;
+    return (scaled8 >>> 3) >>> 0;
+}
+
+export function fexpQ12JS(nIn) {
+    const n = nIn >>> 0;
+    if (n <= 1) return 1;
+    if (n >= 13) return 0xFFFFFFFF >>> 0;
+    let p = 1;
+    for (let k = 2; k <= n; k++) p = Math.imul(p, k) >>> 0;
+    return p >>> 0;
+}
+
+export function flogQ12JS(nIn) {
+    const n = nIn >>> 0;
+    if (n <= 1) return 0;
+    if (n <= 12) return glogQ12JS(fexpQ12JS(n));
+    const ni = Math.min(65535, n) | 0;
+    const gN = glogQ12JS(ni >>> 0);
+    const termNLog = Math.trunc(((2 * ni + 1) * gN + 1) / 2);
+    const termNE = ni * 8512 - Math.trunc((ni * 517 + 615) / 1231);
+    return (termNLog - termNE + GLOG_Q12_STIRLING_PHI + Math.trunc(709 / ni)) | 0;
+}
+
+export function factLogQ12JS(xIn) {
+    const x = xIn >>> 0;
+    if (x <= 1) return 4096;
+    let n = 1;
+    let curF = 1;
+    for (let k = 2; k <= 12; k++) {
+        const nextF = Math.imul(curF, k) >>> 0;
+        if (nextF <= x) {
+            n = k;
+            curF = nextF;
+        }
+    }
+    const gX = glogQ12JS(x);
+    const gCur = glogQ12JS(curF);
+    const gSpan = Math.max(1, glogQ12JS((n + 1) >>> 0));
+    const thetaQ12 = Math.max(0, Math.min(4095, Math.trunc(((gX - gCur) << 12) / gSpan)));
+    return ((n << 12) + thetaQ12) | 0;
+}
+

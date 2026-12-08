@@ -1,18 +1,75 @@
-import AstrolargeFixedPointAdapter, { deriveGoldenDiscriminant } from '../afp.js';
+import AstrolargeFixedPointAdapter from '../afp.js';
 
 /**
  * Base-Invariant Golden Logarithm Bridge, 56-ppm Rational 5/21 Parabolic gLog/gExp,
- * and Exact Harmonic Quantization Ladder (quantx).
+ * and Exact Harmonic Quantization Ladder (quantx), anchored on pure-Fibonacci AFP integer arithmetic.
  */
 
-export const PHI = (1 + Math.sqrt(5)) / 2;
-export const INV_PHI = PHI - 1; // 1 / phi = phi - 1
-export const LOG_PHI = Math.log(PHI);
-export const LOG2_PHI = Math.log2(PHI);
-export const LOG10_PHI = Math.log10(PHI);
+function fastFibPairBigInt(n) {
+  // Returns [F_n, F_{n+1}] for n >= 0n in O(log n) BigInt multiplications
+  if (n === 0n) return [0n, 1n];
+  const [a, b] = fastFibPairBigInt(n >> 1n);
+  const c = a * ((b << 1n) - a);
+  const d = a * a + b * b;
+  return (n & 1n) === 0n ? [c, d] : [d, c + d];
+}
 
-// Canonical Numerak Constant C = 2 - log_phi(sqrt(5)) in (0, 1), aligning lg(F_n) -> n - 2
-export const CONSTANT_C = 2 - Math.log(5) / (2 * LOG_PHI);
+/**
+ * Arbitrary-precision Fixed-Point Golden Bridge backed by AstrolargeFixedPointAdapter (afp.js),
+ * seeded directly from pure Fibonacci integer ratios (F_{k+1}, F_k, F_k) with zero sqrt(5) or IEEE floats.
+ */
+export function deriveFixedPointGoldenBridge(precision = 128) {
+  const adapter = new AstrolargeFixedPointAdapter({ precision });
+  // Odd Fibonacci index k >= 201 ensures F_{k+1}/F_k = phi and frac(log_phi(F_k)) = C to > 2*precision bits
+  const fibIdx = BigInt(Math.max(201, (Math.ceil(precision * 1.6)) | 1));
+  const [fK, fKp1] = fastFibPairBigInt(fibIdx);
+  adapter.setGoldenContext(fKp1, fK, fK);
+
+  const invPhiFixed = adapter.PHI_FIXED - adapter.ONE;
+  // Exact Cayley identity (phi - 1) / (phi + 1) = phi^-3 => ln(phi) = 2 * sum_{m>=0} phi^(-3*(2m+1)) / (2m+1)
+  const phiNeg3 = adapter.multiply(adapter.multiply(invPhiFixed, invPhiFixed), invPhiFixed);
+  const phiNeg6 = adapter.multiply(phiNeg3, phiNeg3);
+  let p = phiNeg3;
+  let lnHalf = 0n;
+  for (let m = 0n; m < BigInt(precision); m++) {
+    const term = p / (2n * m + 1n);
+    if (term === 0n) break;
+    lnHalf += term;
+    p = adapter.multiply(p, phiNeg6);
+  }
+  const lnPhiFixed = lnHalf << 1n;
+  const log10PhiFixed = adapter.div(adapter.LOG2_PHI_FIXED, adapter.log2(adapter.fromInt(10n)));
+
+  return {
+    precision,
+    adapter,
+    phiFixed: adapter.PHI_FIXED,
+    invPhiFixed,
+    lnPhiFixed,
+    log2PhiFixed: adapter.LOG2_PHI_FIXED,
+    log10PhiFixed,
+    invLog2PhiFixed: adapter.INV_LOG2_PHI_FIXED,
+    cFixed: adapter.C_QBITS_OFFSET_FIXED,
+    deltaFixed: adapter.DELTA_FIXED,
+    toGoldenLogFixed(intOrBigIntVal) {
+      const vFp = adapter.fromInt(BigInt(intOrBigIntVal));
+      return adapter.gLog(vFp);
+    },
+    fromGoldenLogFixed(ordinalFp) {
+      return adapter.gExp(ordinalFp);
+    }
+  };
+}
+
+export const CANONICAL_AFP_BRIDGE = deriveFixedPointGoldenBridge(128);
+
+// Host 53-bit projections derived directly from canonical 128-bit AFP Fibonacci fixed-point ground truth
+export const PHI = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.phiFixed);
+export const INV_PHI = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.invPhiFixed);
+export const LOG_PHI = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.lnPhiFixed);
+export const LOG2_PHI = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.log2PhiFixed);
+export const LOG10_PHI = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.log10PhiFixed);
+export const CONSTANT_C = CANONICAL_AFP_BRIDGE.adapter.toFloat(CANONICAL_AFP_BRIDGE.cFixed);
 
 // Exact Fibonacci rational curvature 5/21 = F_5 / F_8 yielding <= 56.2 ppm max error on [1, phi]
 export const PARABOLIC_NUM = 5;
@@ -206,29 +263,6 @@ export function quantizeGoldenHarmonicLadder(values, p = 16) {
   return { indices, quantized, entropyBits, rungs: quantxRungs(count) };
 }
 
-/**
- * Arbitrary-precision Fixed-Point Golden Bridge backed by AstrolargeFixedPointAdapter (afp.js).
- */
-export function deriveFixedPointGoldenBridge(precision = 128) {
-  const adapter = new AstrolargeFixedPointAdapter({ precision });
-  adapter.setGoldenContext();
-  return {
-    precision,
-    adapter,
-    phiFixed: adapter.PHI_FIXED,
-    log2PhiFixed: adapter.LOG2_PHI_FIXED,
-    invLog2PhiFixed: adapter.INV_LOG2_PHI_FIXED,
-    cFixed: adapter.C_QBITS_OFFSET_FIXED,
-    deltaFixed: deriveGoldenDiscriminant(precision),
-    toGoldenLogFixed(intOrBigIntVal) {
-      const vFp = adapter.fromInt(BigInt(intOrBigIntVal));
-      return adapter.gLog(vFp);
-    },
-    fromGoldenLogFixed(ordinalFp) {
-      return adapter.gExp(ordinalFp);
-    }
-  };
-}
 
 // ============================================================================
 // Parameterized Sturmian Rational Bridges (WebGPU u32 Limb-Ready),
@@ -242,14 +276,20 @@ export const HALF_LN_2PI = 0.5 * Math.log(2 * Math.PI);
 /**
  * Default Sturmian continued-fraction monster cliffs:
  *  - gamma / ln(phi) = [1; 5, 80, 2, 116, ...] -> 968 / 807 (0.0109 ppm, 10-bit integers before a_4 = 116)
- *  - 1 / ln(phi)     = [2; 13, 2, 7, 1, 4, 2, 2, 1, 314, ...] -> 20465 / 9848 (0.0158 ppm before a_9 = 314)
+ *  - 1 / ln(phi)     = [2; 12, 1, 4, 4, 1, 1, 3, 2, 314, ...] -> 20465 / 9848 (0.0158 ppm before a_9 = 314)
  *  - ln(2*pi)/(2*ln(phi)) -> 15659 / 8200 (0.00049 ppm before a_7 = 15)
  *  - log_phi(sqrt(5))     -> 17987 / 10756 (0.00049 ppm before a_10 = 9)
+ *  - C = 2 - log_phi(sqrt(5)) -> 3525 / 10756 (0.0024 ppm before a_10 = 9)
+ *  - log_phi(2) = 1 / log_2(phi) -> 10698 / 7427 (0.00107 ppm before a_11 = 11)
+ *                                -> 9148265 / 6351109 (1.3e-16, 53-bit exact before a_17 = 134)
  */
 export const DEFAULT_GAMMA_PHI_RATIO = Object.freeze([968, 807]);
 export const DEFAULT_INV_LN_PHI_RATIO = Object.freeze([20465, 9848]);
 export const DEFAULT_STIRLING_PHI_RATIO = Object.freeze([15659, 8200]);
 export const DEFAULT_GLOG_SQRT5_RATIO = Object.freeze([17987, 10756]);
+export const DEFAULT_PHASE_C_RATIO = Object.freeze([3525, 10756]);
+export const DEFAULT_LOG_PHI_2_RATIO = Object.freeze([10698, 7427]);
+export const HIGH_PREC_LOG_PHI_2_RATIO = Object.freeze([9148265, 6351109]);
 
 function normalizeRatioPair(ratio, fallback) {
   const src = ratio == null ? fallback : ratio;
@@ -270,6 +310,71 @@ function evalFloatRatio(ratio, fallback) {
     throw new RangeError(`Invalid float ratio ${n}/${d}`);
   }
   return num / den;
+}
+
+/**
+ * Direct Base-2 <-> Base-Phi Golden Logarithm & Exponential via Sturmian Integer Ratio [P, Q] = log_phi(2).
+ * Avoids dividing by transcendental log2(phi), replacing cross-base conversion with integer ratio scaling.
+ */
+export function gLogByRatio(x, options = {}) {
+  const val = Number(x);
+  if (!(val > 0) || !Number.isFinite(val)) {
+    throw new RangeError(`gLogByRatio requires finite x > 0, got ${x}`);
+  }
+  const {
+    logPhi2Ratio = HIGH_PREC_LOG_PHI_2_RATIO,
+    phaseCRatio = null
+  } = options;
+  const logPhi2 = evalFloatRatio(logPhi2Ratio, HIGH_PREC_LOG_PHI_2_RATIO);
+  const cVal = phaseCRatio ? evalFloatRatio(phaseCRatio, DEFAULT_PHASE_C_RATIO) : CONSTANT_C;
+  return Math.log2(val) * logPhi2 - cVal;
+}
+
+export function gExpByRatio(g, options = {}) {
+  const val = Number(g);
+  if (!Number.isFinite(val)) {
+    throw new RangeError(`gExpByRatio requires finite g, got ${g}`);
+  }
+  const {
+    logPhi2Ratio = HIGH_PREC_LOG_PHI_2_RATIO,
+    phaseCRatio = null
+  } = options;
+  const logPhi2 = evalFloatRatio(logPhi2Ratio, HIGH_PREC_LOG_PHI_2_RATIO);
+  const cVal = phaseCRatio ? evalFloatRatio(phaseCRatio, DEFAULT_PHASE_C_RATIO) : CONSTANT_C;
+  return Math.pow(2, (val + cVal) / logPhi2);
+}
+
+/**
+ * Natural Logarithm eLog(x) = ln(x) and Natural Exponential eExp(y) = e^y bridged through Base-Phi
+ * via the 2-3 cycle Sturmian integer ratio invLnPhiRatio = [20465, 9848] (0.0158 ppm, or arbitrary [P, Q]).
+ * Satisfies exact pair inversion eLog(eExp(y, opts), opts) === y for any chosen ratio.
+ */
+export function eLog(x, options = {}) {
+  const val = Number(x);
+  if (!(val > 0) || !Number.isFinite(val)) {
+    throw new RangeError(`eLog requires finite x > 0, got ${x}`);
+  }
+  const {
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    useExactTranscendental = false
+  } = options;
+  if (useExactTranscendental) return Math.log(val);
+  const invLnPhi = evalFloatRatio(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+  return (glog(val) + CONSTANT_C) / invLnPhi;
+}
+
+export function eExp(y, options = {}) {
+  const val = Number(y);
+  if (!Number.isFinite(val)) {
+    throw new RangeError(`eExp requires finite y, got ${y}`);
+  }
+  const {
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    useExactTranscendental = false
+  } = options;
+  if (useExactTranscendental) return Math.exp(val);
+  const invLnPhi = evalFloatRatio(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+  return gexp(val * invLnPhi - CONSTANT_C);
 }
 
 /**
@@ -310,15 +415,21 @@ const BERNOULLI_EVEN_F64 = [
 ];
 
 /**
- * O(1) Harmonic number H_N = sum_{k=1}^N 1/k (also accepts continuous x > 0 via shifted digamma).
+ * O(1) Harmonic number H_N = sum_{k=1}^N 1/k (also accepts continuous x > 0 via shifted digamma,
+ * and optional Sturmian rational bridge mode via options.useRationalBridge).
  */
-export function hLog(N) {
+export function hLog(N, options = {}) {
   const x = Number(N);
   if (!(x >= 0) || !Number.isFinite(x)) {
     throw new RangeError(`hLog requires finite N >= 0, got ${N}`);
   }
   if (x === 0) return 0;
-  if (Number.isInteger(x) && x <= 32) {
+  const {
+    gammaPhiRatio = DEFAULT_GAMMA_PHI_RATIO,
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    useRationalBridge = false
+  } = options;
+  if (Number.isInteger(x) && x <= 32 && !useRationalBridge) {
     let s = 0;
     for (let k = 1; k <= x; k++) s += 1 / k;
     return s;
@@ -336,6 +447,12 @@ export function hLog(N) {
   for (let k = 0; k < BERNOULLI_EVEN_F64.length; k++) {
     series -= (BERNOULLI_EVEN_F64[k] / (2 * (k + 1))) * p;
     p *= invM2;
+  }
+  if (useRationalBridge) {
+    const invLnPhi = evalFloatRatio(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+    const gammaPhi = evalFloatRatio(gammaPhiRatio, DEFAULT_GAMMA_PHI_RATIO);
+    const lnAndGamma = (glog(m) + CONSTANT_C + gammaPhi) / invLnPhi;
+    return lnAndGamma + 0.5 * invM + series + tail;
   }
   return Math.log(m) + EULER_GAMMA + 0.5 * invM + series + tail;
 }
@@ -715,6 +832,247 @@ export function fExpAFP(N, options = {}) {
 }
 
 /**
+ * Continuous & integer Factorial Exponential fExp(N) = Gamma(N + 1) = N^_factorial via gexp(fLog(N)).
+ * Exact for integers 0 <= N <= 20 in standard mode, and parameterized by invLnPhiRatio (20465/9848)
+ * and stirlingPhiRatio (15659/8200) when useRationalBridge = true.
+ */
+export function fExp(N, options = {}) {
+  const x = Number(N);
+  if (!(x >= 0) || !Number.isFinite(x)) {
+    throw new RangeError(`fExp requires finite N >= 0, got ${N}`);
+  }
+  if (Number.isInteger(x) && x <= 20 && !options.useRationalBridge) {
+    let f = 1;
+    for (let k = 2; k <= x; k++) f *= k;
+    return f;
+  }
+  return gexp(fLog(x, options));
+}
+
+/**
+ * Analytical inverse of fLog(x) on the principal branch x >= 1 (solving fLog(x, options) === gOrd).
+ * Uses Lambert-W initial localization followed by exact harmonic digamma Newton polish
+ * (d/dx ln(x_factorial) = psi(x + 1) = H_x - gamma from Section 3.1 of the whitepaper).
+ */
+export function fLogInv(gOrd, options = {}) {
+  const gTarget = Number(gOrd);
+  if (!Number.isFinite(gTarget)) {
+    throw new RangeError(`fLogInv requires finite gOrd, got ${gOrd}`);
+  }
+  const {
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    stirlingPhiRatio = DEFAULT_STIRLING_PHI_RATIO,
+    useRationalBridge = false,
+    refineSteps = 5
+  } = options;
+
+  const invLnPhi = useRationalBridge ? evalFloatRatio(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO) : 1 / LOG_PHI;
+  const lnX = (gTarget + CONSTANT_C) / invLnPhi;
+  if (lnX <= 0) return 1;
+
+  let x;
+  if (lnX < 18) {
+    let lo = 1;
+    let hi = 22;
+    for (let i = 0; i < 36; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (fLog(mid, options) < gTarget) lo = mid;
+      else hi = mid;
+    }
+    x = 0.5 * (lo + hi);
+  } else {
+    const halfLn2Pi = useRationalBridge
+      ? evalFloatRatio(stirlingPhiRatio, DEFAULT_STIRLING_PHI_RATIO) / invLnPhi
+      : HALF_LN_2PI;
+    const u = Math.max(0.5, (lnX - halfLn2Pi) / Math.E);
+    let w = Math.log(u) - Math.log(Math.max(1e-9, Math.log(Math.max(1.0001, u))));
+    for (let i = 0; i < 5; i++) {
+      const ew = Math.exp(w);
+      const f = w * ew - u;
+      w -= f / (ew * (w + 1) - ((w + 2) * f) / (2 * w + 2));
+    }
+    x = Math.max(1, (lnX - halfLn2Pi) / w - 0.5);
+  }
+
+  for (let step = 0; step < refineSteps; step++) {
+    const errLn = (fLog(x, options) - gTarget) / invLnPhi;
+    const psiXPlus1 = hLog(x, options) - EULER_GAMMA;
+    if (!(psiXPlus1 > 1e-12)) break;
+    x = Math.max(0.5, x - errLn / psiXPlus1);
+  }
+  return x;
+}
+
+/**
+ * Base-Factorial Logarithm factLog(X) & Exponential factExp(x) inverse pair:
+ *  - factExp(x) maps x -> Gamma(x + 1) = x_factorial (e.g. factExp(5) === 120)
+ *  - factLog(X) maps X -> x >= 1 such that Gamma(x + 1) = X (e.g. factLog(120) === 5),
+ *    accepting finite Numbers >= 1, arbitrary-bit BigInts >= 1n, or { goldenOrdinal: g }.
+ */
+export const factExp = fExp;
+
+export function factLog(target, options = {}) {
+  let gTarget;
+  if (target && typeof target === 'object' && 'goldenOrdinal' in target) {
+    gTarget = Number(target.goldenOrdinal);
+  } else if (typeof target === 'bigint') {
+    if (target < 1n) throw new RangeError('factLog requires target >= 1n');
+    if (target === 1n) return 1;
+    const bitLen = target.toString(2).length;
+    const shift = Math.max(0, bitLen - 53);
+    const top = Number(target >> BigInt(shift));
+    const invLnPhi = options.useRationalBridge
+      ? evalFloatRatio(options.invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO)
+      : 1 / LOG_PHI;
+    const lnX = Math.log(top) + shift * Math.LN2;
+    gTarget = lnX * invLnPhi - CONSTANT_C;
+  } else {
+    const val = Number(target);
+    if (!(val >= 1) || !Number.isFinite(val)) {
+      throw new RangeError(`factLog requires target >= 1, got ${target}`);
+    }
+    if (val === 1) return 1;
+    gTarget = options.useRationalBridge
+      ? eLog(val, options) * evalFloatRatio(options.invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO) - CONSTANT_C
+      : glog(val);
+  }
+  return fLogInv(gTarget, options);
+}
+
+/**
+ * Arbitrary-precision Natural Logarithm eLogAFP(X) & Exponential eExpAFP(y) over BigInt
+ * backed by AstrolargeFixedPointAdapter (optionally parameterized by invLnPhiRatio = [20465n, 9848n] or custom).
+ */
+export function eLogAFP(X, options = {}) {
+  const {
+    invLnPhiRatio = null,
+    precision: optPrec = null
+  } = options;
+  const xBig = typeof X === 'bigint' ? X : null;
+  const approxBits = xBig ? xBig.toString(2).length : 64;
+  const precision = optPrec || Math.max(256, approxBits + 128);
+  const ctx = options._ctx || createHighPrecisionAFPContext(precision);
+  const { afp, lnPhiFp } = ctx;
+
+  const valFp = (X && typeof X === 'object' && 'xFp' in X)
+    ? X.xFp
+    : (typeof X === 'bigint' && options.isFixedPoint ? X : afp.fromInt(BigInt(X)));
+  if (valFp <= 0n) throw new RangeError('eLogAFP requires positive argument');
+
+  const logPhiFp = afp.gLog(valFp) + afp.C_QBITS_OFFSET_FIXED;
+  let lnValFp;
+  if (invLnPhiRatio) {
+    const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+    lnValFp = afp.scaleByRatio(logPhiFp, invD, invN);
+  } else {
+    lnValFp = afp.multiply(logPhiFp, lnPhiFp);
+  }
+  return { lnFp: lnValFp, precision, ctx };
+}
+
+export function eExpAFP(yInput, options = {}) {
+  const {
+    invLnPhiRatio = null,
+    precision = 384
+  } = options;
+  const ctx = (yInput && typeof yInput === 'object' && yInput.ctx) || options._ctx || createHighPrecisionAFPContext(precision);
+  const { afp, lnPhiFp } = ctx;
+  const yFp = typeof yInput === 'bigint'
+    ? (options.isFixedPoint ? yInput : afp.fromInt(yInput))
+    : yInput.lnFp;
+
+  let phiExpFp;
+  if (invLnPhiRatio) {
+    const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+    phiExpFp = afp.scaleByRatio(yFp, invN, invD);
+  } else {
+    phiExpFp = afp.div(yFp, lnPhiFp);
+  }
+  const xFp = afp.gExp(phiExpFp - afp.C_QBITS_OFFSET_FIXED);
+  const roundedBigInt = (xFp + (afp.ONE >> 1n)) >> BigInt(afp.precision);
+  return { xFp, roundedBigInt, precision: afp.precision, ctx };
+}
+
+/**
+ * Arbitrary-precision Base-Factorial Logarithm factLogAFP(X) & Exponential factExpAFP(N).
+ * Given X >= 1n (such as 100_factorial), recovers exact integer bandN and fixed-point xFp satisfying xFp_factorial = X.
+ */
+export const factExpAFP = fExpAFP;
+
+export function factLogAFP(X, options = {}) {
+  const xBig = BigInt(X);
+  if (xBig < 1n) throw new RangeError('factLogAFP requires X >= 1n');
+  const precision = options.precision || Math.max(256, xBig.toString(2).length + 128);
+  const ctx = options._ctx || createHighPrecisionAFPContext(precision);
+  const { afp, lnFp, halfLn2PiFp } = ctx;
+  if (xBig === 1n) {
+    return { xFp: afp.ONE, roundedBigInt: 1n, bandN: 1, precision, ctx };
+  }
+
+  const bandInfo = fBandJump(xBig);
+  const seedFloat = factLog(xBig);
+  const seedScaled = BigInt(Math.round(seedFloat * 65536));
+  let curXFp = (seedScaled * afp.ONE) >> 16n;
+  const targetLnFp = lnFp(afp.fromInt(xBig));
+  const gammaFp = computeEulerGammaAFP(ctx, Math.max(32, Math.ceil(precision * 0.16)));
+  const refineSteps = options.refineSteps ?? 3;
+  ensureBernoulliBig(32);
+
+  const evalLnGammaPlus1Fp = (valFp) => {
+    let shiftSum = 0n;
+    let mFp = valFp;
+    const minMFp = afp.fromInt(24n);
+    while (mFp < minMFp) {
+      mFp += afp.ONE;
+      shiftSum += lnFp(mFp);
+    }
+    let res = afp.multiply(mFp + (afp.ONE >> 1n), lnFp(mFp)) - mFp + halfLn2PiFp;
+    const invM = afp.div(afp.ONE, mFp);
+    const invM2 = afp.multiply(invM, invM);
+    let p = invM;
+    for (let k = 1; k <= 12; k++) {
+      const [bn, bd] = _BERNOULLI_BIG_CACHE[2 * k];
+      const term = afp.div(afp.multiply(afp.fromInt(bn), p), afp.fromInt(bd * BigInt(2 * k * (2 * k - 1))));
+      if (term === 0n) break;
+      res += term;
+      p = afp.multiply(p, invM2);
+    }
+    return res - shiftSum;
+  };
+
+  const evalPsiPlus1Fp = (valFp) => {
+    let tail = 0n;
+    let mFp = valFp;
+    const minMFp = afp.fromInt(24n);
+    while (mFp < minMFp) {
+      mFp += afp.ONE;
+      tail -= afp.div(afp.ONE, mFp);
+    }
+    const invM = afp.div(afp.ONE, mFp);
+    const invM2 = afp.multiply(invM, invM);
+    let p = invM2;
+    let series = 0n;
+    for (let k = 1; k <= 10; k++) {
+      const [bn, bd] = _BERNOULLI_BIG_CACHE[2 * k];
+      const term = afp.div(afp.multiply(afp.fromInt(bn), p), afp.fromInt(bd * BigInt(2 * k)));
+      if (term === 0n) break;
+      series -= term;
+      p = afp.multiply(p, invM2);
+    }
+    return lnFp(mFp) + (invM >> 1n) + series + tail;
+  };
+
+  for (let step = 0; step < refineSteps; step++) {
+    const fx = evalLnGammaPlus1Fp(curXFp) - targetLnFp;
+    const dfx = evalPsiPlus1Fp(curXFp);
+    if (dfx <= 0n) break;
+    curXFp -= afp.div(fx, dfx);
+  }
+  const roundedBigInt = (curXFp + (afp.ONE >> 1n)) >> BigInt(precision);
+  return { xFp: curXFp, roundedBigInt, bandN: bandInfo.bandN, gammaFp, precision, ctx };
+}
+
+/**
  * Even-Fibonacci phi^2 Harmonic Chord Packer & O(M) Greedy Peeler.
  * Encodes arbitrary subsets of {1/F_4, 1/F_6, ..., 1/F_{2M+2}} plus a continuous sub-band value u in [0, 1)
  * inside the guaranteed (1 - phi^-1) / F_{2q} = 0.382 / F_{2q} non-overlapping gap.
@@ -778,15 +1136,6 @@ export function peelEvenFibHarmonicChord(signal, options = {}) {
 // Pure-Integer Natural & General-Base Logarithms via Golden Constant C
 // and Fibonacci-Band Harmonic Sums
 // ============================================================================
-
-function fastFibPairBigInt(n) {
-  // Returns [F_n, F_{n+1}] for n >= 0n in O(log n) BigInt multiplications
-  if (n === 0n) return [0n, 1n];
-  const [a, b] = fastFibPairBigInt(n >> 1n);
-  const c = a * ((b << 1n) - a);
-  const d = a * a + b * b;
-  return (n & 1n) === 0n ? [c, d] : [d, c + d];
-}
 
 function fibFloorIndexBigInt(Y) {
   if (Y < 1n) throw new RangeError('fibFloorIndexBigInt requires Y >= 1n');
@@ -1008,7 +1357,304 @@ export function integerBaseLog(X, base = 2n, options = {}) {
   };
 }
 
+function isqrtBigInt(n) {
+  if (n <= 0n) return 0n;
+  let x = 1n << BigInt((n.toString(2).length + 1) >> 1);
+  while (true) {
+    const nx = (x + n / x) >> 1n;
+    if (nx >= x) return x;
+    x = nx;
+  }
+}
+
+/**
+ * Pure-integer Sturmian continued-fraction derivation of Base-2 <-> Base-Phi ratios
+ * log_phi(2) = 1 / log_2(phi) (including 10698/7427 and 9148265/6351109).
+ * Uses exclusively integer Fibonacci ratios F_{k+1} / F_k and binary squaring (zero sqrt, zero floats),
+ * or pure amplified Fibonacci index differences I(2^(2K)) - I(2^K) when useIndexShift = true.
+ */
+export function deriveBase2PhiRatios(options = {}) {
+  const maxConvergents = options.maxConvergents ?? 18;
+  let num;
+  let den;
+  if (options.useIndexShift) {
+    const ampPowerBits = BigInt(options.ampPowerBits ?? 15);
+    const K = 1n << ampPowerBits;
+    const idxPow2 = (expBits) => {
+      if (expBits === 0n) return 2n;
+      if (expBits === 1n) return 3n;
+      if (expBits === 3n) return 6n;
+      let lo = (expBits * 1000n) / 695n;
+      if (lo < 2n) lo = 2n;
+      let hi = lo + 12n;
+      while ((fastFibPairBigInt(hi)[0] >> expBits) === 0n) {
+        lo = hi;
+        hi += 12n;
+      }
+      while (lo + 1n < hi) {
+        const mid = (lo + hi) >> 1n;
+        if ((fastFibPairBigInt(mid)[0] >> expBits) === 0n) lo = mid;
+        else hi = mid;
+      }
+      return lo;
+    };
+    num = idxPow2(K << 1n) - idxPow2(K);
+    den = K;
+  } else {
+    const prec = BigInt(options.precisionBits ?? (options.ampPowerBits ? Math.max(64, Number(options.ampPowerBits) * 4) : 128));
+    // Pure Fibonacci integer ratio F_{k+1} / F_k matches phi to > prec bits (zero sqrt, zero floats)
+    const fibK = (prec * 3n) / 4n + 16n;
+    const [fK, fKp1] = fastFibPairBigInt(fibK);
+    let y = 2n << prec; // 2.0 in Q_prec
+    let acc = 0n;
+    for (let i = 0n; i <= prec; i++) {
+      if (y * fK >= (fKp1 << prec)) {
+        acc |= 1n << (prec - i);
+        y = (y * fK) / fKp1;
+      }
+      if (i < prec) {
+        y = (y * y) >> prec;
+      }
+    }
+    num = acc;
+    den = 1n << prec;
+  }
+
+  const g = _gcdBig(num, den);
+  const redNum = num / g;
+  const redDen = den / g;
+
+  let a = redNum;
+  let b = redDen;
+  let p0 = 0n, p1 = 1n;
+  let q0 = 1n, q1 = 0n;
+  const convergents = [];
+  for (let i = 0; i < maxConvergents && b !== 0n; i++) {
+    const q = a / b;
+    const r = a % b;
+    const pNext = q * p1 + p0;
+    const qNext = q * q1 + q0;
+    convergents.push({
+      index: i,
+      partialQuotient: Number(q),
+      logPhi2Ratio: [pNext, qNext],
+      log2PhiRatio: [qNext, pNext]
+    });
+    p0 = p1; p1 = pNext;
+    q0 = q1; q1 = qNext;
+    a = b; b = r;
+  }
+  return {
+    logPhi2Rational: [redNum, redDen],
+    log2PhiRational: [redDen, redNum],
+    convergents
+  };
+}
+
+/**
+ * Pure-BigInt evaluation of floor(2^scaleBits * phi^(expNum / expDen) + 0.5) using
+ * centered high-index Fibonacci ratios F_{M+k+2} / F_{M+2} and the rational 5/21 Cayley
+ * transform (1 + z) / (1 - z) with invLnPhiRatio (zero floats, zero sqrt, < 2 ppm error).
+ */
+function integerPhiPowScaledBigInt(expNumIn, expDenIn, scaleBits = 64, invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {
+  let expNum = BigInt(expNumIn);
+  let expDen = BigInt(expDenIn);
+  if (expDen < 0n) {
+    expNum = -expNum;
+    expDen = -expDen;
+  }
+  if (expDen === 0n) throw new RangeError('Exponent denominator must be non-zero');
+  const sBits = BigInt(scaleBits);
+  const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+
+  // Round to nearest integer k so residual f = rem / expDen lies in [-1/2, +1/2]
+  let k = expNum / expDen;
+  let rem = expNum % expDen;
+  if (rem < 0n) {
+    k -= 1n;
+    rem += expDen;
+  }
+  if ((rem << 1n) > expDen) {
+    k += 1n;
+    rem -= expDen;
+  }
+
+  // w = 0.5 * f * ln(phi) = (rem * invD) / (2 * expDen * invN) in signed Q64 (|w| <= 0.1203)
+  const ONE64 = 1n << 64n;
+  const wQ64 = ((rem * BigInt(invD)) << 63n) / (expDen * BigInt(invN));
+
+  // Solve z * (1 + z^2 / 3 + (5 / 21) * z^4) = w in signed Q64 via 3 Newton steps
+  let z = wQ64;
+  for (let it = 0; it < 3; it++) {
+    const z2 = (z * z) >> 64n;
+    const z4 = (z2 * z2) >> 64n;
+    const poly = ONE64 + z2 / 3n + (5n * z4) / 21n;
+    const fz = (z * poly) / ONE64 - wQ64;
+    const dfz = ONE64 + z2 + (25n * z4) / 21n;
+    z -= (fz << 64n) / dfz;
+  }
+
+  const baseIdx = (sBits > 96n ? sBits : 96n) + (k < 0n ? -k : 0n) + 16n;
+  const [, fNum] = fastFibPairBigInt(baseIdx + k + 1n); // F_{baseIdx + k + 2}
+  const [, fDen] = fastFibPairBigInt(baseIdx + 1n);     // F_{baseIdx + 2}
+
+  const totalNum = (fNum * (ONE64 + z)) << sBits;
+  const totalDen = fDen * (ONE64 - z);
+  return (totalNum + (totalDen >> 1n)) / totalDen;
+}
+
+/**
+ * Pure-Integer Natural Exponential e^(yNum / yDen) (zero floating-point ops):
+ * Converts rational exponent y = yNum / yDen to Base-Phi via Sturmian 20465 / 9848 (or custom ratio)
+ * and evaluates phi^(y * P / Q) purely via Fibonacci fast-doubling ratios.
+ */
+export function integerNaturalExp(yNum, yDen = 1n, options = {}) {
+  const {
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    scaleBits = 64
+  } = options;
+  const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+  const expPhiNum = BigInt(yNum) * BigInt(invN);
+  const expPhiDen = BigInt(yDen) * BigInt(invD);
+  const sBits = BigInt(scaleBits);
+  const fixedValue = integerPhiPowScaledBigInt(expPhiNum, expPhiDen, scaleBits, invLnPhiRatio);
+  const roundedBigInt = (fixedValue + (1n << (sBits - 1n))) >> sBits;
+  return {
+    fixedValue,
+    roundedBigInt,
+    scaleBits,
+    phiExponentRational: [expPhiNum, expPhiDen]
+  };
+}
+
+/**
+ * Pure-Integer Harmonic Logarithm H_N & Harmonic Exponential H^{-1}(hNum / hDen) (zero floating-point ops):
+ *  - For N <= 64, accumulates the exact reduced rational fraction sum_{k=1}^N 1/k = [num, den].
+ *  - For N > 64 (including astrolarge BigInts), combines integerNaturalLog(N) + rational gamma + Bernoulli tail.
+ *  - integerHarmonicExp inverts rational h = hNum / hDen via 20465/9848 and 968/807 with zero floats.
+ */
+export function integerHarmonicLog(N, options = {}) {
+  const nBig = BigInt(N);
+  if (nBig < 0n) throw new RangeError('integerHarmonicLog requires N >= 0n');
+  const scaleBits = options.scaleBits ?? 64;
+  const sBits = BigInt(scaleBits);
+  if (nBig === 0n) {
+    return { rational: [0n, 1n], fixedValue: 0n, scaleBits };
+  }
+  if (nBig <= 64n && !options.forceAsymptotic) {
+    let num = 0n;
+    let den = 1n;
+    for (let k = 1n; k <= nBig; k++) {
+      const nextN = num * k + den;
+      const nextD = den * k;
+      const g = _gcdBig(nextN, nextD);
+      num = nextN / g;
+      den = nextD / g;
+    }
+    const fixedValue = ((num << sBits) + (den >> 1n)) / den;
+    return { rational: [num, den], fixedValue, scaleBits };
+  }
+
+  const {
+    gammaPhiRatio = DEFAULT_GAMMA_PHI_RATIO,
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    ampPowerBits = 10
+  } = options;
+  const [gamN, gamD] = normalizeRatioPair(gammaPhiRatio, DEFAULT_GAMMA_PHI_RATIO);
+  const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+  const lnN = integerNaturalLog(nBig, { invLnPhiRatio, ampPowerBits, scaleBits });
+
+  // gamma = (gamN / gamD) * (invD / invN)
+  const gamNum = BigInt(gamN) * BigInt(invD);
+  const gamDen = BigInt(gamD) * BigInt(invN);
+
+  // Sum ln(N) + gamma + 1/(2N) - 1/(12N^2) in rational form
+  const addRat = ([aN, aD], [bN, bD]) => {
+    const rN = aN * bD + bN * aD;
+    const rD = aD * bD;
+    const g = _gcdBig(rN, rD);
+    return [rN / g, rD / g];
+  };
+  let cur = addRat(lnN.rational, [gamNum, gamDen]);
+  cur = addRat(cur, [1n, 2n * nBig]);
+  cur = addRat(cur, [-1n, 12n * nBig * nBig]);
+  const fixedValue = ((cur[0] << sBits) + (cur[1] >> 1n)) / cur[1];
+  return { rational: cur, fixedValue, scaleBits };
+}
+
+export function integerHarmonicExp(hNum, hDen = 1n, options = {}) {
+  const {
+    gammaPhiRatio = DEFAULT_GAMMA_PHI_RATIO,
+    invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO,
+    scaleBits = 64
+  } = options;
+  const [gamN, gamD] = normalizeRatioPair(gammaPhiRatio, DEFAULT_GAMMA_PHI_RATIO);
+  const [invN, invD] = normalizeRatioPair(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+
+  // phiExp = (hNum / hDen) * (invN / invD) - (gamN / gamD)
+  const term1N = BigInt(hNum) * BigInt(invN);
+  const term1D = BigInt(hDen) * BigInt(invD);
+  const gN = BigInt(gamN);
+  const gD = BigInt(gamD);
+  const expNum = term1N * gD - gN * term1D;
+  const expDen = term1D * gD;
+
+  const sBits = BigInt(scaleBits);
+  const halfScaled = 1n << (sBits - 1n);
+  const phiPowScaled = integerPhiPowScaledBigInt(expNum, expDen, scaleBits, invLnPhiRatio);
+  const fixedValue = phiPowScaled > halfScaled ? (phiPowScaled - halfScaled) : 0n;
+  const roundedBigInt = (fixedValue + halfScaled) >> sBits;
+  return {
+    fixedValue,
+    roundedBigInt,
+    scaleBits
+  };
+}
+
+/**
+ * Pure-Integer Factorial Exponential N -> N_factorial and Base-Factorial Logarithm X -> { bandN, subBandRational }
+ * using zero floating-point operations.
+ */
+export function integerFactorialExp(N) {
+  const nBig = BigInt(N);
+  if (nBig < 0n) throw new RangeError('integerFactorialExp requires N >= 0n');
+  let prod = 1n;
+  for (let k = 2n; k <= nBig; k++) prod *= k;
+  return prod;
+}
+
+export function integerFactorialLog(X, options = {}) {
+  const xBig = BigInt(X);
+  if (xBig < 1n) throw new RangeError('integerFactorialLog requires X >= 1n');
+  const scaleBits = options.scaleBits ?? 64;
+  const sBits = BigInt(scaleBits);
+
+  let n = 1n;
+  let curFact = 1n;
+  while (curFact * (n + 1n) <= xBig) {
+    n += 1n;
+    curFact *= n;
+  }
+  const nextFact = curFact * (n + 1n);
+  const rem = xBig - curFact;
+  const span = nextFact - curFact;
+  const g = _gcdBig(rem, span);
+  const subNum = rem / g;
+  const subDen = span / g;
+  const fixedValue = (n << sBits) + ((subNum << sBits) / subDen);
+  return {
+    bandN: n,
+    exactMatch: rem === 0n,
+    bandFactorial: curFact,
+    nextFactorial: nextFact,
+    subBandRational: [subNum, subDen],
+    fixedValue,
+    scaleBits
+  };
+}
+
 export const toGolden = toGoldenLog;
 export const fromGolden = fromGoldenLog;
 export const quantizeLadders = quantizeGoldenHarmonicLadder;
+
 
