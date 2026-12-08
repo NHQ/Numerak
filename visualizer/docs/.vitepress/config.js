@@ -133,7 +133,13 @@ export default defineConfig({
             { text: 'Phase 1: Fibonacci Knight & Gears', link: '/studies/knights_tour_golden_spirograph_study' },
             { text: 'Phase 2: Metric Isomorphism & Marks', link: '/studies/knights_tour_extended_study' },
             { text: 'Phase 3: Stop Density & Macro Modulo-M', link: '/studies/knights_tour_phase3_study' },
-            { text: 'Phase 4: M=64 Walk & Ed25519 Analysis', link: '/studies/knights_tour_phase4_ed25519_study' }
+            { text: 'Phase 4: M=64 Walk & Ed25519 Analysis', link: '/studies/knights_tour_phase4_ed25519_study' },
+            { text: 'Phase 5: Warped Boards & secp256k1 Bias', link: '/studies/knights_tour_phase5_warped_crypto_study' },
+            { text: 'Phase 6: Adaptive Grid TSP & Scaling', link: '/studies/knights_tour_phase6_tsp_scaling_study' },
+            { text: 'Phase 7: Spinning Outer Gear (β≠0)', link: '/studies/knights_tour_phase7_spinning_outer_study' },
+            { text: 'Phase 8: φ-Scaling, Shear & Quantum Harmonics', link: '/studies/knights_tour_phase8_phi_scale_shear_study' },
+            { text: 'Phase 9: 3-Gear Golden Triangles (M=8..89)', link: '/studies/knights_tour_phase9_three_gear_golden_triangle_study' },
+            { text: 'Phase 10: glog GD & Max-TSP (M=8..89)', link: '/studies/knights_tour_phase10_glog_gradient_descent_study' }
           ]
         },
         {

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1380 560" width="1380" height="560">
+<defs><style>text{font-family:Inter,system-ui,-apple-system,sans-serif;fill:#e2e8f0;}</style></defs>
+<rect width="1380" height="560" rx="14" fill="#070d1a"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#f8fafc">Phase 10: Nonlinear glog/gexp Gradient Descent Over Golden Harmonic Bands vs. Min-TSP &amp; Max-TSP</text>
+<text x="28" y="54" font-size="12" fill="#94a3b8">Pure continuous base-φ elastic-ring &amp; Sinkhorn gradient descent (0 rigid gears!) anchored between Shortest (0%) and Longest Path (100%)</text>
+<rect x="20" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="36" y="96" font-size="13.5" font-weight="700" fill="#38bdf8">A. M=21 Cities: Longest (100%) vs. glog Sinkhorn GD vs. Shortest (0%)</text>
+<text x="36" y="114" font-size="11" fill="#94a3b8">Max=21.277 · Pure glog Sinkhorn=7.389 (9.38% norm) · Min=5.952</text>
+<path d="M212.0,395.6 L337.5,255.5 L216.0,392.7 L335.0,193.2 L223.4,421.8 L281.0,292.4 L253.7,373.5 L268.8,257.7 L254.7,401.5 L246.4,263.7 L303.2,339.5 L229.6,246.2 L359.3,355.3 L186.9,256.2 L386.2,359.3 L117.0,222.2 L353.8,327.2 L155.9,313.9 L338.4,312.6 L136.6,406.3 L275.8,315.8 Z" fill="none" stroke="#f43f5e" stroke-width="1.2" opacity="0.34"/>
+<path d="M254.7,401.5 L253.7,373.5 L275.8,315.8 L281.0,292.4 L303.2,339.5 L359.3,355.3 L386.2,359.3 L353.8,327.2 L338.4,312.6 L337.5,255.5 L335.0,193.2 L268.8,257.7 L246.4,263.7 L229.6,246.2 L186.9,256.2 L117.0,222.2 L155.9,313.9 L136.6,406.3 L212.0,395.6 L216.0,392.7 L223.4,421.8 Z" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-dasharray="4 3" opacity="0.9"/>
+<path d="M216.0,392.7 L212.0,395.6 L223.4,421.8 L254.7,401.5 L253.7,373.5 L303.2,339.5 L275.8,315.8 L281.0,292.4 L268.8,257.7 L246.4,263.7 L229.6,246.2 L186.9,256.2 L117.0,222.2 L155.9,313.9 L136.6,406.3 L359.3,355.3 L386.2,359.3 L353.8,327.2 L338.4,312.6 L337.5,255.5 L335.0,193.2 Z" fill="none" stroke="#22d3ee" stroke-width="2.0" opacity="0.95"/>
+<circle cx="216.0" cy="392.7" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="136.6" cy="406.3" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="335.0" cy="193.2" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="275.8" cy="315.8" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="386.2" cy="359.3" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="186.9" cy="256.2" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="254.7" cy="401.5" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="155.9" cy="313.9" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="253.7" cy="373.5" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="246.4" cy="263.7" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="359.3" cy="355.3" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="229.6" cy="246.2" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="338.4" cy="312.6" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="353.8" cy="327.2" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="337.5" cy="255.5" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="303.2" cy="339.5" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="223.4" cy="421.8" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="117.0" cy="222.2" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="268.8" cy="257.7" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="212.0" cy="395.6" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<circle cx="281.0" cy="292.4" r="3.6" fill="#f8fafc" stroke="#0b1528" stroke-width="1"/>
+<text x="36" y="502" font-size="10.5" fill="#f43f5e">— Faint Red: Longest Path Max-TSP (21.277) — spans full convex hull diameter</text>
+<text x="36" y="520" font-size="10.5" fill="#22d3ee">— Cyan: Pure glog Sinkhorn GD (7.389) vs -- Yellow Min-TSP (5.952)</text>
+<rect x="475" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="493" y="96" font-size="13.5" font-weight="700" fill="#34d399">B. Normalized Tour Spectrum (0% Shortest → 100% Longest)</text>
+<text x="493" y="114" font-size="11" fill="#94a3b8">Pure glog Sinkhorn converges to 0.4%–9.4%; Max-TSP mode climbs to 99%</text>
+<line x1="520" y1="450" x2="880" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="520" y1="165" x2="520" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="520.0,180.3 592.0,207.0 664.0,181.8 736.0,182.0 808.0,177.6 880.0,177.8" fill="none" stroke="#f43f5e" stroke-width="2.3"/>
+<polyline points="520.0,278.9 592.0,281.4 664.0,271.0 736.0,273.2 808.0,269.6 880.0,271.8" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="5 3"/>
+<polyline points="520.0,403.4 592.0,400.9 664.0,354.0 736.0,420.7 808.0,425.9 880.0,438.8" fill="none" stroke="#a78bfa" stroke-width="2.0"/>
+<polyline points="520.0,442.4 592.0,448.9 664.0,424.2 736.0,429.4 808.0,433.4 880.0,439.6" fill="none" stroke="#22d3ee" stroke-width="2.6"/>
+<circle cx="520.0" cy="180.3" r="3.4" fill="#f43f5e"/>
+<circle cx="520.0" cy="278.9" r="2.8" fill="#94a3b8"/>
+<circle cx="520.0" cy="403.4" r="3.0" fill="#a78bfa"/>
+<circle cx="520.0" cy="442.4" r="3.8" fill="#22d3ee"/>
+<text x="520.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=8</text>
+<circle cx="592.0" cy="207.0" r="3.4" fill="#f43f5e"/>
+<circle cx="592.0" cy="281.4" r="2.8" fill="#94a3b8"/>
+<circle cx="592.0" cy="400.9" r="3.0" fill="#a78bfa"/>
+<circle cx="592.0" cy="448.9" r="3.8" fill="#22d3ee"/>
+<text x="592.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=13</text>
+<circle cx="664.0" cy="181.8" r="3.4" fill="#f43f5e"/>
+<circle cx="664.0" cy="271.0" r="2.8" fill="#94a3b8"/>
+<circle cx="664.0" cy="354.0" r="3.0" fill="#a78bfa"/>
+<circle cx="664.0" cy="424.2" r="3.8" fill="#22d3ee"/>
+<text x="664.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=21</text>
+<circle cx="736.0" cy="182.0" r="3.4" fill="#f43f5e"/>
+<circle cx="736.0" cy="273.2" r="2.8" fill="#94a3b8"/>
+<circle cx="736.0" cy="420.7" r="3.0" fill="#a78bfa"/>
+<circle cx="736.0" cy="429.4" r="3.8" fill="#22d3ee"/>
+<text x="736.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=34</text>
+<circle cx="808.0" cy="177.6" r="3.4" fill="#f43f5e"/>
+<circle cx="808.0" cy="269.6" r="2.8" fill="#94a3b8"/>
+<circle cx="808.0" cy="425.9" r="3.0" fill="#a78bfa"/>
+<circle cx="808.0" cy="433.4" r="3.8" fill="#22d3ee"/>
+<text x="808.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=55</text>
+<circle cx="880.0" cy="177.8" r="3.4" fill="#f43f5e"/>
+<circle cx="880.0" cy="271.8" r="2.8" fill="#94a3b8"/>
+<circle cx="880.0" cy="438.8" r="3.0" fill="#a78bfa"/>
+<circle cx="880.0" cy="439.6" r="3.8" fill="#22d3ee"/>
+<text x="880.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=89</text>
+<text x="532" y="150" font-size="10.2" fill="#f43f5e">— glog Sinkhorn Max-TSP (99% at M=89)</text>
+<text x="532" y="167" font-size="10.2" fill="#94a3b8">-- Random Shuffled Tours (~63%)</text>
+<text x="532" y="184" font-size="10.2" fill="#a78bfa">— Pure glog Elastic-Ring GD (4.09% at M=89)</text>
+<text x="532" y="201" font-size="10.2" fill="#22d3ee">— Pure glog Sinkhorn Min-TSP (3.78% at M=89)</text>
+<text x="493" y="520" font-size="10.5" fill="#94a3b8">With 0 combinatorial 2-opt, Sinkhorn glog GD hits 3.78% norm at M=89 (3.27% w/ polish).</text>
+<rect x="930" y="72" width="430" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="948" y="96" font-size="13.5" font-weight="700" fill="#fbbf24">C. Actual Path Length: Max-TSP vs. glog GD vs. Min-TSP</text>
+<text x="948" y="114" font-size="11" fill="#94a3b8">Linear path units — Pure glog Sinkhorn GD tracks Min-TSP tightly</text>
+<line x1="980" y1="450" x2="1325" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="980" y1="165" x2="980" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="980.0,432.3 1001.3,413.5 1035.4,397.2 1090.7,358.2 1180.2,284.9 1325.0,177.0" fill="none" stroke="#f43f5e" stroke-width="2.2" stroke-dasharray="5 3"/>
+<polyline points="980.0,440.4 1001.3,438.1 1035.4,431.7 1090.7,424.3 1180.2,418.2 1325.0,411.0" fill="none" stroke="#22d3ee" stroke-width="2.6"/>
+<polyline points="980.0,440.7 1001.3,438.2 1035.4,435.2 1090.7,429.6 1180.2,426.8 1325.0,420.2" fill="none" stroke="#fbbf24" stroke-width="2.2"/>
+<circle cx="980.0" cy="432.3" r="3.4" fill="#f43f5e"/>
+<circle cx="980.0" cy="440.4" r="3.8" fill="#22d3ee"/>
+<circle cx="980.0" cy="440.7" r="3.2" fill="#fbbf24"/>
+<text x="980.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">8</text>
+<circle cx="1001.3" cy="413.5" r="3.4" fill="#f43f5e"/>
+<circle cx="1001.3" cy="438.1" r="3.8" fill="#22d3ee"/>
+<circle cx="1001.3" cy="438.2" r="3.2" fill="#fbbf24"/>
+<text x="1001.3" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">13</text>
+<circle cx="1035.4" cy="397.2" r="3.4" fill="#f43f5e"/>
+<circle cx="1035.4" cy="431.7" r="3.8" fill="#22d3ee"/>
+<circle cx="1035.4" cy="435.2" r="3.2" fill="#fbbf24"/>
+<text x="1035.4" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">21</text>
+<circle cx="1090.7" cy="358.2" r="3.4" fill="#f43f5e"/>
+<circle cx="1090.7" cy="424.3" r="3.8" fill="#22d3ee"/>
+<circle cx="1090.7" cy="429.6" r="3.2" fill="#fbbf24"/>
+<text x="1090.7" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">34</text>
+<circle cx="1180.2" cy="284.9" r="3.4" fill="#f43f5e"/>
+<circle cx="1180.2" cy="418.2" r="3.8" fill="#22d3ee"/>
+<circle cx="1180.2" cy="426.8" r="3.2" fill="#fbbf24"/>
+<text x="1180.2" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">55</text>
+<circle cx="1325.0" cy="177.0" r="3.4" fill="#f43f5e"/>
+<circle cx="1325.0" cy="411.0" r="3.8" fill="#22d3ee"/>
+<circle cx="1325.0" cy="420.2" r="3.2" fill="#fbbf24"/>
+<text x="1325.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">89</text>
+<text x="992" y="150" font-size="10.5" fill="#f43f5e">-- Max-TSP Longest Path (109.968 at M=89)</text>
+<text x="992" y="168" font-size="10.5" fill="#22d3ee">— Pure glog Sinkhorn GD (15.713 at M=89, 77.31 ms)</text>
+<text x="992" y="186" font-size="10.5" fill="#fbbf24">— Min-TSP Shortest Path (12.013 at M=89)</text>
+<text x="948" y="520" font-size="10.5" fill="#94a3b8">At M=89, Max-TSP is 9.15× Min-TSP; Pure glog Sinkhorn sits at 3.78%.</text>
+</svg>
