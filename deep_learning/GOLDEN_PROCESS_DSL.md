@@ -107,12 +107,12 @@ PhaseDecl       ::= "phase" Identifier ( Identifier "=" Value )*
 - `verify attractor_stability(maxDrop=<d>, penalty=<p>)`: probes $\pm 1$ channel perturbations (with $S^1$ wrap on `periodic` axes) and quarantines razor-edge cliffs whose neighbor score drops by more than `maxDrop`.
 
 ## 5. Self-Hosted Meta-Optimization (`QcspSelfTuner` Default-On)
-Self-hosted 11-axis meta-optimization is **enabled by default** across every `process`, `game`, and `GoldenQCSPHypervisor` (`selfTune: true`). Any tunable weights written explicitly in `solver { wShear: 18 }` act as locked pins while all remaining unpinned dynamics axes self-tune online; write `solver static { ... }` (or `selfTune: false`) only when freezing all weights statically:
+Self-hosted 12-axis meta-optimization is **enabled by default** across every `process`, `game`, and `GoldenQCSPHypervisor` (`selfTune: true`). Any tunable weights written explicitly in `solver { wShear: 18 }` act as locked pins while all remaining unpinned dynamics axes self-tune online; write `solver static { ... }` (or `selfTune: false`) only when freezing all weights statically:
 
-- **Canonical Self-Hosted Meta-Process (`QCSP_SELF_TUNING_DSL`):** QCSP's own 11 integer scoring and TD($\lambda$) plasticity parameters (`wMarginal`, `wRegime`, `wAction`, `wPair`, `wRecourse`, `wShear`, `wExplore`, `traceGammaNum`, `baseBlendNum`, `maxBlendNum`, `priorStrength`) are codified in `process QcspSelfTuner` (`compact32`, `solver { selfTune: false }` depth-1 termination):
+- **Canonical Self-Hosted Meta-Process (`QCSP_SELF_TUNING_DSL`):** QCSP's own 12 integer scoring, TD($\lambda$) plasticity, and pairwise compute-budget parameters (`wMarginal`, `wRegime`, `wAction`, `wPair`, `wRecourse`, `wShear`, `wExplore`, `traceGammaNum`, `baseBlendNum`, `maxBlendNum`, `priorStrength`, `maxPairAxes`) are codified in `process QcspSelfTuner` (`compact32`, `solver { selfTune: false }` depth-1 termination):
   ```text
   process QcspSelfTuner {
-      solver { selfTune: false, wShear: 6, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 11, maxBatchCandidates: 128 }
+      solver { selfTune: false, wShear: 0, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 12, maxBatchCandidates: 128 }
 
       axis wMarginal     linear values(5, 8, 12, 16, 21, 34)
       axis wRegime       linear values(5, 8, 10, 13, 21)
@@ -125,6 +125,7 @@ Self-hosted 11-axis meta-optimization is **enabled by default** across every `pr
       axis baseBlendNum  linear values(2, 3, 4, 6, 8)
       axis maxBlendNum   linear values(6, 8, 10, 12, 14)
       axis priorStrength linear values(2, 3, 4, 6, 8)
+      axis maxPairAxes   linear values(6, 8, 10, 12, 16)
 
       invariant plasticity_order: baseBlendNum <= maxBlendNum
       invariant blend_below_shrink: maxBlendNum < 12 + priorStrength
@@ -137,11 +138,14 @@ Self-hosted 11-axis meta-optimization is **enabled by default** across every `pr
       let signal_core = wMarginal + wRegime + wPair
       let balance_prior = 40 - abs(signal_core - 34) - abs(wAction - 16) - abs(wRecourse - 12)
       let td_prior = 20 - abs(traceGammaNum - 12) - abs(baseBlendNum - 4) - abs(maxBlendNum - 10) - abs(priorStrength - 4)
+      let compute_cost = (wShear * maxPairAxes + maxPairAxes * maxPairAxes) / 24
+      let parsimony_prior = 10 - min(10, compute_cost)
       let regime_band = (wExplore >= 21) ? 3 : ((wShear >= 8) ? 2 : ((wPair >= 16) ? 1 : 0))
       let plast_band = (maxBlendNum >= 11) ? 1 : 0
 
       term balance_prior
       term td_prior
+      term parsimony_prior
       secondary signal_core - wExplore
       niche regime_band * 10 + plast_band
 
