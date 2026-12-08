@@ -100,8 +100,23 @@ export const POSITIVE_CAPABILITIES = Object.freeze({
     B_PHI_LOGIC: 'b_phi_logic',
     PAWS_GLOAT252: 'paws_gloat252',
     BAND_CDCL_GLOAT252: 'band_cdcl_gloat252',
-    CONFLICT_DIRECTED_QCSP: 'conflict_directed_qcsp'
+    CONFLICT_DIRECTED_QCSP: 'conflict_directed_qcsp',
+    SELF_TUNING_META_QCSP: 'self_tuning_meta_qcsp'
 });
+
+export const QCSP_TUNABLE_SOLVER_AXES = Object.freeze([
+    'wMarginal',
+    'wRegime',
+    'wAction',
+    'wPair',
+    'wRecourse',
+    'wShear',
+    'wExplore',
+    'traceGammaNum',
+    'baseBlendNum',
+    'maxBlendNum',
+    'priorStrength'
+]);
 
 // Fundamental mathematical & Golden constants (domain-independent)
 export const PHI = (1 + Math.sqrt(5)) * 0.5;
@@ -734,6 +749,9 @@ export function validateSpecPositiveCapabilities(
     collectExprCapabilities(spec?.nicheExpr, required);
     collectExprCapabilities(spec?.terminalWinExpr, required);
     collectExprCapabilities(spec?.terminalLossExpr, required);
+    if (spec?.solverConfig?.selfTune === true) {
+        required.add(POSITIVE_CAPABILITIES.SELF_TUNING_META_QCSP);
+    }
 
     const missing = [...required].filter((cap) => !allowed.has(cap));
     return {
@@ -841,15 +859,29 @@ export function parseGoldenProcessDSL(dslSource, bindings = {}) {
             name = m[2];
             continue;
         }
-        m = line.match(/^solver\s*\{([^}]*)\}$/);
-        if (m) {
-            const parts = m[1].split(',').map((s) => s.trim()).filter(Boolean);
-            for (const kv of parts) {
-                const [k, rawV] = kv.split(':').map((s) => s.trim());
-                if (!k || rawV === undefined) continue;
-                if (rawV === 'true') solverConfig[k] = true;
-                else if (rawV === 'false') solverConfig[k] = false;
-                else solverConfig[k] = Number(rawV);
+        m = line.match(/^solver(?:\s+(self_tune|static))?(?:\s*\{([^}]*)\})?$/);
+        if (m && (m[1] !== undefined || m[2] !== undefined)) {
+            if (m[1] === 'self_tune') {
+                solverConfig.selfTune = true;
+            } else if (m[1] === 'static') {
+                solverConfig.selfTune = false;
+                solverConfig.mode = 'static';
+            }
+            if (m[2] !== undefined) {
+                const parts = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+                for (const kv of parts) {
+                    const [k, rawV] = kv.split(':').map((s) => s.trim());
+                    if (!k || rawV === undefined) continue;
+                    if (rawV === 'true') solverConfig[k] = true;
+                    else if (rawV === 'false') solverConfig[k] = false;
+                    else if (Number.isFinite(Number(rawV))) solverConfig[k] = Number(rawV);
+                    else solverConfig[k] = rawV.replace(/^['"]|['"]$/g, '');
+                }
+            }
+            if (solverConfig.mode === 'self_tune') {
+                solverConfig.selfTune = true;
+            } else if (solverConfig.mode === 'static') {
+                solverConfig.selfTune = false;
             }
             continue;
         }
@@ -1213,11 +1245,19 @@ export function defineGoldenProcess(rawSpec) {
         maxChCount > 32
     );
 
+    const rawSolverCfg = rawSpec.solverConfig || {};
+    const pinnedSolverAxes = Array.isArray(rawSpec.pinnedSolverAxes)
+        ? [...rawSpec.pinnedSolverAxes]
+        : Object.keys(rawSolverCfg).filter(
+            (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawSolverCfg[k]))
+        );
+
     const solverConfig = {
         wShear: 10,
         wRecourse: 12,
         maxPairAxes: Math.min(axes.length, 16),
-        ...rawSpec.solverConfig,
+        ...rawSolverCfg,
+        selfTune: rawSolverCfg.selfTune !== false && rawSolverCfg.mode !== 'static',
         extendedCapacity
     };
 
@@ -1274,6 +1314,7 @@ export function defineGoldenProcess(rawSpec) {
         layoutMode: extendedCapacity ? 'extended64' : 'compact32',
         extendedCapacity,
         solverConfig,
+        pinnedSolverAxes,
         baseConfig: { ...(rawSpec.baseConfig || {}) },
         constraints: {
             peers,
@@ -1669,12 +1710,26 @@ export class GoldenProcessRunner {
         this.seed = seed >>> 0;
         this.verifyGpuParityInline = Boolean(verifyGpuParityInline);
 
+        const metaTuner = this.spec.solverConfig?.selfTune !== false
+            ? new QcspSelfTuningController({
+                targetSpec: this.spec,
+                pinnedAxes: this.spec.pinnedSolverAxes || [],
+                pinnedConfig: this.spec.solverConfig,
+                tuneEvery: this.spec.solverConfig?.tuneEvery ?? 4,
+                seed: (this.seed ^ 0x5A17) >>> 0
+            })
+            : null;
+
         this.hypervisor = new GoldenQCSPHypervisor({
             axes: this.spec.axes,
             baseConfig: this.spec.baseConfig,
-            solverConfig: this.spec.solverConfig,
+            solverConfig: {
+                ...this.spec.solverConfig,
+                pinnedAxes: this.spec.pinnedSolverAxes || []
+            },
             device: null,
-            seed: this.seed
+            seed: this.seed,
+            metaTuner
         });
 
         this._channelsPerAxis = this.spec.axes.map((a) => a.channels.length);
@@ -2164,6 +2219,13 @@ export class GoldenProcessRunner {
                             break;
                         }
                     }
+                    if (parityOk && hv.metaTuner && typeof hv.metaTuner.verifyGpuParity === 'function') {
+                        const metaParityOk = await hv.metaTuner.verifyGpuParity();
+                        if (!metaParityOk) {
+                            this.parityMismatches++;
+                            parityOk = false;
+                        }
+                    }
                 }
 
                 const proposals = this._selectBatchFromEvaluated(cands, ev, batchSize, meta);
@@ -2222,6 +2284,8 @@ export class GoldenProcessRunner {
             phaseHistory: this.phaseHistory,
             parityChecks: this.parityChecks,
             parityMismatches: this.parityMismatches,
+            solverConfig: { ...this.hypervisor.solverConfig },
+            selfTuner: this.hypervisor.metaTuner ? this.hypervisor.metaTuner.getSummary() : null,
             checksum
         };
     }
@@ -2338,11 +2402,22 @@ export function defineGoldenGame(rawGame) {
         span: (sv.max | 0) - (sv.min | 0) + 1
     }));
 
+    const rawGameSolverCfg = rawGame.solverConfig || {};
+    const pinnedSolverAxes = Array.isArray(rawGame.pinnedSolverAxes)
+        ? [...rawGame.pinnedSolverAxes]
+        : Object.keys(rawGameSolverCfg).filter(
+            (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(rawGameSolverCfg[k]))
+        );
+
     return {
         format: GOLDEN_GAME_SPEC_FORMAT,
         kind: 'game',
         name: rawGame.name || 'GoldenGame',
-        solverConfig: rawGame.solverConfig || {},
+        solverConfig: {
+            ...rawGameSolverCfg,
+            selfTune: rawGameSolverCfg.selfTune !== false && rawGameSolverCfg.mode !== 'static'
+        },
+        pinnedSolverAxes,
         stateVars,
         maxTurns: Math.max(1, rawGame.maxTurns | 0),
         opponentPolicy: rawGame.opponentPolicy || 'optimal',
@@ -2598,10 +2673,32 @@ export class GoldenGameRunner {
             }))
         });
 
+        const gamePinnedAxes = [
+            'wMarginal', 'wRegime', 'wAction', 'wShear',
+            ...(this.game.pinnedSolverAxes || [])
+        ];
+        const uniqueGamePins = [...new Set(gamePinnedAxes)];
+        const metaTuner = this.game.solverConfig?.selfTune !== false
+            ? new QcspSelfTuningController({
+                targetSpec: this.game,
+                pinnedAxes: uniqueGamePins,
+                pinnedConfig: {
+                    ...this.game.solverConfig,
+                    wMarginal: 0,
+                    wRegime: 0,
+                    wAction: 0,
+                    wShear: 0
+                },
+                tuneEvery: this.game.solverConfig?.tuneEvery ?? 8,
+                seed: (this.seed ^ 0x6A4E) >>> 0
+            })
+            : null;
+
         this.hypervisor = new GoldenQCSPHypervisor({
             axes: qcspAxes,
             solverConfig: {
                 ...this.game.solverConfig,
+                pinnedAxes: uniqueGamePins,
                 extendedCapacity: true,
                 wMarginal: 0,
                 wRegime: 0,
@@ -2613,7 +2710,8 @@ export class GoldenGameRunner {
                 maxPairAxes: qcspAxes.length
             },
             device: null,
-            seed: this.seed
+            seed: this.seed,
+            metaTuner
         });
     }
 
@@ -2824,15 +2922,16 @@ export class GoldenGameRunner {
         let losses = 0;
         let shockCount = 0;
         let autoShifted = false;
-        const baseWPair = this.hypervisor.solverConfig.wPair | 0;
-
         for (let ep = 0; ep < episodes; ep++) {
+            const liveWPair = this.hypervisor.solverConfig.wPair | 0;
+            const liveMaxBlend = Math.max(8, Math.min(16, (this.hypervisor.solverConfig.maxBlendNum ?? 12) | 0));
             let curState = { ...starts[ep % starts.length] };
             const trajectory = [];
             let outcomeScore = 0;
             const prog = ep / Math.max(1, episodes);
             const epsPermille = Math.max(30, Math.round(320 * (1.0 - 0.88 * prog)));
-            const wExpEp = Math.max(10, Math.round(baseWPair * 2.1 * (1.0 - 0.78 * prog)));
+            const wExpEp = Math.max(10, Math.round(liveWPair * 2.1 * (1.0 - 0.78 * prog)));
+            let epShifted = false;
 
             for (let turn = 0; turn < this.game.maxTurns; turn++) {
                 const picked = await this.selectMoveGPU(curState, {
@@ -2906,7 +3005,7 @@ export class GoldenGameRunner {
                         }
                     }
                     appliedTarget = Math.round(0.96 * maxNextQ);
-                    this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, 12);
+                    this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, liveMaxBlend);
                 }
 
                 // Self-detect sudden rule inversion from extreme negative TD surprise
@@ -2916,16 +3015,40 @@ export class GoldenGameRunner {
                         this._attenuateForRuleShift();
                         this._updateStateMovePairQ(trStep.choices, trStep.moveIdx, appliedTarget, 16);
                         autoShifted = true;
+                        epShifted = true;
                     }
                 }
                 disc *= 0.92;
+            }
+            if (this.hypervisor.metaTuner) {
+                this.hypervisor.metaTuner.observeWindowStep(this.hypervisor, {
+                    entries: [{
+                        primaryScore: outcomeScore,
+                        collapsed: false,
+                        certVerdict: outcomeScore > 0 ? KLEENE3.CONFIRMED : KLEENE3.INCONCLUSIVE
+                    }],
+                    batchMax: outcomeScore,
+                    batchMean: outcomeScore,
+                    batchImproved: outcomeScore > 0,
+                    anyCollapsed: false,
+                    incumbentCollapsed: epShifted,
+                    regimeShifted: epShifted,
+                    prevRollingBest: 0
+                });
             }
             if (this.hypervisor.gpuSolver) {
                 this.hypervisor.gpuSolver.markTableDirty();
             }
         }
 
-        return { episodes, wins, losses, winRate: wins / Math.max(1, episodes), autoShifted };
+        return {
+            episodes,
+            wins,
+            losses,
+            winRate: wins / Math.max(1, episodes),
+            autoShifted,
+            selfTuner: this.hypervisor.metaTuner ? this.hypervisor.metaTuner.getSummary() : null
+        };
     }
 
     /**
@@ -2973,3 +3096,770 @@ export class GoldenGameRunner {
         return { won: false, trace };
     }
 }
+
+// ---------------------------------------------------------------------------
+// 8. Self-Hosted QCSP Meta-Optimization DSL (`QcspSelfTuner` & `solver self_tune`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical self-hosted `GoldenProcessSpec` DSL describing QCSP's own 11-axis integer
+ * scoring and TD(lambda) plasticity dynamics, Kleene-3 verification invariants/collars,
+ * and niche-stratified solver regimes (`solver { selfTune: false }` terminates meta-depth at 1).
+ */
+export const QCSP_SELF_TUNING_DSL = `
+process QcspSelfTuner {
+    solver { selfTune: false, wShear: 6, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 11, maxBatchCandidates: 128 }
+
+    axis wMarginal     linear values(5, 8, 12, 16, 21, 34)
+    axis wRegime       linear values(5, 8, 10, 13, 21)
+    axis wAction       linear values(8, 13, 16, 21, 34)
+    axis wPair         linear values(5, 8, 10, 16, 21, 34)
+    axis wRecourse     linear values(5, 8, 10, 14, 21, 28)
+    axis wShear        linear values(0, 3, 5, 8, 10, 13, 21)
+    axis wExplore      linear values(4, 8, 12, 14, 16, 21, 28, 34)
+    axis traceGammaNum linear values(8, 10, 12, 14)
+    axis baseBlendNum  linear values(2, 3, 4, 6, 8)
+    axis maxBlendNum   linear values(6, 8, 10, 12, 14)
+    axis priorStrength linear values(2, 3, 4, 6, 8)
+
+    invariant plasticity_order: baseBlendNum <= maxBlendNum
+    invariant blend_below_shrink: maxBlendNum < 12 + priorStrength
+    invariant memory_nonzero: wMarginal + wRegime + wPair >= 16
+
+    collar explore_balance penalty=8: wExplore <= 2 * (wMarginal + wPair)
+    collar plasticity_gap penalty=5: maxBlendNum - baseBlendNum >= 2
+    collar recourse_bounded penalty=4: wRecourse <= wMarginal + wRegime + wPair
+
+    let signal_core = wMarginal + wRegime + wPair
+    let balance_prior = 40 - abs(signal_core - 34) - abs(wAction - 16) - abs(wRecourse - 12)
+    let td_prior = 20 - abs(traceGammaNum - 12) - abs(baseBlendNum - 4) - abs(maxBlendNum - 10) - abs(priorStrength - 4)
+    let regime_band = (wExplore >= 21) ? 3 : ((wShear >= 8) ? 2 : ((wPair >= 16) ? 1 : 0))
+    let plast_band = (maxBlendNum >= 11) ? 1 : 0
+
+    term balance_prior
+    term td_prior
+    secondary signal_core - wExplore
+    niche regime_band * 10 + plast_band
+
+    verify gpu_cpu_parity
+    phase MetaTune steps=16 requireConfirmed=true
+}
+`;
+
+let _cachedQcspSelfTunerSpec = null;
+
+/**
+ * Compiles and caches the canonical `QcspSelfTuner` AST from `QCSP_SELF_TUNING_DSL`.
+ */
+export function getQcspSelfTunerSpec() {
+    if (!_cachedQcspSelfTunerSpec) {
+        _cachedQcspSelfTunerSpec = parseGoldenProcessDSL(QCSP_SELF_TUNING_DSL);
+    }
+    return _cachedQcspSelfTunerSpec;
+}
+
+/**
+ * Inspects a target `GoldenProcessSpec` or `GoldenGameSpec` AST and derives pure-integer
+ * structural priors (`unaryPotentials`) and initial channel hints for `QcspSelfTuner`.
+ */
+export function deriveStructuralMetaPriors(targetSpec = null, { pinnedAxes = [], pinnedConfig = {} } = {}) {
+    const baseMeta = getQcspSelfTunerSpec();
+    const isGame = targetSpec?.kind === 'game';
+    const targetAxes = isGame ? (targetSpec?.actionAxes || []) : (targetSpec?.axes || []);
+    const hasNetworkAxis = !isGame && targetAxes.some(
+        (a, idx) => a.role === 'network' || (idx === 0 && a.name === 'species')
+    );
+    const periodicCount = targetAxes.filter((a) => a.topology === 'periodic').length;
+    const pairConstraintCount =
+        (targetSpec?.constraints?.peerEdges?.length || 0) +
+        (targetSpec?.constraints?.forbidPairs?.length || 0) +
+        (targetSpec?.constraints?.pairPotentials?.length || 0);
+    const hasStabilityVerifier = (targetSpec?.verifiers || []).some((v) => v.kind === 'attractor_stability');
+    const collarCount = targetSpec?.collars?.length || 0;
+    const invariantCount = targetSpec?.invariants?.length || 0;
+    const pinnedSet = new Set(pinnedAxes || []);
+
+    const unaryPotentials = [];
+    const pushBiasIf = (axisName, predFn, bias) => {
+        if (pinnedSet.has(axisName)) return;
+        const aIdx = baseMeta.axisIndexByName.get(axisName);
+        if (aIdx === undefined) return;
+        const chs = baseMeta.axes[aIdx].channels;
+        for (let c = 0; c < chs.length; c++) {
+            const val = chs[c].numeric;
+            if (predFn(val)) {
+                unaryPotentials.push({ axis: aIdx, ch: c, bias: Math.max(-32, Math.min(32, bias | 0)) });
+            }
+        }
+    };
+
+    if (isGame || pairConstraintCount > 0) {
+        const strongPair = isGame || pairConstraintCount >= 4;
+        pushBiasIf('wPair', (v) => v >= 16, strongPair ? 20 : 14);
+        pushBiasIf('wPair', (v) => v <= 8, -12);
+    } else {
+        pushBiasIf('wPair', (v) => v >= 8 && v <= 16, 8);
+    }
+
+    if (!isGame) {
+        if (hasNetworkAxis && periodicCount === 0 && !hasStabilityVerifier) {
+            pushBiasIf('wShear', (v) => v === 0, 20);
+            pushBiasIf('wShear', (v) => v >= 8, -16);
+            pushBiasIf('wExplore', (v) => v >= 12 && v <= 21, 18);
+            pushBiasIf('wExplore', (v) => v <= 8, -14);
+            pushBiasIf('wRecourse', (v) => v >= 10 && v <= 21, 12);
+        } else if (periodicCount > 0 || hasStabilityVerifier || collarCount > 0) {
+            pushBiasIf('wShear', (v) => v >= 8 && v <= 13, 16);
+            pushBiasIf('wShear', (v) => v === 0, -10);
+        } else {
+            pushBiasIf('wShear', (v) => v <= 3, 12);
+            pushBiasIf('wShear', (v) => v >= 10, -8);
+        }
+    }
+
+    if (!hasNetworkAxis && invariantCount + pairConstraintCount >= 4) {
+        pushBiasIf('wExplore', (v) => v >= 14 && v <= 21, 10);
+    }
+    if (collarCount > 0 || hasStabilityVerifier || periodicCount > 0) {
+        pushBiasIf('wRecourse', (v) => v >= 10 && v <= 21, 10);
+    }
+
+    return {
+        features: {
+            isGame,
+            hasNetworkAxis,
+            numAxes: targetAxes.length,
+            periodicCount,
+            pairConstraintCount,
+            hasStabilityVerifier,
+            collarCount,
+            invariantCount,
+            pinnedAxes: [...pinnedSet]
+        },
+        unaryPotentials,
+        pinnedConfig: Object.fromEntries(
+            [...pinnedSet]
+                .filter((k) => pinnedConfig[k] !== undefined && Number.isFinite(Number(pinnedConfig[k])))
+                .map((k) => [k, Math.trunc(Number(pinnedConfig[k]))])
+        )
+    };
+}
+
+/**
+ * Closed-loop self-hosted QCSP meta-controller driven by `QCSP_SELF_TUNING_DSL`.
+ * Evaluates sliding windows of inner-solver trial telemetry and proposes verified
+ * `KLEENE3.CONFIRMED` 11-axis integer solver configurations via a `compact32` meta-hypervisor.
+ */
+export class QcspSelfTuningController {
+    constructor({
+        targetSpec = null,
+        pinnedAxes = [],
+        pinnedConfig = {},
+        tuneEvery = 4,
+        seed = 2584
+    } = {}) {
+        this.tuneEvery = Math.max(1, tuneEvery | 0);
+        this.seed = seed >>> 0;
+        this.priors = deriveStructuralMetaPriors(targetSpec, { pinnedAxes, pinnedConfig });
+        this.metaSpec = this._buildMetaSpecFromPriors(this.priors);
+
+        this.metaHypervisor = new GoldenQCSPHypervisor({
+            axes: this.metaSpec.axes,
+            baseConfig: this.metaSpec.baseConfig,
+            solverConfig: { ...this.metaSpec.solverConfig, selfTune: false },
+            device: null,
+            seed: this.seed
+        });
+
+        const L = this.metaHypervisor.layout;
+        for (const up of this.metaSpec.constraints.unaryPotentials) {
+            this.metaHypervisor.table[L.offMarginal + up.axis * L.maxChannels + up.ch] = up.bias;
+        }
+
+        this.targetHypervisor = null;
+        this.activeProposal = null;
+        this.activeCert = null;
+        this.metaUpdates = 0;
+        this.parityChecks = 0;
+        this.parityMismatches = 0;
+        this.configHistory = [];
+        this._window = this._emptyWindow(null);
+        this._selectInitialConfirmedProposal();
+    }
+
+    _buildMetaSpecFromPriors(priors) {
+        const canonicalSpec = getQcspSelfTunerSpec();
+        const pinnedMap = priors?.pinnedConfig || {};
+        const customAxes = canonicalSpec.axes.map((ax) => {
+            if (Object.prototype.hasOwnProperty.call(pinnedMap, ax.name)) {
+                const pinnedVal = pinnedMap[ax.name];
+                return {
+                    ...ax,
+                    locked: true,
+                    band: 'fixed',
+                    values: [pinnedVal],
+                    channels: [{
+                        label: `${ax.name}:${pinnedVal}`,
+                        numeric: pinnedVal,
+                        patch: { [ax.name]: pinnedVal }
+                    }]
+                };
+            }
+            return {
+                ...ax,
+                channels: ax.channels.map((ch) => ({ ...ch, patch: { ...ch.patch } }))
+            };
+        });
+
+        return defineGoldenProcess({
+            name: canonicalSpec.name,
+            axes: customAxes,
+            solverConfig: { ...canonicalSpec.solverConfig, selfTune: false },
+            constraints: {
+                unaryPotentials: priors?.unaryPotentials || []
+            },
+            letBindings: canonicalSpec.letBindings,
+            objectiveTerms: canonicalSpec.objectiveTerms,
+            secondaryExpr: canonicalSpec.secondaryExpr,
+            nicheExpr: canonicalSpec.nicheExpr,
+            invariants: canonicalSpec.invariants,
+            collars: canonicalSpec.collars,
+            verifiers: canonicalSpec.verifiers,
+            phases: canonicalSpec.phases
+        });
+    }
+
+    _emptyWindow(bestStart = null) {
+        return {
+            steps: 0,
+            singleStepCount: 0,
+            totalEvaluated: 0,
+            confirmedCount: 0,
+            inconclusiveCount: 0,
+            refutedCount: 0,
+            improvedSteps: 0,
+            regimeShifts: 0,
+            surpriseSum: 0,
+            scoreSum: 0,
+            bestStart,
+            bestEnd: bestStart
+        };
+    }
+
+    _nearestChannelChoice(axisIdx, targetVal) {
+        const chs = this.metaSpec.axes[axisIdx].channels;
+        let bestC = 0;
+        let bestDist = Infinity;
+        for (let c = 0; c < chs.length; c++) {
+            const d = Math.abs((chs[c].numeric ?? 0) - targetVal);
+            if (d < bestDist) {
+                bestDist = d;
+                bestC = c;
+            }
+        }
+        return bestC;
+    }
+
+    _selectInitialConfirmedProposal() {
+        const initChoices = this.metaSpec.axes.map((ax, idx) => {
+            if (ax.channels.length === 1) return 0;
+            if (ax.name === 'wPair' && (this.priors.features.isGame || this.priors.features.pairConstraintCount > 0)) {
+                return this._nearestChannelChoice(idx, 21);
+            }
+            if (ax.name === 'wShear') {
+                const wantShear = (
+                    !this.priors.features.hasNetworkAxis && (
+                        this.priors.features.periodicCount > 0 ||
+                        this.priors.features.hasStabilityVerifier ||
+                        this.priors.features.collarCount > 0
+                    )
+                ) ? 10 : 0;
+                return this._nearestChannelChoice(idx, wantShear);
+            }
+            if (ax.name === 'wExplore') {
+                const wantExp = this.priors.features.hasNetworkAxis ? 16 : 14;
+                return this._nearestChannelChoice(idx, wantExp);
+            }
+            if (ax.name === 'wRecourse' && this.priors.features.hasNetworkAxis) {
+                return this._nearestChannelChoice(idx, 14);
+            }
+            const defVal = {
+                wMarginal: 12,
+                wRegime: 10,
+                wAction: 16,
+                wPair: 10,
+                wRecourse: 10,
+                wShear: 0,
+                wExplore: 14,
+                traceGammaNum: 12,
+                baseBlendNum: 4,
+                maxBlendNum: 10,
+                priorStrength: 4
+            }[ax.name] ?? ax.channels[Math.floor(ax.channels.length / 2)].numeric;
+            return this._nearestChannelChoice(idx, defVal);
+        });
+
+        this.metaHypervisor._curChoices = [...initChoices];
+        this.metaHypervisor._prevChoices = [...initChoices];
+        const cfg = this.metaHypervisor.materialize(initChoices);
+        const raw = this.metaSpec.evaluate(cfg, { choices: initChoices, step: 0, phase: 'MetaInit' });
+        const cert = evaluateVerificationOracle(this.metaSpec, initChoices, cfg, raw, { parityOk: true });
+        if (cert.verdict === KLEENE3.CONFIRMED) {
+            this.activeProposal = {
+                id: this.metaHypervisor._nextProposalId++,
+                choices: [...initChoices],
+                speciesIdx: initChoices[0] | 0,
+                config: cfg,
+                actionClass: 0,
+                strategy: 'stay',
+                domAxis: 0,
+                domCh: initChoices[0] | 0,
+                regime: this.metaHypervisor._curRegime,
+                prevAction: 0,
+                nicheSignature: raw.nicheSignature
+            };
+            this.activeCert = cert;
+            return;
+        }
+        this._proposeNextVerifiedConfig({ exploreProbe: false });
+    }
+
+    bindTargetHypervisor(targetHv) {
+        this.targetHypervisor = targetHv || null;
+        if (this.targetHypervisor && this.activeProposal) {
+            this.targetHypervisor.applySolverConfigPatch(this.activeProposal.config);
+            const curBest = Number.isFinite(this.targetHypervisor._rollingBestScore)
+                ? this.targetHypervisor._rollingBestScore
+                : null;
+            this._window = this._emptyWindow(curBest);
+        }
+        return this;
+    }
+
+    async attachDevice(device) {
+        if (!device) return;
+        await this.metaHypervisor.attachDevice(device);
+    }
+
+    destroy() {
+        this.metaHypervisor.destroy();
+    }
+
+    getActiveMetaParams(targetHv = this.targetHypervisor) {
+        const cfg = this.activeProposal ? this.activeProposal.config : (targetHv?.solverConfig || {});
+        const niche = this.activeProposal?.nicheSignature ?? '0';
+        return {
+            name: `dsl_niche_${niche}`,
+            nicheSignature: String(niche),
+            wExplore: cfg.wExplore ?? 14,
+            wRecourse: cfg.wRecourse ?? 10,
+            ...cfg
+        };
+    }
+
+    selectActiveProfile(targetHv = this.targetHypervisor) {
+        if (targetHv && this.activeProposal) {
+            targetHv.applySolverConfigPatch(this.activeProposal.config);
+        }
+        return this.getActiveMetaParams(targetHv);
+    }
+
+    _buildMetaCandidates() {
+        const mh = this.metaHypervisor;
+        const cands = mh._generateCandidates({ targetCount: 64 });
+        const seen = new Set(cands.map((c) => c.choices.join(',')));
+        const base = mh._curChoices;
+        for (let p = 0; p < this.metaSpec.axes.length && cands.length < 112; p++) {
+            const ax = this.metaSpec.axes[p];
+            if (ax.locked || ax.channels.length <= 1) continue;
+            for (let c = 0; c < ax.channels.length && cands.length < 112; c++) {
+                if (c === base[p]) continue;
+                const ch = [...base];
+                ch[p] = c;
+                const key = ch.join(',');
+                if (seen.has(key)) continue;
+                seen.add(key);
+                cands.push({
+                    choices: ch,
+                    actionClass: 1,
+                    strategy: 'local_step',
+                    domAxis: p,
+                    domCh: c,
+                    dist: 1,
+                    visits: mh._visitCountFor(ch),
+                    altRecourseAct: 5
+                });
+            }
+        }
+        return cands;
+    }
+
+    async verifyGpuParity() {
+        const mh = this.metaHypervisor;
+        if (!mh.gpuSolver) return true;
+        const cands = this._buildMetaCandidates();
+        const axisMetaWords = mh._axisMetaFor(null);
+        const evalOpts = {
+            numAxes: this.metaSpec.axes.length,
+            curRegime: mh._curRegime,
+            prevAction: mh._lastActionClass,
+            stayRefVal: 0,
+            wExploreOverride: mh.solverConfig.wExplore | 0,
+            axisMetaWords
+        };
+        const gpuEv = await mh.gpuSolver.evaluateCandidates(cands, evalOpts);
+        const cpuEv = mh.cpuSolver.evaluateCandidatesSync(cands, evalOpts);
+        this.parityChecks++;
+        for (let i = 0; i < cands.length; i++) {
+            if (
+                gpuEv.scores[i] !== cpuEv.scores[i] ||
+                gpuEv.immVals[i] !== cpuEv.immVals[i] ||
+                gpuEv.recVals[i] !== cpuEv.recVals[i] ||
+                gpuEv.novVals[i] !== cpuEv.novVals[i]
+            ) {
+                this.parityMismatches++;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    _proposeNextVerifiedConfig({
+        exploreProbe = false,
+        innerThriving = false,
+        innerStagnation = 0,
+        isSingleStep = false
+    } = {}) {
+        const mh = this.metaHypervisor;
+        const cands = this._buildMetaCandidates();
+        const axisMetaWords = mh._axisMetaFor(null);
+        let wExp = 4;
+        if (exploreProbe) {
+            wExp = isSingleStep ? 10 : 20;
+        } else if (innerThriving || isSingleStep) {
+            wExp = 1;
+        } else if (innerStagnation <= 1) {
+            wExp = 3;
+        } else {
+            wExp = 8;
+        }
+
+        const stayEval = mh.cpuSolver.evaluateCandidatesSync([cands[0]], {
+            numAxes: this.metaSpec.axes.length,
+            curRegime: mh._curRegime,
+            prevAction: mh._lastActionClass,
+            stayRefVal: 0,
+            wExploreOverride: wExp,
+            axisMetaWords
+        });
+        const ev = mh.cpuSolver.evaluateCandidatesSync(cands, {
+            numAxes: this.metaSpec.axes.length,
+            curRegime: mh._curRegime,
+            prevAction: mh._lastActionClass,
+            stayRefVal: stayEval.immVals[0],
+            wExploreOverride: wExp,
+            axisMetaWords
+        });
+
+        const ranked = cands.map((cand, idx) => ({
+            cand,
+            idx,
+            orderScore: ev.scores[idx] + (innerThriving ? 0 : (mh.rng.nextMod(3) - 1))
+        }));
+        ranked.sort((a, b) => b.orderScore - a.orderScore);
+
+        const rejectedOutcomes = [];
+        let chosenProposal = null;
+        let chosenCert = null;
+        let fallbackProposal = null;
+        let fallbackCert = null;
+
+        for (let r = 0; r < ranked.length; r++) {
+            const { cand, idx } = ranked[r];
+            if (exploreProbe && idx === 0 && ranked.length > 1) continue;
+            const cfg = mh.materialize(cand.choices);
+            const raw = this.metaSpec.evaluate(cfg, {
+                choices: cand.choices,
+                step: this.metaUpdates,
+                phase: 'MetaTune'
+            });
+            const cert = evaluateVerificationOracle(this.metaSpec, cand.choices, cfg, raw, { parityOk: true });
+            const prop = mh._buildProposalFromCandidate(cand, ev, idx, {
+                baseConfig: this.metaSpec.baseConfig,
+                metaProfile: { name: 'meta_base', wExplore: wExp, wRecourse: mh.solverConfig.wRecourse }
+            });
+            prop.nicheSignature = raw.nicheSignature;
+
+            if (cert.verdict === KLEENE3.CONFIRMED) {
+                chosenProposal = prop;
+                chosenCert = cert;
+                break;
+            }
+            if (!fallbackProposal && cert.verdict !== KLEENE3.REFUTED) {
+                fallbackProposal = prop;
+                fallbackCert = cert;
+            }
+            if (rejectedOutcomes.length < 2) {
+                rejectedOutcomes.push({
+                    proposal: prop,
+                    primaryScore: cert.adjustedScore,
+                    secondaryScore: raw.secondaryScore,
+                    collapsed: cert.collapsed,
+                    certVerdict: cert.verdict,
+                    nicheSignature: raw.nicheSignature
+                });
+            }
+        }
+
+        if (rejectedOutcomes.length > 0) {
+            mh.recordBatchOutcomes(rejectedOutcomes);
+        }
+
+        if (chosenProposal) {
+            this.activeProposal = chosenProposal;
+            this.activeCert = chosenCert;
+        } else if (!this.activeProposal && fallbackProposal) {
+            this.activeProposal = fallbackProposal;
+            this.activeCert = fallbackCert;
+        }
+        return this.activeProposal;
+    }
+
+    observeWindowStep(targetHv, {
+        entries = [],
+        batchMax = null,
+        batchImproved = false,
+        regimeShifted = false
+    } = {}) {
+        const w = this._window;
+        const curBest = Number.isFinite(targetHv?._rollingBestScore) ? targetHv._rollingBestScore : null;
+        if (w.bestStart === null && curBest !== null) {
+            w.bestStart = curBest;
+        }
+        if (curBest !== null) {
+            w.bestEnd = curBest;
+        }
+        w.steps++;
+        if (entries.length === 1) w.singleStepCount++;
+        if (batchImproved) w.improvedSteps++;
+        if (regimeShifted) w.regimeShifts++;
+        w.surpriseSum += targetHv?._surpriseEma ?? 8;
+
+        let stepBestScore = Number.isFinite(batchMax) ? batchMax : -Infinity;
+        for (let i = 0; i < entries.length; i++) {
+            const it = entries[i];
+            w.totalEvaluated++;
+            if (Number.isFinite(it.primaryScore) && it.primaryScore > stepBestScore) {
+                stepBestScore = it.primaryScore;
+            }
+            const v = it.certVerdict ? String(it.certVerdict).toUpperCase() : (it.collapsed ? 'REFUTED' : 'CONFIRMED');
+            if (it.collapsed || v === 'REFUTED') w.refutedCount++;
+            else if (v === 'INCONCLUSIVE') w.inconclusiveCount++;
+            else w.confirmedCount++;
+        }
+        if (Number.isFinite(stepBestScore)) {
+            w.scoreSum += stepBestScore;
+        }
+
+        const shouldUpdate = w.steps >= this.tuneEvery || (regimeShifted && w.steps >= 2);
+        if (!shouldUpdate || !this.activeProposal) {
+            return null;
+        }
+
+        const tot = Math.max(1, w.totalEvaluated);
+        const confirmedRate = w.confirmedCount / tot;
+        const refutedRate = w.refutedCount / tot;
+        const scaleRef = Math.max(0.5, targetHv?._scoreAbsDevEma || 1.0);
+        const bestDelta = (w.bestStart !== null && w.bestEnd !== null) ? (w.bestEnd - w.bestStart) : 0;
+        const normBestGain = Math.max(-3.0, Math.min(4.0, bestDelta / scaleRef));
+        const windowMean = w.scoreSum / Math.max(1, w.steps);
+        const emaRef = Number.isFinite(targetHv?._scoreEma) ? targetHv._scoreEma : windowMean;
+        const normMeanAdv = Math.max(-2.5, Math.min(2.5, (windowMean - emaRef) / scaleRef));
+        const stagEnd = targetHv?._stagnation ?? 0;
+        const avgSurprise = w.surpriseSum / Math.max(1, w.steps);
+        const isSingleStep = w.singleStepCount * 2 >= w.steps;
+        const innerThriving = !regimeShifted && stagEnd <= 1 && (w.improvedSteps > 0 || normMeanAdv >= 0.05);
+
+        const rawIntrinsic = this.metaSpec.evaluate(this.activeProposal.config, {
+            choices: this.activeProposal.choices,
+            step: this.metaUpdates,
+            phase: 'MetaTune'
+        });
+
+        const windowScore =
+            40.0 * confirmedRate -
+            25.0 * refutedRate +
+            14.0 * normBestGain +
+            12.0 * normMeanAdv +
+            10.0 * (w.improvedSteps / Math.max(1, w.steps)) -
+            0.35 * avgSurprise -
+            1.5 * stagEnd +
+            0.15 * rawIntrinsic.primaryScore;
+
+        const cert = evaluateVerificationOracle(
+            this.metaSpec,
+            this.activeProposal.choices,
+            this.activeProposal.config,
+            {
+                primaryScore: windowScore,
+                secondaryScore: rawIntrinsic.secondaryScore,
+                collapsed: false,
+                nicheSignature: rawIntrinsic.nicheSignature
+            },
+            { parityOk: this.parityMismatches === 0 }
+        );
+
+        this.metaHypervisor.recordOutcome(this.activeProposal, {
+            primaryScore: cert.adjustedScore,
+            secondaryScore: rawIntrinsic.secondaryScore,
+            collapsed: cert.collapsed,
+            certVerdict: cert.verdict,
+            nicheSignature: rawIntrinsic.nicheSignature,
+            telemetry: {
+                confirmedRate,
+                refutedRate,
+                bestDelta,
+                normMeanAdv,
+                stagEnd,
+                avgSurprise
+            }
+        });
+
+        this.metaUpdates++;
+        this.configHistory.push({
+            metaStep: this.metaUpdates,
+            nicheSignature: rawIntrinsic.nicheSignature,
+            verdict: cert.verdict,
+            windowScore: cert.adjustedScore,
+            config: { ...this.activeProposal.config }
+        });
+        if (this.configHistory.length > 64) {
+            this.configHistory.shift();
+        }
+
+        const nextProp = this._proposeNextVerifiedConfig({
+            exploreProbe: Boolean(regimeShifted || (!isSingleStep && stagEnd >= 4)),
+            innerThriving,
+            innerStagnation: stagEnd,
+            isSingleStep
+        });
+        if (targetHv && nextProp) {
+            targetHv.applySolverConfigPatch(nextProp.config);
+        }
+
+        const nextBest = Number.isFinite(targetHv?._rollingBestScore) ? targetHv._rollingBestScore : null;
+        this._window = this._emptyWindow(nextBest);
+        return nextProp ? nextProp.config : null;
+    }
+
+    exportState() {
+        return {
+            format: 'numerak-qcsp-self-tuner-v1',
+            tuneEvery: this.tuneEvery,
+            metaUpdates: this.metaUpdates,
+            priors: this.priors,
+            activeChoices: this.activeProposal ? [...this.activeProposal.choices] : null,
+            configHistory: [...this.configHistory],
+            metaHypervisorState: this.metaHypervisor.exportState()
+        };
+    }
+
+    restoreState(state) {
+        if (!state || state.format !== 'numerak-qcsp-self-tuner-v1') return this;
+        if (Number.isFinite(state.tuneEvery)) this.tuneEvery = Math.max(1, state.tuneEvery | 0);
+        if (Number.isFinite(state.metaUpdates)) this.metaUpdates = state.metaUpdates | 0;
+        if (Array.isArray(state.configHistory)) this.configHistory = [...state.configHistory];
+        if (state.priors && typeof state.priors === 'object') {
+            this.priors = state.priors;
+            this.metaSpec = this._buildMetaSpecFromPriors(this.priors);
+        }
+        if (state.metaHypervisorState) {
+            this.metaHypervisor = GoldenQCSPHypervisor.fromState(state.metaHypervisorState, {
+                axes: this.metaSpec.axes,
+                baseConfig: this.metaSpec.baseConfig,
+                solverConfig: { ...this.metaSpec.solverConfig, selfTune: false },
+                seed: this.seed
+            });
+        }
+        if (Array.isArray(state.activeChoices) && state.activeChoices.length === this.metaSpec.axes.length) {
+            const ch = [...state.activeChoices];
+            const cfg = this.metaHypervisor.materialize(ch);
+            const raw = this.metaSpec.evaluate(cfg, { choices: ch, step: this.metaUpdates, phase: 'MetaRestore' });
+            const cert = evaluateVerificationOracle(this.metaSpec, ch, cfg, raw, { parityOk: true });
+            if (cert.verdict !== KLEENE3.REFUTED) {
+                this.activeProposal = {
+                    id: this.metaHypervisor._nextProposalId++,
+                    choices: ch,
+                    speciesIdx: ch[0] | 0,
+                    config: cfg,
+                    actionClass: 0,
+                    strategy: 'stay',
+                    domAxis: 0,
+                    domCh: ch[0] | 0,
+                    regime: this.metaHypervisor._curRegime,
+                    prevAction: 0,
+                    nicheSignature: raw.nicheSignature
+                };
+                this.activeCert = cert;
+            }
+        }
+        return this;
+    }
+
+    getSummary() {
+        return {
+            specName: this.metaSpec.name,
+            numMetaAxes: this.metaSpec.axes.length,
+            tuneEvery: this.tuneEvery,
+            metaUpdates: this.metaUpdates,
+            activeNiche: this.activeProposal?.nicheSignature ?? null,
+            activeVerdict: this.activeCert?.verdict ?? KLEENE3.CONFIRMED,
+            activeConfig: this.activeProposal ? { ...this.activeProposal.config } : null,
+            bestMetaConfig: this.metaHypervisor.bestTrial ? { ...this.metaHypervisor.bestTrial.config } : null,
+            bestMetaScore: this.metaHypervisor.bestTrial ? this.metaHypervisor.bestTrial.primaryScore : null,
+            floraNiches: this.metaHypervisor.getStratifiedFlora(),
+            structuralFeatures: this.priors.features,
+            parityChecks: this.parityChecks,
+            parityMismatches: this.parityMismatches,
+            configHistoryLength: this.configHistory.length,
+            checksum: computeGeneralQcspChecksum(this.metaHypervisor.table)
+        };
+    }
+}
+
+/**
+ * Convenience factory creating a `GoldenQCSPHypervisor` governed online by the
+ * self-hosted `QcspSelfTuner` DSL specification.
+ */
+export function createSelfTuningQcspHypervisor({
+    axes,
+    baseConfig = {},
+    solverConfig = {},
+    targetSpec = null,
+    pinnedAxes = [],
+    tuneEvery = 4,
+    device = null,
+    seed = 1597
+}) {
+    const inferredPinned = Array.isArray(pinnedAxes) && pinnedAxes.length > 0
+        ? pinnedAxes
+        : Object.keys(solverConfig || {}).filter(
+            (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(solverConfig[k]))
+        );
+    const metaTuner = new QcspSelfTuningController({
+        targetSpec: targetSpec || { kind: 'process', axes, constraints: {}, verifiers: [], collars: [], invariants: [] },
+        pinnedAxes: inferredPinned,
+        pinnedConfig: solverConfig,
+        tuneEvery,
+        seed: (seed ^ 0x5A17) >>> 0
+    });
+    return new GoldenQCSPHypervisor({
+        axes,
+        baseConfig,
+        solverConfig: { ...solverConfig, selfTune: true },
+        device,
+        seed,
+        metaTuner
+    });
+}
+
