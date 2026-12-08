@@ -1,0 +1,481 @@
+{
+  "ok": true,
+  "task": "learned_attractors",
+  "backend": "webgpu",
+  "resolution": "224x224",
+  "manifolds": "off",
+  "manifoldOpacity": 0.24,
+  "extended": true,
+  "wireConfig": {
+    "width": 18,
+    "pBits": 10,
+    "codecProfile": "sub252_harmonic"
+  },
+  "generatedFiles": [
+    "seed_to_plant_growth_strip.png",
+    "seed_to_plant_growth.apng",
+    "morphologies_40d_grid.png",
+    "morphologies_40d_sweep.apng",
+    "learned_attractors_grid.png",
+    "learned_attractors.apng",
+    "manifolds_on_compare.png",
+    "manifolds_on_sweep.apng",
+    "qcsp_bridge_compare.png"
+  ],
+  "studies": {
+    "seedToPlant": [
+      {
+        "step": 0,
+        "label": "Dormant_Seed_Radicle",
+        "z6": [
+          0.01,
+          0.01,
+          0.01,
+          0.06,
+          0.01,
+          0.01
+        ],
+        "z6Mean": 0.018,
+        "nodeCount": 3,
+        "wireBytes": 822
+      },
+      {
+        "step": 1,
+        "label": "Primary_Root_Hook",
+        "z6": [
+          0.093,
+          0.049,
+          0.104,
+          0.221,
+          0.032,
+          0.032
+        ],
+        "z6Mean": 0.089,
+        "nodeCount": 6,
+        "wireBytes": 820
+      },
+      {
+        "step": 2,
+        "label": "Hypocotyl_Emergence",
+        "z6": [
+          0.167,
+          0.089,
+          0.247,
+          0.373,
+          0.053,
+          0.053
+        ],
+        "z6Mean": 0.164,
+        "nodeCount": 6,
+        "wireBytes": 816
+      },
+      {
+        "step": 3,
+        "label": "Cotyledon_Flare",
+        "z6": [
+          0.2,
+          0.133,
+          0.58,
+          0.49,
+          0.07,
+          0.07
+        ],
+        "z6Mean": 0.257,
+        "nodeCount": 17,
+        "wireBytes": 1044
+      },
+      {
+        "step": 4,
+        "label": "Basal_Leaf_Rosette",
+        "z6": [
+          0.309,
+          0.258,
+          0.744,
+          0.596,
+          0.164,
+          0.089
+        ],
+        "z6Mean": 0.36,
+        "nodeCount": 17,
+        "wireBytes": 1041
+      },
+      {
+        "step": 5,
+        "label": "Juvenile_Stem_Elongation",
+        "z6": [
+          0.531,
+          0.502,
+          0.656,
+          0.684,
+          0.376,
+          0.111
+        ],
+        "z6Mean": 0.477,
+        "nodeCount": 17,
+        "wireBytes": 1036
+      },
+      {
+        "step": 6,
+        "label": "Peeling_Branches_Nucleation",
+        "z6": [
+          0.693,
+          0.66,
+          0.673,
+          0.76,
+          0.593,
+          0.23
+        ],
+        "z6Mean": 0.602,
+        "nodeCount": 25,
+        "wireBytes": 1437
+      },
+      {
+        "step": 7,
+        "label": "Apical_Floral_Bud",
+        "z6": [
+          0.816,
+          0.76,
+          0.762,
+          0.827,
+          0.816,
+          0.413
+        ],
+        "z6Mean": 0.732,
+        "nodeCount": 29,
+        "wireBytes": 1649
+      },
+      {
+        "step": 8,
+        "label": "Opening_Corolla_Cup",
+        "z6": [
+          0.902,
+          0.856,
+          0.851,
+          0.902,
+          0.9,
+          0.686
+        ],
+        "z6Mean": 0.849,
+        "nodeCount": 33,
+        "wireBytes": 1825
+      },
+      {
+        "step": 9,
+        "label": "Mature_MultiBloom_Tendril",
+        "z6": [
+          0.98,
+          0.95,
+          0.94,
+          0.98,
+          0.95,
+          0.98
+        ],
+        "z6Mean": 0.963,
+        "nodeCount": 49,
+        "wireBytes": 2615
+      }
+    ],
+    "morph40d": [
+      {
+        "tag": "seed_bulb_radicle",
+        "desc": "Dormant seed coat + white-gold radicle hook",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 3,
+        "wireBytes": 606
+      },
+      {
+        "tag": "jade_succulent_rosette",
+        "desc": "Basal succulent rosette: short stalk, 0 branches, 16 broad silver-jade paddles",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 19,
+        "wireBytes": 1155
+      },
+      {
+        "tag": "weeping_emerald_fern",
+        "desc": "Weeping fern canopy: 8 wide arching branches + 16 razor emerald fronds",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 31,
+        "wireBytes": 1713
+      },
+      {
+        "tag": "sapphire_sunburst_lotus",
+        "desc": "13-petal open sapphire sunburst lotus + golden stamens",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 29,
+        "wireBytes": 1617
+      },
+      {
+        "tag": "crimson_corkscrew_vine",
+        "desc": "Helical climbing vine: coiled stem, scarlet corolla + twin corkscrew tendrils",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 31,
+        "wireBytes": 1694
+      },
+      {
+        "tag": "diaphanous_umbel_roots",
+        "desc": "Diaphanous multi-bloom branch umbel + 7 braided Cassini roots",
+        "diaphanous": "on",
+        "manifolds": "off",
+        "nodeCount": 46,
+        "wireBytes": 2450
+      },
+      {
+        "tag": "golden_pagoda_spire",
+        "desc": "Tall Fibonacci tiered bonsai spire (0..8 spiral branches + saffron blooms)",
+        "diaphanous": "off",
+        "manifolds": "off",
+        "nodeCount": 35,
+        "wireBytes": 1891
+      },
+      {
+        "tag": "abyssal_cassini_kelp",
+        "desc": "Deep rhizotron 7-root Cassini lattice + dual twisted ribbons",
+        "diaphanous": "on",
+        "manifolds": "off",
+        "nodeCount": 19,
+        "wireBytes": 1118
+      }
+    ],
+    "learnedAttractors": [
+      {
+        "label": "Attractor_Succulent_Rosette",
+        "niche": "succulent_rosette",
+        "seed": 1597,
+        "warmStarted": true,
+        "z6": [
+          0.0795,
+          0.04,
+          0.624,
+          0.9867,
+          0.624,
+          0.04
+        ],
+        "bestConfirmedScore": 174.56,
+        "causalGpuTestAcc": 96.564,
+        "nodeCount": 31,
+        "wireBytes": 1772,
+        "psnrDb": 57.86,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Sapphire_Lotus",
+        "niche": "sapphire_lotus",
+        "seed": 1974,
+        "warmStarted": true,
+        "z6": [
+          1.2408,
+          0.624,
+          1.2408,
+          0.9867,
+          1.2408,
+          0.4962
+        ],
+        "bestConfirmedScore": 196.09,
+        "causalGpuTestAcc": 92.44,
+        "nodeCount": 34,
+        "wireBytes": 1907,
+        "psnrDb": 48.22,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Corkscrew_Vine",
+        "niche": "corkscrew_vine",
+        "seed": 2584,
+        "warmStarted": true,
+        "z6": [
+          1.2408,
+          0.4962,
+          0.3946,
+          0.1,
+          0.4962,
+          1.2408
+        ],
+        "bestConfirmedScore": 212.71,
+        "causalGpuTestAcc": 91.753,
+        "nodeCount": 31,
+        "wireBytes": 1704,
+        "psnrDb": 50.23,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_MultiBloom_Umbel",
+        "niche": "multi_bloom_umbel",
+        "seed": 3194,
+        "warmStarted": true,
+        "z6": [
+          1.2408,
+          1.2408,
+          0.9867,
+          0.3138,
+          1.2408,
+          0.1581
+        ],
+        "bestConfirmedScore": 205.73,
+        "causalGpuTestAcc": 96.907,
+        "nodeCount": 46,
+        "wireBytes": 2462,
+        "psnrDb": 48.11,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Golden_Pagoda_Spire",
+        "niche": "golden_pagoda_spire",
+        "seed": 4181,
+        "warmStarted": true,
+        "z6": [
+          1.2408,
+          1.2408,
+          1.2408,
+          0.9867,
+          0.7847,
+          1.2408
+        ],
+        "bestConfirmedScore": 224.84,
+        "causalGpuTestAcc": 97.595,
+        "nodeCount": 37,
+        "wireBytes": 2010,
+        "psnrDb": 45.43,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Abyssal_Cassini_Kelp",
+        "niche": "abyssal_cassini_kelp",
+        "seed": 5778,
+        "warmStarted": true,
+        "z6": [
+          0.2495,
+          0.3946,
+          0.4962,
+          0.3138,
+          0.7847,
+          0.9867
+        ],
+        "bestConfirmedScore": 218.15,
+        "causalGpuTestAcc": 98.282,
+        "nodeCount": 30,
+        "wireBytes": 1684,
+        "psnrDb": 50.17,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Emerald_Fern_Cascade",
+        "niche": "emerald_fern_cascade",
+        "seed": 8362,
+        "warmStarted": true,
+        "z6": [
+          0.9867,
+          0.9867,
+          1.2408,
+          0.9867,
+          0.3138,
+          1.2408
+        ],
+        "bestConfirmedScore": 220.22,
+        "causalGpuTestAcc": 93.814,
+        "nodeCount": 23,
+        "wireBytes": 1297,
+        "psnrDb": 48.13,
+        "secondaryLabel": "diaphanous_on"
+      },
+      {
+        "label": "Attractor_Crystal_Chalice",
+        "niche": "crystal_diaphanous_chalice",
+        "seed": 12543,
+        "warmStarted": true,
+        "z6": [
+          1.2408,
+          1.2408,
+          0.3946,
+          0.3138,
+          1.2408,
+          1.2408
+        ],
+        "bestConfirmedScore": 215.06,
+        "causalGpuTestAcc": 95.533,
+        "nodeCount": 35,
+        "wireBytes": 1912,
+        "psnrDb": 53.12,
+        "secondaryLabel": "diaphanous_on"
+      }
+    ],
+    "manifoldsOn": [
+      {
+        "tag": "jade_succulent_rosette",
+        "desc": "Basal succulent rosette: short stalk, 0 branches, 16 broad silver-jade paddles",
+        "nodeCount": 19,
+        "wireBytes": 1155,
+        "manifoldOpacity": 0.24
+      },
+      {
+        "tag": "weeping_emerald_fern",
+        "desc": "Weeping fern canopy: 8 wide arching branches + 16 razor emerald fronds",
+        "nodeCount": 31,
+        "wireBytes": 1713,
+        "manifoldOpacity": 0.24
+      },
+      {
+        "tag": "sapphire_sunburst_lotus",
+        "desc": "13-petal open sapphire sunburst lotus + golden stamens",
+        "nodeCount": 29,
+        "wireBytes": 1617,
+        "manifoldOpacity": 0.24
+      },
+      {
+        "tag": "crimson_corkscrew_vine",
+        "desc": "Helical climbing vine: coiled stem, scarlet corolla + twin corkscrew tendrils",
+        "nodeCount": 31,
+        "wireBytes": 1694,
+        "manifoldOpacity": 0.24
+      }
+    ],
+    "qcspBridge": {
+      "wire": {
+        "magic": 1313690678,
+        "width": 18,
+        "pBits": 10,
+        "subrungs": 1024,
+        "bytes": 1924,
+        "encodeDecodeMs": 0.76,
+        "renderPsnrDb": 49.41
+      },
+      "timings": {
+        "qcspMs": 1862.39,
+        "renderOpaqueMs": 27.11,
+        "renderDiaphMs": 20.85,
+        "clearFps": 36.9,
+        "diaphFps": 48
+      },
+      "confirmedPhases": 5
+    }
+  },
+  "summaryFile": "cli_summary.json",
+  "models": {
+    "modelsDir": "models/botanical",
+    "manifestFile": "botanical_manifest.json",
+    "files": [
+      "checkpoints/qcsp_bridge_succulent_rosette_v1.json",
+      "phenotypes/succulent_rosette.nmt6",
+      "checkpoints/qcsp_bridge_sapphire_lotus_v1.json",
+      "phenotypes/sapphire_lotus.nmt6",
+      "checkpoints/qcsp_bridge_corkscrew_vine_v1.json",
+      "phenotypes/corkscrew_vine.nmt6",
+      "checkpoints/qcsp_bridge_multi_bloom_umbel_v1.json",
+      "phenotypes/multi_bloom_umbel.nmt6",
+      "checkpoints/qcsp_bridge_golden_pagoda_spire_v1.json",
+      "phenotypes/golden_pagoda_spire.nmt6",
+      "checkpoints/qcsp_bridge_abyssal_cassini_kelp_v1.json",
+      "phenotypes/abyssal_cassini_kelp.nmt6",
+      "checkpoints/qcsp_bridge_emerald_fern_cascade_v1.json",
+      "phenotypes/emerald_fern_cascade.nmt6",
+      "checkpoints/qcsp_bridge_crystal_diaphanous_chalice_v1.json",
+      "phenotypes/crystal_diaphanous_chalice.nmt6",
+      "niche_attractors_v1.json",
+      "botanical_manifest.json"
+    ]
+  }
+}

@@ -28,7 +28,9 @@ import {
 } from './manifold_torus/CrossingBotanicalTorusEngine.js';
 import {
   createDefaultTrainedBotanicalGenerator,
-  interpolateLatentTrajectory
+  interpolateLatentTrajectory,
+  exportBotanicalLatentCheckpoint,
+  loadBotanicalLatentCheckpoint
 } from './manifold_torus/BotanicalLatent34Plus6Trainer.js';
 import {
   createCrossingBotanicalRenderer,
@@ -76,7 +78,12 @@ export function parseEngineCliArgs(argv = []) {
     fps: 4,
     apng: true,
     seed: 1597,
-    outDir: 'tests/manifold_torus/output_engine_cli'
+    outDir: 'tests/manifold_torus/output_engine_cli',
+    modelsDir: 'models/botanical',
+    saveModels: false,
+    loadModels: false,
+    syncViz: false,
+    noSyncViz: false
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -120,6 +127,16 @@ export function parseEngineCliArgs(argv = []) {
       parsed.seed = Math.max(1, Number(argv[++i]) || 1597);
     } else if (arg === '--out-dir' && argv[i + 1]) {
       parsed.outDir = String(argv[++i]);
+    } else if (arg === '--models-dir' && argv[i + 1]) {
+      parsed.modelsDir = String(argv[++i]);
+    } else if (arg === '--save-models') {
+      parsed.saveModels = true;
+    } else if (arg === '--load-models') {
+      parsed.loadModels = true;
+    } else if (arg === '--sync-viz') {
+      parsed.syncViz = true;
+    } else if (arg === '--no-sync-viz') {
+      parsed.noSyncViz = true;
     } else if (arg === '--cutaway') {
       parsed.cutaway = true;
     } else if (arg === '--apng') {
@@ -230,7 +247,14 @@ function roundTripSceneThroughNmt6(channels40, wireOpts, label) {
     ? decodeChannels40ToOrganDag(decoded.channels40, { presetName: `${label}_wire` })
     : rawScene;
   const quantizedScene = applyMorphology40DDirectModulation(baseScene, decoded?.channels40 ?? channels40);
-  return { rawScene, quantizedScene, wireBytes: encoded.byteLength };
+  const quantizedChannels40 = Array.from(decoded?.channels40 ?? channels40, (v) => +Number(v).toFixed(6));
+  return {
+    rawScene,
+    quantizedScene,
+    wireBytes: encoded.byteLength,
+    encodedBytes: encoded,
+    channels40: quantizedChannels40
+  };
 }
 
 function buildMorph40DVectors() {
@@ -319,7 +343,7 @@ function buildMorph40DVectors() {
   ];
 }
 
-async function runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDir }) {
+async function runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDir, modelsDir = null }) {
   // Smooth, structurally distinct 6-phase developmental schedule from seed coat -> full canopy
   const stageProfiles = [
     { label: 'Dormant_Seed_Radicle', isSeed: true, frac: 0.0, z6: [0.01, 0.01, 0.01, 0.06, 0.01, 0.01], patch: (ch) => { ch[CHANNEL_LAYOUT.PISANO_0] = 0.05; } },
@@ -342,10 +366,20 @@ async function runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDi
     } }
   ];
 
-  const generator = createDefaultTrainedBotanicalGenerator();
+  const latentCkptRel = 'botanical_latent_34plus6_checkpoint.json';
+  const latentCkptPath = modelsDir ? path.join(modelsDir, latentCkptRel) : null;
+  let generator;
+  if (opts.loadModels && latentCkptPath && fs.existsSync(latentCkptPath)) {
+    const ckpt = JSON.parse(fs.readFileSync(latentCkptPath, 'utf8'));
+    generator = loadBotanicalLatentCheckpoint(ckpt);
+  } else {
+    generator = createDefaultTrainedBotanicalGenerator();
+  }
+
   const count = Math.max(4, Math.min(12, opts.steps));
   const framesRgba = [];
   const stageReport = [];
+  const trajectoryRecords = [];
   const useDiaph = opts.diaphanous === 'on' ? 'on' : 'off';
   const useManifolds = opts.manifolds === 'on' ? 'on' : 'off';
   const stageLabels12 = [
@@ -389,13 +423,25 @@ async function runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDi
       manifolds: useManifolds
     });
     framesRgba.push(rendered.rgba);
+    const z6Rounded = z6.map((v) => +v.toFixed(3));
+    const z6Mean = +(z6.reduce((a, b) => a + b, 0) / 6).toFixed(3);
     stageReport.push({
       step: i,
       label,
-      z6: z6.map((v) => +v.toFixed(3)),
-      z6Mean: +(z6.reduce((a, b) => a + b, 0) / 6).toFixed(3),
+      z6: z6Rounded,
+      z6Mean,
       nodeCount: stagedScene.nodes.length,
       wireBytes: rt.wireBytes
+    });
+    trajectoryRecords.push({
+      step: i,
+      label,
+      z6: z6Rounded,
+      z6Mean,
+      nodeCount: stagedScene.nodes.length,
+      wireBytes: rt.wireBytes,
+      channels40: rt.channels40,
+      nmt6Base64: Buffer.from(rt.encodedBytes).toString('base64')
     });
   }
 
@@ -410,7 +456,31 @@ async function runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDi
     files.push(apngPath);
   }
 
-  return { files, stages: stageReport };
+  const savedModelFiles = [];
+  if (opts.saveModels && modelsDir) {
+    fs.mkdirSync(modelsDir, { recursive: true });
+    const exportedGen = exportBotanicalLatentCheckpoint(generator, {
+      seed: opts.seed,
+      codecProfile: opts.codecProfile,
+      wireConfig: { width: opts.wireWidth, pBits: opts.wirePBits }
+    });
+    fs.writeFileSync(latentCkptPath, JSON.stringify(exportedGen, null, 2));
+    savedModelFiles.push(latentCkptRel);
+
+    const trajRel = 'ontogeny_trajectory_v1.json';
+    fs.writeFileSync(
+      path.join(modelsDir, trajRel),
+      JSON.stringify({
+        format: 'numerak-ontogeny-trajectory-v1',
+        steps: count,
+        wireConfig: { width: opts.wireWidth, pBits: opts.wirePBits, codecProfile: opts.codecProfile },
+        stages: trajectoryRecords
+      }, null, 2)
+    );
+    savedModelFiles.push(trajRel);
+  }
+
+  return { files, stages: stageReport, savedModelFiles };
 }
 
 async function runMorph40DStudy({ renderer, camera, renderCommon, opts, outDir }) {
@@ -485,7 +555,7 @@ function extractChannels40FromConfig(specMode, config) {
   return mapBotanicalLatent6ToChannels40(z6);
 }
 
-async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommon, opts, outDir }) {
+async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommon, opts, outDir, modelsDir = null }) {
   const gloatCodec = opts.codecProfile === 'sub256_compat' ? GLOAT16_UNIFORM : GLOAT16_UNIFORM_252;
   const experiments = [
     {
@@ -630,7 +700,11 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
   const pairedPanels = [];
   const apngFrames = [];
   const summaries = [];
+  const nicheRecords = [];
+  const savedModelFiles = [];
   const useManifolds = opts.manifolds === 'on' || opts.manifolds === 'both';
+  const checkpointsDir = modelsDir ? path.join(modelsDir, 'checkpoints') : null;
+  const phenotypesDir = modelsDir ? path.join(modelsDir, 'phenotypes') : null;
 
   for (const exp of experiments) {
     const spec = createBotanicalMorphogenesisSpec({
@@ -643,8 +717,17 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
     let bestConfig = null;
     let bestScore = 0;
     let causalAcc = null;
+    let warmStarted = false;
+    const checkpointRelPath = `checkpoints/qcsp_bridge_${exp.niche}_v1.json`;
+    const checkpointAbsPath = checkpointsDir ? path.join(modelsDir, checkpointRelPath) : null;
 
     if (exp.closedLoop) {
+      let checkpointBundle = null;
+      if (opts.loadModels && checkpointAbsPath && fs.existsSync(checkpointAbsPath)) {
+        checkpointBundle = JSON.parse(fs.readFileSync(checkpointAbsPath, 'utf8'));
+        warmStarted = true;
+      }
+
       const bridge = new GoldenNeuralQCSPBridge(device, {
         codec: gloatCodec,
         causalSeqLen: 32,
@@ -661,11 +744,27 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
           targetCount: opts.extended ? 64 : 48,
           causalEpochsPerRound: opts.extended ? 3 : 2,
           bidirEpochsPerRound: opts.extended ? 2 : 1,
-          seed: exp.seed
+          seed: exp.seed,
+          checkpointBundle
         });
         const lastRound = res.rounds[res.rounds.length - 1];
         bestScore = lastRound?.bestConfirmedScore ?? 0;
         causalAcc = lastRound?.causalGpuTestAcc ?? null;
+
+        if (opts.saveModels && modelsDir) {
+          fs.mkdirSync(checkpointsDir, { recursive: true });
+          const exportedBundle = await bridge.exportCheckpoints({
+            niche: exp.niche,
+            label: exp.label,
+            mode: exp.mode,
+            channelsPerAxis: opts.channelsPerAxis,
+            seed: exp.seed,
+            bestConfirmedScore: +bestScore.toFixed(2),
+            causalGpuTestAcc: causalAcc !== null ? +causalAcc.toFixed(3) : null
+          });
+          fs.writeFileSync(checkpointAbsPath, JSON.stringify(exportedBundle, null, 2));
+          savedModelFiles.push(checkpointRelPath);
+        }
       } finally {
         bridge.destroy();
       }
@@ -694,13 +793,21 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
     const refFrame = await renderer.render(applyMorphology40DDirectModulation(rt.rawScene, ch40), camera, { ...renderCommon, diaphanous: 'off', manifolds: 'off' });
     const psnrDb = computeRgbaPsnrDb(refFrame.rgba, clearFrame.rgba);
 
+    const nmt6RelPath = `phenotypes/${exp.niche}.nmt6`;
+    if (opts.saveModels && modelsDir) {
+      fs.mkdirSync(phenotypesDir, { recursive: true });
+      fs.writeFileSync(path.join(modelsDir, nmt6RelPath), Buffer.from(rt.encodedBytes));
+      savedModelFiles.push(nmt6RelPath);
+    }
+
     pairedPanels.push(clearFrame.rgba, diaphFrame.rgba);
     apngFrames.push(clearFrame.rgba, diaphFrame.rgba);
     const z6Vec = LATENT_NAMES_6.map((n) => +(Number(bestConfig?.[n] ?? 0.5)).toFixed(4));
-    summaries.push({
+    const entry = {
       label: exp.label,
       niche: exp.niche,
       seed: exp.seed,
+      warmStarted,
       z6: z6Vec,
       bestConfirmedScore: +bestScore.toFixed(2),
       causalGpuTestAcc: causalAcc !== null ? +causalAcc.toFixed(3) : null,
@@ -708,7 +815,29 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
       wireBytes: rt.wireBytes,
       psnrDb: +psnrDb.toFixed(2),
       secondaryLabel: useManifolds ? 'manifolds_on' : 'diaphanous_on'
+    };
+    summaries.push(entry);
+    nicheRecords.push({
+      ...entry,
+      mode: exp.mode,
+      channels40: rt.channels40,
+      nmt6File: opts.saveModels ? nmt6RelPath : null,
+      checkpointFile: opts.saveModels && exp.closedLoop ? checkpointRelPath : null
     });
+  }
+
+  if (opts.saveModels && modelsDir) {
+    fs.mkdirSync(modelsDir, { recursive: true });
+    const attractorsRelPath = 'niche_attractors_v1.json';
+    fs.writeFileSync(
+      path.join(modelsDir, attractorsRelPath),
+      JSON.stringify({
+        format: 'numerak-niche-attractors-v1',
+        wireConfig: { width: opts.wireWidth, pBits: opts.wirePBits, codecProfile: opts.codecProfile },
+        attractors: nicheRecords
+      }, null, 2)
+    );
+    savedModelFiles.push(attractorsRelPath);
   }
 
   const grid = composeComparePlateRgba(pairedPanels, opts.width, opts.height, opts.extended ? 4 : 2);
@@ -722,7 +851,7 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
     files.push(apngPath);
   }
 
-  return { files, attractors: summaries };
+  return { files, attractors: summaries, savedModelFiles };
 }
 
 async function runManifoldsStudy({ renderer, camera, renderCommon, opts, outDir }) {
@@ -771,6 +900,10 @@ export async function runToroidalEngineCli(argv = process.argv.slice(2)) {
 
   const outDir = path.resolve(opts.outDir);
   fs.mkdirSync(outDir, { recursive: true });
+  const modelsDir = (opts.saveModels || opts.loadModels) ? path.resolve(opts.modelsDir) : null;
+  const modelsDirDisplay = path.isAbsolute(opts.modelsDir)
+    ? path.basename(opts.modelsDir)
+    : opts.modelsDir.split(path.sep).join('/');
 
   const rt = await getOrInitRuntime();
   const device = rt.device;
@@ -797,12 +930,14 @@ export async function runToroidalEngineCli(argv = process.argv.slice(2)) {
     generatedFiles: [],
     studies: {}
   };
+  const savedModelFiles = [];
 
   try {
     if (opts.task === 'all' || opts.task === 'seed_to_plant') {
-      const s = await runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDir });
+      const s = await runSeedToPlantStudy({ renderer, camera, renderCommon, opts, outDir, modelsDir });
       result.studies.seedToPlant = s.stages;
       result.generatedFiles.push(...s.files);
+      if (s.savedModelFiles?.length) savedModelFiles.push(...s.savedModelFiles);
     }
     if (opts.task === 'all' || opts.task === 'morph40d') {
       const m = await runMorph40DStudy({ renderer, camera, renderCommon, opts, outDir });
@@ -810,9 +945,10 @@ export async function runToroidalEngineCli(argv = process.argv.slice(2)) {
       result.generatedFiles.push(...m.files);
     }
     if (opts.task === 'all' || opts.task === 'learned_attractors') {
-      const a = await runLearnedAttractorsStudy({ device, renderer, camera, renderCommon, opts, outDir });
+      const a = await runLearnedAttractorsStudy({ device, renderer, camera, renderCommon, opts, outDir, modelsDir });
       result.studies.learnedAttractors = a.attractors;
       result.generatedFiles.push(...a.files);
+      if (a.savedModelFiles?.length) savedModelFiles.push(...a.savedModelFiles);
     }
     if (opts.task === 'manifolds' || opts.manifolds === 'both') {
       const man = await runManifoldsStudy({ renderer, camera, renderCommon, opts, outDir });
@@ -851,9 +987,72 @@ export async function runToroidalEngineCli(argv = process.argv.slice(2)) {
     renderer.destroy();
   }
 
+  result.generatedFiles = result.generatedFiles.map((f) => path.basename(f));
+  result.summaryFile = 'cli_summary.json';
+
+  if (opts.saveModels && modelsDir) {
+    fs.mkdirSync(modelsDir, { recursive: true });
+    const manifestRel = 'botanical_manifest.json';
+    const manifest = {
+      format: 'numerak-botanical-manifest-v1',
+      backend: renderer.backend,
+      modelsDir: modelsDirDisplay,
+      extended: opts.extended,
+      steps: opts.steps,
+      wireConfig: result.wireConfig,
+      ontogenySteps: result.studies.seedToPlant?.length ?? 0,
+      learnedAttractorsCount: result.studies.learnedAttractors?.length ?? 0,
+      files: [...savedModelFiles, manifestRel]
+    };
+    fs.writeFileSync(path.join(modelsDir, manifestRel), JSON.stringify(manifest, null, 2));
+    result.models = {
+      modelsDir: modelsDirDisplay,
+      manifestFile: manifestRel,
+      files: manifest.files
+    };
+  }
+
   const summaryPath = path.join(outDir, 'cli_summary.json');
   fs.writeFileSync(summaryPath, JSON.stringify(result, null, 2));
-  result.summaryPath = summaryPath;
+
+  const defaultVizDir = path.resolve('visualizer/docs/public/examples/toroidal-morphogenesis-viz-app/renders_v2');
+  const shouldSyncViz = !opts.noSyncViz && (opts.syncViz || (opts.saveModels && opts.modelsDir === 'models/botanical'));
+  if (shouldSyncViz && fs.existsSync(path.dirname(defaultVizDir))) {
+    fs.mkdirSync(defaultVizDir, { recursive: true });
+    if (outDir !== defaultVizDir) {
+      for (const fname of result.generatedFiles) {
+        const srcFile = path.join(outDir, fname);
+        if (fs.existsSync(srcFile)) {
+          fs.copyFileSync(srcFile, path.join(defaultVizDir, fname));
+        }
+      }
+      const vizSummaryPath = path.join(defaultVizDir, 'cli_summary.json');
+      let existingSummary = {};
+      if (fs.existsSync(vizSummaryPath)) {
+        try {
+          existingSummary = JSON.parse(fs.readFileSync(vizSummaryPath, 'utf8'));
+        } catch {
+          existingSummary = {};
+        }
+      }
+      const mergedSummary = {
+        ...existingSummary,
+        ...result,
+        generatedFiles: Array.from(new Set([...(existingSummary.generatedFiles ?? []), ...result.generatedFiles])),
+        studies: { ...(existingSummary.studies ?? {}), ...result.studies }
+      };
+      fs.writeFileSync(vizSummaryPath, JSON.stringify(mergedSummary, null, 2));
+    }
+    if (opts.saveModels && modelsDir) {
+      for (const jsonName of ['niche_attractors_v1.json', 'ontogeny_trajectory_v1.json']) {
+        const srcJson = path.join(modelsDir, jsonName);
+        if (fs.existsSync(srcJson)) {
+          fs.copyFileSync(srcJson, path.join(defaultVizDir, jsonName));
+        }
+      }
+    }
+  }
+
   return result;
 }
 

@@ -289,6 +289,7 @@ export class GoldenNeuralQCSPBridge {
     targetCount = 64,
     causalEpochsPerRound = 4,
     bidirEpochsPerRound = 2,
+    checkpointBundle = null,
     seed = 1597
   } = {}) {
     if (typeof GoldenProcessRunnerClass !== 'function') {
@@ -307,6 +308,10 @@ export class GoldenNeuralQCSPBridge {
       allowMultiClause: true,
       codec: this.codec
     });
+
+    if (checkpointBundle) {
+      await this.loadCheckpoints(checkpointBundle, spec);
+    }
 
     const roundTelemetry = [];
     const runner = new GoldenProcessRunnerClass(spec, {
@@ -399,6 +404,43 @@ export class GoldenNeuralQCSPBridge {
       baseInvariantsPassed: baseInv.invN1 && baseInv.invN5,
       rounds: roundTelemetry
     };
+  }
+
+  async exportCheckpoints(meta = {}) {
+    const bidirCheckpoint = this.bidirEncoder && this._bidirReady
+      ? await this.bidirEncoder.exportCheckpoint({ role: 'qcsp_bidir_encoder', ...meta })
+      : null;
+    const causalCheckpoint = await this.causalGenerator.exportCheckpoint({ role: 'qcsp_causal_generator', ...meta });
+    return {
+      format: 'numerak-neural-qcsp-bridge-v1',
+      version: 1,
+      createdAt: new Date().toISOString(),
+      seed: this.seed,
+      bidirCheckpoint,
+      causalCheckpoint,
+      meta: { ...meta }
+    };
+  }
+
+  async loadCheckpoints(bundle, spec, { stageIndex = 0 } = {}) {
+    if (!bundle || bundle.format !== 'numerak-neural-qcsp-bridge-v1') {
+      throw new Error(`Invalid GoldenNeuralQCSPBridge checkpoint bundle: ${bundle?.format}`);
+    }
+    const baseEncoded = encodeSpecToFactoredASTTokens(spec, { codec: this.codec });
+    const topo = buildEncoderTopology(baseEncoded, spec.axes.length, { numNodeFeatures: 32, seqLen: 32 });
+    const sample = encodeSpecAsBidirSample(baseEncoded, topo, null, stageIndex);
+    if (bundle.bidirCheckpoint) {
+      if (!this.bidirEncoder) {
+        await this._ensureBidirEncoder(topo, sample);
+      }
+      this.bidirEncoder.loadCheckpoint(bundle.bidirCheckpoint, topo);
+      this._bidirTopo = topo;
+      this._bidirReady = true;
+    }
+    if (bundle.causalCheckpoint) {
+      await this.causalGenerator.loadCheckpoint(bundle.causalCheckpoint, [baseEncoded]);
+    }
+    return { restoredBidir: Boolean(bundle.bidirCheckpoint), restoredCausal: Boolean(bundle.causalCheckpoint) };
   }
 
   destroy() {

@@ -1135,6 +1135,67 @@ export class GoldenCausalASTGenerator {
     return this._finalizeGeneratedStream(emitted, factoredLogits, numBoundVars);
   }
 
+  async exportCheckpoint(meta = {}) {
+    let gpuCheckpoint = null;
+    if (this.gpuModel && this._gpuInitialized) {
+      gpuCheckpoint = await this.gpuModel.exportCheckpoint({ kind: 'causal_ast_gpu', ...meta });
+    }
+    let factoredCheckpoint = null;
+    if (this.factoredHeadModel && this._factoredGpuInitialized) {
+      factoredCheckpoint = await this.factoredHeadModel.exportCheckpoint({ kind: 'causal_factored_head_gpu', ...meta });
+    }
+    const bigramSparse = [];
+    for (let i = 0; i < this.bigramScores.length; i++) {
+      if (this.bigramScores[i] !== 0) {
+        bigramSparse.push([i, this.bigramScores[i]]);
+      }
+    }
+    return {
+      format: 'numerak-causal-ast-generator-v1',
+      version: 1,
+      createdAt: new Date().toISOString(),
+      fittedSamples: this.fittedSamples,
+      bigramCounts: Array.from(this.bigramCounts),
+      bigramSparse,
+      gpuCheckpoint,
+      factoredCheckpoint,
+      meta: { ...meta }
+    };
+  }
+
+  async loadCheckpoint(checkpoint, dummyStreams = null) {
+    if (!checkpoint || checkpoint.format !== 'numerak-causal-ast-generator-v1') {
+      throw new Error(`Invalid causal AST generator checkpoint format: ${checkpoint?.format}`);
+    }
+    this.fittedSamples = checkpoint.fittedSamples | 0;
+    this.bigramCounts.fill(0);
+    if (Array.isArray(checkpoint.bigramCounts)) {
+      for (let i = 0; i < Math.min(this.bigramCounts.length, checkpoint.bigramCounts.length); i++) {
+        this.bigramCounts[i] = checkpoint.bigramCounts[i] | 0;
+      }
+    }
+    this.bigramScores.fill(0);
+    for (const entry of checkpoint.bigramSparse ?? []) {
+      const idx = entry[0] | 0;
+      if (idx >= 0 && idx < this.bigramScores.length) {
+        this.bigramScores[idx] = entry[1] | 0;
+      }
+    }
+    if (checkpoint.gpuCheckpoint && this.gpuModel) {
+      if (!this._gpuInitialized) {
+        const fallbackToks = Array.isArray(dummyStreams) && dummyStreams.length > 0
+          ? dummyStreams
+          : [encodeSpecToFactoredASTTokens('d0 + d1', { codec: this.codec })];
+        await this.fitPrefixPredictor(fallbackToks, fallbackToks, { epochs: 0 });
+      }
+      this.gpuModel.loadCheckpoint(checkpoint.gpuCheckpoint);
+    }
+    if (checkpoint.factoredCheckpoint && this.factoredHeadModel && this._factoredGpuInitialized) {
+      this.factoredHeadModel.loadCheckpoint(checkpoint.factoredCheckpoint);
+    }
+    return { fittedSamples: this.fittedSamples, restoredGpu: Boolean(checkpoint.gpuCheckpoint && this._gpuInitialized) };
+  }
+
   destroy() {
     if (this.gpuModel) {
       this.gpuModel.destroy();
