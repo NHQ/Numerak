@@ -1,7 +1,7 @@
 {
   "format": "numerak-botanical-latent-34plus6-v1",
   "version": 1,
-  "createdAt": "2026-12-08T03:54:34.233Z",
+  "createdAt": "2026-12-08T05:00:46.190Z",
   "architecture": {
     "inputDim": 6,
     "hiddenDim": 16,

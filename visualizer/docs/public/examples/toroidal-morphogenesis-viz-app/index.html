@@ -562,6 +562,8 @@
               <option value="crystal_diaphanous_chalice">Crystal Diaphanous Chalice</option>
               <option value="seed_dormant">Dormant Seed + Radicle Hook</option>
             </select>
+            <div id="speciesMetaBadges" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            <p id="speciesDesc" style="font-size:0.74rem;line-height:1.42;color:var(--muted);margin:0;">Select a trained or 64D-discovered toroidal phenotype.</p>
           </div>
 
           <div class="toggle-grid">
@@ -631,6 +633,18 @@
             <div class="control-label"><span>Floral Hue (ALBEDO RGB)</span><span class="mono-val" id="valHue">220°</span></div>
             <input id="rngHue" type="range" min="0" max="355" step="5" value="220" />
           </div>
+        </section>
+
+        <!-- Autowired Per-Species & Global Discovered Morphogens -->
+        <section class="panel-card" id="morphogensCard">
+          <div class="panel-head">
+            <h2 class="panel-title">Newfound Morphogens</h2>
+            <span class="pill pill-emerald" id="morphogenCountBadge">0 wired</span>
+          </div>
+          <fieldset style="border:0;margin:0;padding:0;min-width:0;">
+            <legend style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;">Discovered Per-Species and Global Morphogen Sliders</legend>
+            <div id="dynamicMorphogensList" style="display:flex;flex-direction:column;gap:9px;"></div>
+          </fieldset>
         </section>
 
         <!-- NMT6 Codec Inspector -->
@@ -900,8 +914,15 @@
       sliceDx: 0.14,
       sliceRb: 0.34,
       slicePol: 2.10,
-      sliceTau: 0.014
+      sliceTau: 0.014,
+      channels64: null,
+      activeMorphogens: []
     };
+
+    function chVal(idx, fallback) {
+      const v = state.channels64 && idx < state.channels64.length ? Number(state.channels64[idx]) : NaN;
+      return Number.isFinite(v) ? v : fallback;
+    }
 
     const el = (id) => document.getElementById(id);
 
@@ -1049,10 +1070,21 @@
 
     function buildBotanical3DScene(morph, proj) {
       const prims = [];
-      const organAlpha = state.diaphanous ? 0.44 : 0.96;
-      const divAngle = GOLDEN_ANGLE_RAD * state.phiMult;
+      const memTrans = chVal(36, state.diaphanous ? 0.72 : 0.35);
+      const organAlpha = state.diaphanous ? clamp(1.06 - 0.85 * memTrans, 0.24, 0.72) : 0.96;
+      const extPhaseShift = (chVal(56, 0.5) - 0.5) * 0.35;
+      const extHarmMod = chVal(40, 0.5) - 0.5;
+      const extCollarMod = (chVal(60, 0.14) - 0.14) * 0.18;
+      const divAngle = GOLDEN_ANGLE_RAD * state.phiMult + extPhaseShift;
       const stemH = 0.25 + 1.05 * morph.effStele;
-      const stemBaseR = 0.046;
+      const collarR = chVal(34, 0.08);
+      const stemBaseR = 0.042 + 0.16 * clamp(collarR - 0.03, 0, 0.12) + Math.max(-0.012, extCollarMod * 0.25);
+      const gammaTwist = chVal(2, 0.45);
+      const aspectW = chVal(8, 0.55);
+      const aspectL = chVal(9, 0.55);
+      const cuspSharp = chVal(27, 0.52);
+      const pisanoTier = chVal(17, 0.50);
+      const cassiniHarmAmp = 0.16 + 0.24 * chVal(29, 0.50);
 
       // 1. Rhizotron Collar Slab (y = 0)
       const slabPts = [
@@ -1079,8 +1111,9 @@
         const y1 = ((s + 1) / stemSegs) * stemH;
         const r0 = stemBaseR * (1 - 0.28 * (s / stemSegs));
         const r1 = stemBaseR * (1 - 0.28 * ((s + 1) / stemSegs));
-        const twist0 = state.tendril > 0.65 ? Math.sin(y0 * 5.2) * 0.055 : 0;
-        const twist1 = state.tendril > 0.65 ? Math.sin(y1 * 5.2) * 0.055 : 0;
+        const stemWobbleAmp = (state.tendril > 0.65 ? 0.055 : 0.0) + 0.045 * Math.max(0, gammaTwist - 0.42);
+        const twist0 = Math.sin(y0 * (5.2 + extHarmMod * 3.0)) * stemWobbleAmp;
+        const twist1 = Math.sin(y1 * (5.2 + extHarmMod * 3.0)) * stemWobbleAmp;
         const sides = 7;
         for (let k = 0; k < sides; k++) {
           const a0 = (k / sides) * Math.PI * 2;
@@ -1100,20 +1133,20 @@
         const frac = (b + 1) / (morph.branchCount + 1);
         const startY = stemH * (0.24 + 0.56 * frac);
         const az = b * divAngle;
-        const len = 0.34 + 0.26 * (1 - 0.45 * frac) * morph.effPeel;
+        const len = (0.34 + 0.26 * (1 - 0.45 * frac) * morph.effPeel) * (0.85 + 0.30 * chVal(4, 0.52));
         const bSegs = 6;
         let prev = proj(0, startY, 0);
         for (let j = 1; j <= bSegs; j++) {
           const u = j / bSegs;
           const rad = len * u;
-          const archY = startY + (0.18 + 0.14 * frac) * Math.sin(u * 1.4) + 0.06 * u;
+          const archY = startY + (0.18 + 0.14 * frac + 0.08 * extHarmMod) * Math.sin(u * 1.4) + 0.06 * u;
           const cur = proj(rad * Math.cos(az), archY, rad * Math.sin(az));
           pushSegment(prims, prev, cur, `hsla(135, 68%, 48%, ${organAlpha})`, Math.max(2, 5.5 - u * 3.5), 1);
           prev = cur;
         }
         if (b < morph.budCount) {
           const tipRad = len * 1.02;
-          const tipY = startY + (0.18 + 0.14 * frac) * Math.sin(1.4) + 0.07;
+          const tipY = startY + (0.18 + 0.14 * frac + 0.08 * extHarmMod) * Math.sin(1.4) + 0.07;
           const tipP = proj(tipRad * Math.cos(az), tipY, tipRad * Math.sin(az));
           prims.push({ kind: 'dot', p: tipP, r: 5.5, fill: `hsla(${state.hue}, 82%, 66%, ${organAlpha})`, z: tipP.depth });
         }
@@ -1125,8 +1158,8 @@
         const isRosette = morph.branchCount === 0 && morph.effStele < 0.45;
         const ly = isRosette ? (0.08 + 0.16 * frac) : (stemH * (0.22 + 0.60 * frac));
         const az = l * divAngle;
-        const leafLen = (isRosette ? 0.48 : 0.36 + 0.18 * (1 - 0.5 * frac)) * (0.55 + 0.55 * morph.effLeaf);
-        const leafWidth = isRosette ? 0.12 : 0.078;
+        const leafLen = (isRosette ? 0.44 : 0.32 + 0.18 * (1 - 0.5 * frac)) * (0.55 + 0.55 * morph.effLeaf) * (0.78 + 0.44 * aspectL);
+        const leafWidth = (isRosette ? 0.105 : 0.068) * (0.72 + 0.58 * aspectW);
         const ca = Math.cos(az), sa = Math.sin(az);
         const px = -sa, pz = ca;
         const segs = 4;
@@ -1135,7 +1168,8 @@
           const u = uStep / segs;
           const dist = leafLen * u;
           const arch = dist * (isRosette ? 0.38 : 0.46) - 0.12 * u * u;
-          const halfW = leafWidth * Math.sin(Math.PI * Math.pow(u, 0.72));
+          const taperExp = 0.55 + 0.55 * cuspSharp;
+          const halfW = leafWidth * Math.sin(Math.PI * Math.pow(u, taperExp));
           const cx = dist * ca, cz = dist * sa, cy = ly + arch;
           const pL = proj(cx + px * halfW, cy, cz + pz * halfW);
           const pR = proj(cx - px * halfW, cy, cz - pz * halfW);
@@ -1148,19 +1182,20 @@
 
       // 5. Corolla Petals + Golden Stamens
       const cupY = stemH * 0.96;
+      const extPetalSpread = (chVal(41, 0.5) - 0.5) * 0.16;
       for (let p = 0; p < morph.petalCount; p++) {
         const az = p * divAngle;
         const ca = Math.cos(az), sa = Math.sin(az);
         const px = -sa, pz = ca;
-        const petalLen = 0.28 + 0.14 * morph.effBloom;
-        const pW = 0.072;
-        const tierLift = 0.14 + 0.10 * ((p % 2 === 0) ? 1 : 0.55);
+        const petalLen = (0.28 + 0.14 * morph.effBloom) * (0.85 + 0.32 * chVal(18, 0.5));
+        const pW = 0.068 + 0.03 * (pisanoTier - 0.5);
+        const tierLift = 0.12 + (0.10 + extPetalSpread) * ((p % 2 === 0) ? 1 : 0.4 + 0.4 * pisanoTier);
         const baseL = proj(0.03 * ca + px * 0.02, cupY, 0.03 * sa + pz * 0.02);
         const baseR = proj(0.03 * ca - px * 0.02, cupY, 0.03 * sa - pz * 0.02);
         const midL = proj(0.55 * petalLen * ca + px * pW, cupY + 0.55 * tierLift, 0.55 * petalLen * sa + pz * pW);
         const midR = proj(0.55 * petalLen * ca - px * pW, cupY + 0.55 * tierLift, 0.55 * petalLen * sa - pz * pW);
         const tip = proj(petalLen * ca, cupY + tierLift, petalLen * sa);
-        const h = (state.hue + (p % 3) * 8) % 360;
+        const h = Math.round((state.hue + (p % 3) * 8 + extHarmMod * 36 + 360) % 360);
         pushQuad(prims, baseL, baseR, midR, midL, `hsla(${h}, 86%, 58%, ${organAlpha})`, 'rgba(255,255,255,0.28)', 1);
         pushQuad(prims, midL, midR, tip, tip, `hsla(${h}, 92%, 68%, ${organAlpha})`, 'rgba(255,255,255,0.34)', 1);
       }
@@ -1177,10 +1212,11 @@
       for (let t = 0; t < morph.tendrilCount; t++) {
         const az0 = t * Math.PI + 0.4;
         const hSegs = 26;
+        const lucasCoil = 0.8 + 0.55 * chVal(22, 0.5);
         let prev = proj(0.02 * Math.cos(az0), stemH * 0.88, 0.02 * Math.sin(az0));
         for (let k = 1; k <= hSegs; k++) {
           const u = k / hSegs;
-          const th = az0 + u * Math.PI * 5.2;
+          const th = az0 + u * Math.PI * 5.2 * lucasCoil;
           const rad = 0.08 * Math.sin(u * Math.PI) + 0.03;
           const ty = stemH * 0.88 + 0.42 * u;
           const pt = proj(rad * Math.cos(th), ty, rad * Math.sin(th));
@@ -1197,7 +1233,7 @@
         let prev = proj(0, 0, 0);
         for (let j = 1; j <= rSegs; j++) {
           const u = j / rSegs;
-          const harm = 1 + 0.22 * Math.cos((r + 2) * u * Math.PI * 2);
+          const harm = 1 + cassiniHarmAmp * Math.cos((r + 2 + chVal(30, 0.5)) * u * Math.PI * 2);
           const spread = (r === 0 ? 0.05 : 0.28) * u * harm;
           const ry = -depth * u;
           const pt = proj(spread * Math.cos(az), ry, spread * Math.sin(az));
@@ -1210,7 +1246,7 @@
       if (state.manifoldsOn) {
         const alpha = state.manifoldOpacity;
         // Primary Stele Carrier Manifold (torusA - cyan glass)
-        addTorusManifoldShell(prims, proj, [0, stemH * 0.48, 0], 0.38, 0.20, stemH * 0.56 + 0.14, 0.0, 0, 18, 12, 'torusA', alpha);
+        addTorusManifoldShell(prims, proj, [0, stemH * 0.48, 0], 0.38 + extCollarMod * 0.4, 0.20, stemH * 0.56 + 0.14, 0.0, 0, 18, 12, 'torusA', alpha);
 
         // Canopy / Leaf Enveloping Torus & Crossing Carver Torus (torusA cyan + torusB amber)
         if (morph.leafCount > 0) {
@@ -1473,6 +1509,15 @@
       el('dagTbody').replaceChildren(...dagRowEls);
     }
 
+    const DEFAULT_MORPHOGENS_FALLBACK = [
+      { id: 'morph_aspect_0', scope: 'species', label: 'Leaf Aspect Mode 0', channelIndex: 8, channelName: 'aspect_0', min: 0.12, max: 0.92, step: 0.01, value: 0.56, defaultValue: 0.56 },
+      { id: 'morph_cusp_sharpness', scope: 'species', label: 'Blade Cusp Sharpness', channelIndex: 27, channelName: 'cusp_sharpness', min: 0.20, max: 0.95, step: 0.01, value: 0.52, defaultValue: 0.52 },
+      { id: 'morph_pisano_1', scope: 'species', label: 'Corolla Harmonic P1', channelIndex: 17, channelName: 'pisano_1', min: 0.04, max: 0.92, step: 0.01, value: 0.55, defaultValue: 0.55 },
+      { id: 'morph_cassini_1', scope: 'species', label: 'Cassini Root Orbit 1', channelIndex: 29, channelName: 'cassini_1', min: 0.14, max: 0.88, step: 0.01, value: 0.52, defaultValue: 0.52 },
+      { id: 'morph_harmonic_ext_0', scope: 'global', label: '64D Harmonic Wave 0', channelIndex: 40, channelName: 'harmonic_ext_0', min: 0.10, max: 0.90, step: 0.01, value: 0.50, defaultValue: 0.50 },
+      { id: 'morph_phase_ext_0', scope: 'global', label: '64D Phase Shift 0', channelIndex: 56, channelName: 'phase_ext_0', min: 0.00, max: 1.00, step: 0.01, value: 0.50, defaultValue: 0.50 }
+    ];
+
     const FALLBACK_ATTRACTORS = [
       { niche: 'succulent_rosette', label: 'Attractor_Succulent_Rosette', bestConfirmedScore: 179.91, nodeCount: 17, wireBytes: 1039, psnrDb: 58.49 },
       { niche: 'sapphire_lotus', label: 'Attractor_Sapphire_Lotus', bestConfirmedScore: 196.01, nodeCount: 34, wireBytes: 1902, psnrDb: 49.6 },
@@ -1484,6 +1529,74 @@
       { niche: 'crystal_diaphanous_chalice', label: 'Attractor_Crystal_Chalice', bestConfirmedScore: 217.06, nodeCount: 31, wireBytes: 1739, psnrDb: 52.91 }
     ];
 
+    function renderDynamicMorphogenSliders(morphogens) {
+      const container = el('dynamicMorphogensList');
+      const badge = el('morphogenCountBadge');
+      const list = Array.isArray(morphogens) && morphogens.length > 0 ? morphogens : DEFAULT_MORPHOGENS_FALLBACK;
+      badge.textContent = `${list.length} wired`;
+
+      const rowEls = list.map((m) => {
+        const row = document.createElement('div');
+        row.className = 'control-row';
+
+        const head = document.createElement('div');
+        head.className = 'control-label';
+
+        const lbl = document.createElement('label');
+        const inputId = `dyn_${m.channelName || m.channelIndex}`;
+        lbl.setAttribute('for', inputId);
+        lbl.style.display = 'inline-flex';
+        lbl.style.alignItems = 'center';
+        lbl.style.gap = '6px';
+        lbl.textContent = m.label || m.channelName;
+
+        const scopePill = document.createElement('span');
+        scopePill.className = m.scope === 'global' ? 'pill pill-emerald' : 'pill pill-amber';
+        scopePill.style.padding = '1px 6px';
+        scopePill.style.fontSize = '0.62rem';
+        scopePill.textContent = m.scope === 'global' ? 'Global' : 'Species';
+        lbl.appendChild(scopePill);
+
+        const out = document.createElement('output');
+        out.className = 'mono-val';
+        out.setAttribute('for', inputId);
+        const decimals = m.step < 0.01 ? 4 : 2;
+        out.textContent = Number(m.value).toFixed(decimals);
+
+        head.append(lbl, out);
+
+        const rng = document.createElement('input');
+        rng.id = inputId;
+        rng.name = m.channelName || inputId;
+        rng.type = 'range';
+        rng.min = String(m.min);
+        rng.max = String(m.max);
+        rng.step = String(m.step);
+        rng.value = String(m.value);
+
+        rng.addEventListener('input', () => {
+          const val = Number(rng.value);
+          state.userEdited = true;
+          m.value = val;
+          if (!Array.isArray(state.channels64)) {
+            state.channels64 = new Array(64).fill(0.5);
+          }
+          state.channels64[m.channelIndex] = val;
+          out.textContent = val.toFixed(decimals);
+          if (m.channelIndex === 36) {
+            el('chkDiaphanous').checked = val > 0.52;
+            state.diaphanous = val > 0.52;
+          }
+          if (!el('panel-dag').hidden) updateDagAndSummaryTables();
+        });
+
+        row.append(head, rng);
+        return row;
+      });
+
+      container.replaceChildren(...rowEls);
+    }
+
     function hydratePresetsFromAttractors(atts, { forceApply = false } = {}) {
       const sel = el('nicheSelect');
       const prevKey = sel.value || state.presetKey;
@@ -1491,18 +1604,25 @@
 
       for (const a of atts) {
         const key = a.niche || a.label.toLowerCase().replace(/^attractor_/, '');
+        const fallbackName = a.shortName || (a.displayName || a.label || key).replace(/^Attractor_/, '').split(/[\s_]+/).at(-1) || key;
         const base = PRESETS[key] || {
-          name: (a.label || key).replace(/^Attractor_/, '').split('_').at(-1) || key,
+          name: fallbackName,
           stele: 0.62, peel: 0.35, leaf: 0.56, bloom: 0.60, tendril: 0.30, root: 0.58,
           phi: 1.000, hue: 165, diaph: false
         };
         const z6 = Array.isArray(a.z6) && a.z6.length >= 6 ? a.z6 : null;
+        const ch64 = Array.isArray(a.channels64) && a.channels64.length >= 64 ? a.channels64 : null;
         const ch40 = Array.isArray(a.channels40) && a.channels40.length >= 40 ? a.channels40 : null;
-        const derivedHue = ch40 ? rgbToHueDeg(ch40[37], ch40[38], ch40[39]) : base.hue;
-        const derivedDiaph = ch40 ? ch40[36] > 0.45 : (typeof base.diaph === 'boolean' ? base.diaph : a.secondaryLabel === 'diaphanous_on');
+        const chSrc = ch64 || ch40;
+        const derivedHue = chSrc ? rgbToHueDeg(chSrc[37], chSrc[38], chSrc[39]) : base.hue;
+        const derivedDiaph = chSrc ? chSrc[36] > 0.52 : (typeof base.diaph === 'boolean' ? base.diaph : a.secondaryLabel === 'diaphanous_on');
 
         PRESETS[key] = {
-          name: base.name,
+          name: base.name || fallbackName,
+          displayName: a.displayName || (a.label || key).replace(/^Attractor_/, '').replaceAll('_', ' '),
+          description: a.description || `${key.replaceAll('_', ' ')} (${a.nodeCount ?? 0} nodes, wire ${a.wireBytes ?? 0} B, PSNR ${a.psnrDb ?? 0} dB).`,
+          origin: a.origin || 'trained_6d',
+          nicheSignature: a.nicheSignature || null,
           stele: z6 ? clamp(Number(z6[0]), 0.18, 1.38) : base.stele,
           peel: z6 ? clamp(Number(z6[1]), 0.05, 1.00) : base.peel,
           leaf: z6 ? clamp(Number(z6[2]), 0.05, 1.00) : base.leaf,
@@ -1510,15 +1630,21 @@
           bloom: z6 ? clamp(Number(z6[4]), 0.02, 1.00) : base.bloom,
           tendril: z6 ? clamp(Number(z6[5]), 0.02, 1.00) : base.tendril,
           phi: base.phi ?? 1.000,
-          hue: ch40 && (Math.max(ch40[37], ch40[38], ch40[39]) - Math.min(ch40[37], ch40[38], ch40[39]) > 0.08) ? derivedHue : base.hue,
+          hue: chSrc && (Math.max(chSrc[37], chSrc[38], chSrc[39]) - Math.min(chSrc[37], chSrc[38], chSrc[39]) > 0.08) ? derivedHue : base.hue,
           diaph: derivedDiaph,
           score: a.bestConfirmedScore,
           nodeCount: a.nodeCount,
+          psnrDb: a.psnrDb,
+          channels40: ch40,
+          channels64: ch64,
+          morphogens: Array.isArray(a.morphogens) && a.morphogens.length > 0 ? a.morphogens : DEFAULT_MORPHOGENS_FALLBACK,
           z6Synced: Boolean(z6)
         };
+        const prefix = a.origin === 'discovered_64d' ? '★ ' : '';
+        const dimSuffix = a.origin === 'discovered_64d' ? ' · 64D' : ` · ${a.nodeCount} nodes`;
         syncedKeys.push({
           key,
-          label: `${(a.label || key).replace(/^Attractor_/, '').replaceAll('_', ' ')} (${a.bestConfirmedScore} · ${a.nodeCount} nodes)`
+          label: `${prefix}${PRESETS[key].displayName} (${a.bestConfirmedScore}${dimSuffix})`
         });
       }
 
@@ -1574,7 +1700,7 @@
       const rowEls = atts.map((a) => {
         const tr = document.createElement('tr');
         const cells = [
-          (a.label || a.niche).replace(/^Attractor_/, ''),
+          a.displayName || (a.label || a.niche).replace(/^Attractor_/, ''),
           a.bestConfirmedScore,
           a.nodeCount,
           `${a.wireBytes} B`,
@@ -1634,7 +1760,46 @@
       if (!p) return;
       if (!fromSync) state.userEdited = false;
       state.presetKey = key;
-      el('badgeNiche').textContent = p.z6Synced ? `${p.name} · GPU` : p.name;
+      el('badgeNiche').textContent = p.origin === 'discovered_64d' ? `${p.name} · 64D` : (p.z6Synced ? `${p.name} · GPU` : p.name);
+
+      const descEl = el('speciesDesc');
+      if (descEl) {
+        descEl.textContent = p.description || `${p.name} botanical manifold phenotype.`;
+      }
+      const badgeWrap = el('speciesMetaBadges');
+      if (badgeWrap) {
+        const pills = [];
+        const origPill = document.createElement('span');
+        origPill.className = p.origin === 'discovered_64d' ? 'pill pill-emerald' : 'pill pill-amber';
+        origPill.textContent = p.origin === 'discovered_64d' ? '64D Discovered' : 'GPU Trained';
+        pills.push(origPill);
+        if (p.score !== undefined) {
+          const scorePill = document.createElement('span');
+          scorePill.className = 'pill';
+          scorePill.textContent = `Score ${p.score}`;
+          pills.push(scorePill);
+        }
+        badgeWrap.replaceChildren(...pills);
+      }
+
+      const baseCh = new Array(64).fill(0.5);
+      baseCh[60] = 0.14; baseCh[61] = 0.14; baseCh[62] = 0.14; baseCh[63] = 0.14;
+      const srcCh = p.channels64 || p.channels40;
+      if (Array.isArray(srcCh)) {
+        for (let i = 0; i < Math.min(64, srcCh.length); i++) {
+          baseCh[i] = Number(srcCh[i]);
+        }
+      }
+      state.channels64 = baseCh;
+
+      const morphs = (Array.isArray(p.morphogens) && p.morphogens.length > 0 ? p.morphogens : DEFAULT_MORPHOGENS_FALLBACK)
+        .map((m) => ({
+          ...m,
+          value: m.channelIndex < baseCh.length && Array.isArray(srcCh) ? baseCh[m.channelIndex] : m.value
+        }));
+      state.activeMorphogens = morphs;
+      renderDynamicMorphogenSliders(morphs);
+
       el('rngStele').value = p.stele;
       el('rngPeel').value = p.peel;
       el('rngLeaf').value = p.leaf;

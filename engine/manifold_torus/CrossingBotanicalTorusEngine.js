@@ -1112,10 +1112,15 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
   const albG = clamp01(ch[CHANNEL_LAYOUT.ALBEDO_G]);
   const albB = clamp01(ch[CHANNEL_LAYOUT.ALBEDO_B]);
 
+  const hasExt64 = Number(channels40?.length ?? 0) >= 64;
+  const extHarm0 = hasExt64 ? clamp01(Number(channels40[40] ?? 0.5)) - 0.5 : 0;
+  const extPhase0 = hasExt64 ? clamp01(Number(channels40[56] ?? 0.5)) - 0.5 : 0;
+  const extCollar0 = hasExt64 ? clamp01(Number(channels40[60] ?? 0.14)) - 0.14 : 0;
+
   const stemHeight = 0.24 + 0.94 * apicalSignal;
   const b0 = 1.65 + 0.38 * apicalSignal;
   const r0 = 0.16 + 0.04 * collarSeamSignal;
-  const stemWall = 0.034 + 0.024 * collarSeamSignal;
+  const stemWall = 0.034 + 0.024 * collarSeamSignal + 0.03 * extCollar0;
 
   const nodes = [];
   const dagEdges = [];
@@ -1161,7 +1166,7 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
           : 6;
   const peelGamma = 0.46 + 0.20 * peelSignal;
   const branchNodes = [];
-  const azStepBranch = GOLDEN_ANGLE_RAD * (0.72 + 0.56 * pinchOrderSignal);
+  const azStepBranch = GOLDEN_ANGLE_RAD * (0.72 + 0.56 * pinchOrderSignal) + 0.25 * extPhase0;
 
   for (let k = 1; k <= branchCount; k++) {
     const az = k * azStepBranch + 0.38;
@@ -1185,13 +1190,13 @@ export function decodeChannels40ToOrganDag(channels40, opts = {}) {
       majorR: rk + 0.26,
       minorR: rk,
       poloidalB: bk,
-      wallThick: 0.026 + 0.008 * collarSeamSignal,
+      wallThick: 0.026 + 0.008 * collarSeamSignal + 0.015 * extCollar0,
       spanMin: -0.02,
       spanMax: branchSpan,
       sectorHalfRad: 0.056,
       taperWeight: 0.06,
       collarMode: 1,
-      torsionKappa: (0.08 + 0.14 * gammaSignal) * (k % 2 === 0 ? 1 : -1),
+      torsionKappa: (0.08 + 0.14 * gammaSignal + 0.12 * extHarm0) * (k % 2 === 0 ? 1 : -1),
       omegaTwist: 0,
       albedo: [
         0.18 + 0.20 * albR * (1 - albG),

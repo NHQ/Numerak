@@ -46,8 +46,13 @@ import {
 import {
   LATENT_NAMES_6,
   CHANNEL_NAMES_40,
+  CHANNEL_NAMES_64,
+  BOTANICAL_CHANNEL_BOUNDS_64,
   mapBotanicalLatent6ToChannels40,
-  createBotanicalMorphogenesisSpec
+  createBotanicalMorphogenesisSpec,
+  evalToroidalBotanicalSpecimen,
+  synthesizeBotanicalSpeciesIdentity,
+  discoverSpeciesMorphogens
 } from '../deep_learning/BotanicalProcessSpecs.js';
 import {
   GoldenNeuralQCSPBridge,
@@ -83,7 +88,10 @@ export function parseEngineCliArgs(argv = []) {
     saveModels: false,
     loadModels: false,
     syncViz: false,
-    noSyncViz: false
+    noSyncViz: false,
+    discoverSpecies: false,
+    noDiscover: false,
+    discoverCount: 3
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -137,6 +145,12 @@ export function parseEngineCliArgs(argv = []) {
       parsed.syncViz = true;
     } else if (arg === '--no-sync-viz') {
       parsed.noSyncViz = true;
+    } else if (arg === '--discover-species') {
+      parsed.discoverSpecies = true;
+    } else if (arg === '--no-discover') {
+      parsed.noDiscover = true;
+    } else if (arg === '--discover-count' && argv[i + 1]) {
+      parsed.discoverCount = Math.max(0, Math.min(8, Number(argv[++i]) || 3));
     } else if (arg === '--cutaway') {
       parsed.cutaway = true;
     } else if (arg === '--apng') {
@@ -234,26 +248,34 @@ function applySeedGerminationStage(scene, frac) {
   return scene;
 }
 
-function roundTripSceneThroughNmt6(channels40, wireOpts, label) {
-  const rawScene = decodeChannels40ToOrganDag(channels40, { presetName: label });
+function roundTripSceneThroughNmt6(channelsInput, wireOpts, label) {
+  const is64 = Number(channelsInput?.length ?? 0) >= 64;
+  const ch40Slice = Float64Array.from({ length: 40 }, (_, i) => Number(channelsInput?.[i] ?? 0.5));
+  const rawScene = decodeChannels40ToOrganDag(is64 ? channelsInput : ch40Slice, { presetName: label });
   const encoded = encodeCrossingBotanicalNmt6(
-    { channels40, nodes: rawScene.nodes, dagEdges: rawScene.dagEdges },
+    { channels40: ch40Slice, nodes: rawScene.nodes, dagEdges: rawScene.dagEdges },
     { gloatConfig: { width: wireOpts.wireWidth, mode: 'uniform_glog', pBits: wireOpts.wirePBits } }
   );
   const decoded = decodeCrossingBotanicalNmt6(encoded, {
     gloatConfig: { width: wireOpts.wireWidth, mode: 'uniform_glog', pBits: wireOpts.wirePBits }
   });
-  const baseScene = decoded?.channels40
-    ? decodeChannels40ToOrganDag(decoded.channels40, { presetName: `${label}_wire` })
-    : rawScene;
-  const quantizedScene = applyMorphology40DDirectModulation(baseScene, decoded?.channels40 ?? channels40);
-  const quantizedChannels40 = Array.from(decoded?.channels40 ?? channels40, (v) => +Number(v).toFixed(6));
+  const dec40 = decoded?.channels40 ?? ch40Slice;
+  const mergedForScene = is64
+    ? Float64Array.from({ length: 64 }, (_, i) => (i < 40 ? Number(dec40[i]) : Number(channelsInput[i] ?? 0.5)))
+    : dec40;
+  const baseScene = decodeChannels40ToOrganDag(mergedForScene, { presetName: `${label}_wire` });
+  const quantizedScene = applyMorphology40DDirectModulation(baseScene, dec40);
+  const quantizedChannels40 = Array.from(dec40, (v) => +Number(v).toFixed(6));
+  const quantizedChannels64 = is64
+    ? Array.from(mergedForScene, (v) => +Number(v).toFixed(6))
+    : null;
   return {
     rawScene,
     quantizedScene,
     wireBytes: encoded.byteLength,
     encodedBytes: encoded,
-    channels40: quantizedChannels40
+    channels40: quantizedChannels40,
+    channels64: quantizedChannels64
   };
 }
 
@@ -782,6 +804,7 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
 
     const ch40 = extractChannels40FromConfig(exp.mode, bestConfig);
     if (exp.accent) exp.accent(ch40);
+    const evalRes = evalToroidalBotanicalSpecimen(ch40, { niche: exp.niche });
     const rt = roundTripSceneThroughNmt6(ch40, opts, exp.label);
 
     const clearFrame = await renderer.render(rt.quantizedScene, camera, { ...renderCommon, diaphanous: 'off', manifolds: 'off' });
@@ -803,9 +826,15 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
     pairedPanels.push(clearFrame.rgba, diaphFrame.rgba);
     apngFrames.push(clearFrame.rgba, diaphFrame.rgba);
     const z6Vec = LATENT_NAMES_6.map((n) => +(Number(bestConfig?.[n] ?? 0.5)).toFixed(4));
+    const synth = synthesizeBotanicalSpeciesIdentity(rt.channels40, evalRes, { niche: exp.niche });
     const entry = {
       label: exp.label,
       niche: exp.niche,
+      displayName: exp.label.replace(/^Attractor_/, '').replaceAll('_', ' '),
+      shortName: synth.shortName,
+      description: synth.description,
+      origin: 'trained_6d',
+      nicheSignature: evalRes.nicheSignature,
       seed: exp.seed,
       warmStarted,
       z6: z6Vec,
@@ -821,9 +850,134 @@ async function runLearnedAttractorsStudy({ device, renderer, camera, renderCommo
       ...entry,
       mode: exp.mode,
       channels40: rt.channels40,
+      channels64: null,
       nmt6File: opts.saveModels ? nmt6RelPath : null,
       checkpointFile: opts.saveModels && exp.closedLoop ? checkpointRelPath : null
     });
+  }
+
+  // Automated GPU 64D Novel Species Discovery via stratifiedFlora
+  const shouldDiscover = !opts.noDiscover && opts.discoverCount > 0 && (opts.discoverSpecies || (opts.extended && opts.saveModels));
+  if (shouldDiscover) {
+    const existingSlugs = new Set(nicheRecords.map((r) => r.niche));
+    const existingNames = new Set(nicheRecords.map((r) => r.displayName));
+    const seenSigs = new Set(nicheRecords.map((r) => r.nicheSignature).filter(Boolean));
+    const floraPool = [];
+    const extSpec = createBotanicalMorphogenesisSpec({
+      mode: 'extended64',
+      channelsPerAxis: Math.min(24, Math.max(16, opts.channelsPerAxis)),
+      stepsPerPhase: opts.extended ? 10 : 8
+    });
+
+    for (const dSeed of [opts.seed + 1337, opts.seed + 4181]) {
+      const extRunner = new GoldenProcessRunner(extSpec, { device, seed: dSeed, verifyGpuParityInline: false });
+      await extRunner.initGPU(device);
+      try {
+        const extSummary = await extRunner.runGPU({ batchSize: 4, targetCount: opts.extended ? 96 : 64 });
+        for (const fl of extSummary.stratifiedFlora ?? []) {
+          if (fl?.config) floraPool.push({ ...fl, seed: dSeed });
+        }
+      } finally {
+        extRunner.destroy();
+      }
+    }
+
+    floraPool.sort((a, b) => (b.primaryScore ?? 0) - (a.primaryScore ?? 0));
+    const usedHabits = new Set();
+    const chosenCandidates = [];
+    for (const requireNewHabit of [true, false]) {
+      for (const cand of floraPool) {
+        if (chosenCandidates.length >= opts.discoverCount) break;
+        if (chosenCandidates.includes(cand)) continue;
+        const ch64 = CHANNEL_NAMES_64.map((nm, idx) => {
+          if (cand.config[nm] !== undefined) return Number(cand.config[nm]);
+          const b = BOTANICAL_CHANNEL_BOUNDS_64[idx];
+          return (b.min + b.max) * 0.5;
+        });
+        const evalRes = evalToroidalBotanicalSpecimen(ch64);
+        if (evalRes.collapsed) continue;
+        const identity = synthesizeBotanicalSpeciesIdentity(ch64, evalRes);
+        if (requireNewHabit && usedHabits.has(identity.traits.habit)) continue;
+        const z6Est = identity.traits.z6Estimate;
+        const minZ6Dist = [...nicheRecords, ...chosenCandidates.map((c) => c._tmpRec)].reduce((bestD, rec) => {
+          const d2 = z6Est.reduce((acc, v, k) => acc + ((v - Number(rec.z6?.[k] ?? 0.5)) ** 2), 0);
+          return Math.min(bestD, Math.sqrt(d2));
+        }, Infinity);
+        if (seenSigs.has(evalRes.nicheSignature) && minZ6Dist < 0.34) continue;
+        if (minZ6Dist < 0.24) continue;
+        usedHabits.add(identity.traits.habit);
+        seenSigs.add(evalRes.nicheSignature);
+        cand._tmpRec = { z6: z6Est };
+        cand._ch64 = ch64;
+        cand._evalRes = evalRes;
+        chosenCandidates.push(cand);
+      }
+    }
+
+    for (const cand of chosenCandidates) {
+      const ch64 = cand._ch64;
+      const evalRes = cand._evalRes;
+      const identity = synthesizeBotanicalSpeciesIdentity(ch64, evalRes, { existingSlugs, existingNames });
+      const z6Est = identity.traits.z6Estimate;
+      const rt = roundTripSceneThroughNmt6(ch64, opts, identity.slug);
+      const clearFrame = await renderer.render(rt.quantizedScene, camera, { ...renderCommon, diaphanous: 'off', manifolds: 'off' });
+      const diaphFrame = await renderer.render(rt.quantizedScene, camera, {
+        ...renderCommon,
+        diaphanous: useManifolds ? 'off' : 'on',
+        manifolds: useManifolds ? 'on' : 'off'
+      });
+      const refFrame = await renderer.render(applyMorphology40DDirectModulation(rt.rawScene, ch64), camera, { ...renderCommon, diaphanous: 'off', manifolds: 'off' });
+      const psnrDb = computeRgbaPsnrDb(refFrame.rgba, clearFrame.rgba);
+
+      const nmt6RelPath = `phenotypes/${identity.slug}.nmt6`;
+      if (opts.saveModels && modelsDir) {
+        fs.mkdirSync(phenotypesDir, { recursive: true });
+        fs.writeFileSync(path.join(modelsDir, nmt6RelPath), Buffer.from(rt.encodedBytes));
+        savedModelFiles.push(nmt6RelPath);
+      }
+
+      pairedPanels.push(clearFrame.rgba, diaphFrame.rgba);
+      apngFrames.push(clearFrame.rgba, diaphFrame.rgba);
+      const entry = {
+        label: `Discovered_${identity.slug}`,
+        niche: identity.slug,
+        displayName: identity.displayName,
+        shortName: identity.shortName,
+        description: identity.description,
+        origin: 'discovered_64d',
+        nicheSignature: evalRes.nicheSignature,
+        seed: cand.seed,
+        warmStarted: false,
+        z6: z6Est,
+        bestConfirmedScore: +(Number(cand.primaryScore ?? evalRes.primaryScore)).toFixed(2),
+        causalGpuTestAcc: null,
+        nodeCount: rt.quantizedScene.nodes.length,
+        wireBytes: rt.wireBytes,
+        psnrDb: +psnrDb.toFixed(2),
+        secondaryLabel: useManifolds ? 'manifolds_on' : 'diaphanous_on'
+      };
+      summaries.push(entry);
+      nicheRecords.push({
+        ...entry,
+        mode: 'extended64',
+        channels40: rt.channels40,
+        channels64: rt.channels64,
+        nmt6File: opts.saveModels ? nmt6RelPath : null,
+        checkpointFile: null
+      });
+    }
+  }
+
+  // Extract per-species & global newfound morphogens across all specimens
+  for (let i = 0; i < nicheRecords.length; i++) {
+    const rec = nicheRecords[i];
+    const morphogens = discoverSpeciesMorphogens(rec.channels64 || rec.channels40, {
+      allSpecimens: nicheRecords,
+      maxSpeciesAxes: 5,
+      maxGlobalAxes: 4
+    });
+    rec.morphogens = morphogens;
+    summaries[i].morphogens = morphogens;
   }
 
   if (opts.saveModels && modelsDir) {
