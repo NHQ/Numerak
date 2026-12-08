@@ -60,7 +60,21 @@ import {
     quantxIndex as codebookQuantxIndex,
     dequantx as codebookDequantx,
     fastParabolicGLog,
-    fastParabolicGExp
+    fastParabolicGExp,
+    DEFAULT_GAMMA_PHI_RATIO,
+    DEFAULT_INV_LN_PHI_RATIO,
+    DEFAULT_STIRLING_PHI_RATIO,
+    HIGH_PREC_LOG_PHI_2_RATIO,
+    gLogByRatio,
+    gExpByRatio,
+    eLog as bridgeELog,
+    eExp as bridgeEExp,
+    hLog as bridgeHLog,
+    hExp as bridgeHExp,
+    fLog as bridgeFLog,
+    fExp as bridgeFExp,
+    factLog as bridgeFactLog,
+    factExp as bridgeFactExp
 } from './codec/GoldenLogBridge.js';
 import { solveGAdicDixon as codebookSolveGAdicDixon } from './math/GAdicHenselDixonSolver.js';
 import {
@@ -80,6 +94,14 @@ import {
     gloatRsqrt,
     gloatAdd,
     gloatSub,
+    gloatGLog,
+    gloatGExp,
+    gloatELog,
+    gloatEExp,
+    gloatHLog,
+    gloatHExp,
+    gloatFLog,
+    gloatFExp,
     gloatDot,
     gloatMatMul,
     gloatDecodeMatmul,
@@ -232,6 +254,45 @@ export class NumerakMathAPI {
     gxp(x) {
         const tensor = x instanceof BaseTensor ? x : this.fp(x);
         return tensor.gxp();
+    }
+
+    eLog(x, options = {}) {
+        if (x instanceof BaseTensor) return x.fp().eLog(options.invLnPhiRatio);
+        return bridgeELog(x, options);
+    }
+
+    eExp(y, options = {}) {
+        if (y instanceof BaseTensor) return y.fp().eExp(options.invLnPhiRatio);
+        return bridgeEExp(y, options);
+    }
+
+    hLog(x, options = {}) {
+        if (x instanceof BaseTensor) return x.fp().hLog(options.gammaPhiRatio, options.invLnPhiRatio);
+        return bridgeHLog(x, options);
+    }
+
+    hExp(h, options = {}) {
+        if (h instanceof BaseTensor) return h.fp().hExp(options.gammaPhiRatio, options.invLnPhiRatio);
+        return bridgeHExp(h, options);
+    }
+
+    fLog(n, options = {}) {
+        if (n instanceof BaseTensor) return n.fp().fLog(options.invLnPhiRatio, options.stirlingPhiRatio);
+        return bridgeFLog(n, options);
+    }
+
+    fExp(n, options = {}) {
+        if (n instanceof BaseTensor) return n.fp().fExp(options.invLnPhiRatio, options.stirlingPhiRatio);
+        return bridgeFExp(n, options);
+    }
+
+    factLog(x, options = {}) {
+        return bridgeFactLog(x, options);
+    }
+
+    factExp(n, options = {}) {
+        if (n instanceof BaseTensor) return n.fp().fExp(options.invLnPhiRatio, options.stirlingPhiRatio);
+        return bridgeFactExp(n, options);
     }
 
     parseCalculus(matrixString) {
@@ -2087,32 +2148,8 @@ export class NumerakMathAPI {
             latestSignatureAddition = [sig[0]];
         }
 
-        // Fast closed-form Vieta-Chebyshev O(1) jump when gcd(fk, 6) = 1 and k & u are odd;
-        // universal exact asymptotic difference for all k, u (including k=3,4,6,8 and even u):
-        let postSignatureDeviationDigits;
-        if (this._gcdBigInt(fk, 6n) === 1n && (k % 2n === 1n) && (u % 2n === 1n) && k !== 5n) {
-            const mod2 = fk * fk;
-            // Parity of (q - 1) / 2 where q = u * fk^(v - 1) mod 4:
-            const fkPowMod4 = ((v - 1) % 2 === 0) ? 1n : (fk % 4n);
-            const qMod4 = ((u % 4n) * fkPowMod4) % 4n;
-            const signParity = qMod4 === 1n ? 1n : -1n;
-            const uMod = u % mod2;
-            const u3 = (((uMod * uMod) % mod2) * uMod) % mod2;
-            const inv24 = this.modInverse(24n % mod2, mod2);
-            const rawDiff = (signParity * -5n * u3 * inv24) % mod2;
-            const diffResidue = (rawDiff + mod2) % mod2;
-            postSignatureDeviationDigits = [diffResidue % fk, diffResidue / fk];
-        } else if (signatureLength <= 96) {
-            const span = signatureLength + 2;
-            const modSpan = fk ** BigInt(span);
-            const curRes = this._gTrimUV(k, fk, u, v, span).trimmedResidue;
-            const infRes = this._gTrimUV(k, fk, u, v + 200, span).trimmedResidue;
-            const mod2 = fk * fk;
-            const shiftedDiff = (((curRes - infRes + modSpan) % modSpan) / (fk ** BigInt(signatureLength))) % mod2;
-            postSignatureDeviationDigits = [shiftedDiff % fk, shiftedDiff / fk];
-        } else {
-            postSignatureDeviationDigits = [0n, 0n];
-        }
+        // Closed-form Vieta-Chebyshev O(1) jump and universal exact asymptotic difference across all k >= 3 and u >= 1:
+        const postSignatureDeviationDigits = this._gZone3AsymptoticDelta(k, fk, u, v, 2);
 
         return {
             zeroBoundary,
@@ -2121,6 +2158,67 @@ export class NumerakMathAPI {
             latestSignatureAddition,
             postSignatureDeviationDigits
         };
+    }
+
+    /**
+     * Exact post-signature Zone-3 asymptotic deviation digits of (F_N - F_{N_inf}) / F_k^(zeroBoundary + signatureLength) mod F_k^D:
+     *  - When D <= 4 and gcd(F_k, 30) = 1: O(1) Vieta-Chebyshev 4-digit closed form:
+     *      * k odd,  q odd : (-1)^((q-1)/2) * u^3 * (-5/24 - (25/192)*F_k^2)  (mod F_k^4)
+     *      * k even, q odd :                  u^3 * (+5/24 - (25/192)*F_k^2)  (mod F_k^4)
+     *      * all k,  q even: (-1)^(k*1_{4|q}) * (L_k/2) * u^3 * ((-1)^k*(5/24) - (25/96)*F_k^2) (mod F_k^4)
+     *  - When D > 4 or gcd(F_k, 30) > 1: O(1)-in-v parity-matched Vieta-Chebyshev surrogate reduction v -> v_0.
+     */
+    _gZone3AsymptoticDelta(k, fk, u, v, D) {
+        if (D <= 0) return [];
+        const mD = fk ** BigInt(D);
+        let posDelta;
+
+        if (D <= 4 && this._gcdBigInt(fk, 30n) === 1n && (v > 4 || D <= 2)) {
+            const m4 = fk ** 4n;
+            const fkPowMod4 = ((v - 1) % 2 === 0) ? 1n : (fk % 4n);
+            const qMod4 = ((u % 4n) * fkPowMod4) % 4n;
+            const uMod4 = u % m4;
+            const u3 = (((uMod4 * uMod4) % m4) * uMod4) % m4;
+            const inv192 = this.modInverse(192n % m4, m4);
+            let res4;
+
+            if ((qMod4 & 1n) === 1n) {
+                let poly;
+                if ((k & 1n) === 0n) {
+                    poly = 40n - 25n * fk * fk;
+                } else {
+                    const signParity = qMod4 === 1n ? 1n : -1n;
+                    poly = signParity * (-40n - 25n * fk * fk);
+                }
+                res4 = ((((u3 * (poly % m4)) % m4) * inv192) % m4 + m4) % m4;
+            } else {
+                const lk = this._cpuFib(k - 1n) + this._cpuFib(k + 1n);
+                const inv2 = this.modInverse(2n % m4, m4);
+                const halfLk = ((lk % m4) * inv2) % m4;
+                const signHalfQ = ((k & 1n) === 1n && qMod4 === 0n) ? -1n : 1n;
+                const kSign = (k & 1n) === 0n ? 1n : -1n;
+                const poly = kSign * 40n - 50n * fk * fk;
+                res4 = ((((((signHalfQ * halfLk) % m4) * u3) % m4) * (poly % m4) % m4) * inv192 % m4 + m4) % m4;
+            }
+            posDelta = res4 % mD;
+        } else {
+            const vBase = Math.max(6, Math.ceil(D / 2) + 4);
+            const v0 = v <= vBase + 1 ? v : (vBase + (Math.abs(v - vBase) % 2));
+            const s0 = this._gSignatureLength(k, fk, v0);
+            const span0 = s0 + D;
+            const ms0 = fk ** BigInt(span0);
+            const cur0 = this._gTrimUV(k, fk, u, v0, span0).trimmedResidue;
+            const inf0 = this._gTrimUV(k, fk, u, v0 + 2 * D + 8, span0).trimmedResidue;
+            posDelta = (((cur0 - inf0 + ms0) % ms0) / (fk ** BigInt(s0))) % mD;
+        }
+
+        const digits = [];
+        let temp = posDelta;
+        for (let i = 0; i < D; i++) {
+            digits.push(temp % fk);
+            temp /= fk;
+        }
+        return digits;
     }
 
     /**
@@ -2218,7 +2316,7 @@ export class NumerakMathAPI {
             };
         }
 
-        // zoneMode === 'zone3': Jump past both zeroBoundary (Zone 1) and signatureLength (Zone 2)!
+        // zoneMode === 'zone3': Jump past both zeroBoundary (Zone 1) and signatureLength (Zone 2)
         if (signatureLength <= 72) {
             const trimmed = this._gTrimUV(k, fk, u, v, signatureLength + D);
             return {
@@ -2234,26 +2332,8 @@ export class NumerakMathAPI {
             };
         }
 
-        // For extreme v > 36 (where F_N exceeds 10^(10^40) digits!), compute closed-form Vieta-Chebyshev
-        // post-signature deviation stream modulo fk^D directly without evaluating signatureLength intermediate digits:
-        const modD = fk ** BigInt(D);
-        const fkPowMod4 = ((v - 1) % 2 === 0) ? 1n : (fk % 4n);
-        const qMod4 = ((u % 4n) * fkPowMod4) % 4n;
-        const signParity = qMod4 === 1n ? 1n : -1n;
-        const uMod = u % modD;
-        const u3 = (((uMod * uMod) % modD) * uMod) % modD;
-        let g24 = this._gcdBigInt(24n, fk ** 4n);
-        const denRed = 24n / g24;
-        const liftMod = modD * g24;
-        const invDen = this.modInverse(denRed % liftMod, liftMod);
-        const rawDelta = (((signParity * -5n * (((u % liftMod) ** 3n) % liftMod)) % liftMod) * invDen) % liftMod;
-        const posDelta = ((rawDelta + liftMod) % liftMod) % modD;
-        const digits = [];
-        let temp = posDelta;
-        for (let i = 0; i < D; i++) {
-            digits.push(temp % fk);
-            temp /= fk;
-        }
+        // For extreme v > 36, compute exact closed-form Vieta-Chebyshev post-signature deviation stream modulo fk^D
+        const digits = this._gZone3AsymptoticDelta(k, fk, u, v, D);
         return {
             base: fk,
             k,
@@ -3161,6 +3241,70 @@ export class NumerakMathAPI {
         return gloatSub(a, b, widthOrCfg);
     }
 
+    gloatGLog(u, widthOrCfg = 16) {
+        return gloatGLog(u, widthOrCfg);
+    }
+
+    gloatGExp(u, widthOrCfg = 16) {
+        return gloatGExp(u, widthOrCfg);
+    }
+
+    gloatELog(u, widthOrCfg = 16) {
+        return gloatELog(u, widthOrCfg);
+    }
+
+    gloatEExp(u, widthOrCfg = 16) {
+        return gloatEExp(u, widthOrCfg);
+    }
+
+    gloatHLog(u, widthOrCfg = 16) {
+        return gloatHLog(u, widthOrCfg);
+    }
+
+    gloatHExp(u, widthOrCfg = 16) {
+        return gloatHExp(u, widthOrCfg);
+    }
+
+    gloatFLog(u, widthOrCfg = 16) {
+        return gloatFLog(u, widthOrCfg);
+    }
+
+    gloatFExp(u, widthOrCfg = 16) {
+        return gloatFExp(u, widthOrCfg);
+    }
+
+    gloat(data, widthOrCfg = 16, options = {}) {
+        const cfg = typeof widthOrCfg === 'object' ? widthOrCfg : createGloatConfig(widthOrCfg);
+        if (data instanceof GloatTensor) return data;
+        const limbCount = this.builder.options.limbCount || 8;
+        if (typeof data === 'string') {
+            return new GloatTensor(this, this.builder.input(data), options.shape || [1], cfg, {});
+        }
+        let shape;
+        let rawArr;
+        if (data instanceof Uint32Array) {
+            shape = options.shape || [data.length];
+            rawArr = options.rawCodes !== false ? data : Uint32Array.from(data, (v) => encodeGloat(v, cfg));
+        } else if (ArrayBuffer.isView(data)) {
+            shape = options.shape || [data.length];
+            rawArr = options.rawCodes ? Uint32Array.from(data) : gloatEncodeMatmul(data, cfg);
+        } else {
+            const extracted = getShapeAndFlatten(data);
+            shape = options.shape || extracted.shape;
+            rawArr = new Uint32Array(extracted.flatData.length);
+            for (let i = 0; i < extracted.flatData.length; i++) {
+                const v = extracted.flatData[i];
+                rawArr[i] = options.rawCodes ? (Number(v) >>> 0) : encodeGloat(Number(v), cfg);
+            }
+        }
+        const slots = Math.max(1, Math.ceil(rawArr.length / limbCount));
+        const padded = new Uint32Array(slots * limbCount);
+        padded.set(rawArr);
+        const inName = this.builder._generateNodeId('gloat_in');
+        const ref = this.builder.input(inName);
+        return new GloatTensor(this, ref, shape, cfg, { [inName]: padded });
+    }
+
     gloatDot(vecA, vecB, widthOrCfg = 16) {
         return gloatDot(vecA, vecB, widthOrCfg);
     }
@@ -3671,6 +3815,62 @@ export class FPTensor extends BaseTensor {
         return this.gxp().round();
     }
 
+    _ratioFp(ratio, fallback) {
+        const pair = ratio || fallback;
+        const [n, d] = Array.isArray(pair) ? pair : [pair.num, pair.den];
+        const fpBits = BigInt(this.api.builder.options.fpBits || 128);
+        const num = BigInt(n);
+        const den = BigInt(d);
+        const raw = ((num << fpBits) + (den >> 1n)) / den;
+        return this.api.fp(raw, { raw: true });
+    }
+
+    eLog(invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {
+        this.api._ensureGoldenConstants();
+        const [invN, invD] = invLnPhiRatio || DEFAULT_INV_LN_PHI_RATIO;
+        const lnPhiT = this._ratioFp([invD, invN], [9848, 20465]);
+        return this.lg().add(this.api.goldenC).mul(lnPhiT);
+    }
+
+    eExp(invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {
+        this.api._ensureGoldenConstants();
+        const invLnPhiT = this._ratioFp(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+        return this.mul(invLnPhiT).sub(this.api.goldenC).gxp();
+    }
+
+    hLog(gammaPhiRatio = DEFAULT_GAMMA_PHI_RATIO, invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {
+        this.api._ensureGoldenConstants();
+        const [gamN, gamD] = gammaPhiRatio || DEFAULT_GAMMA_PHI_RATIO;
+        const [invN, invD] = invLnPhiRatio || DEFAULT_INV_LN_PHI_RATIO;
+        const gammaT = this._ratioFp([BigInt(gamN) * BigInt(invD), BigInt(gamD) * BigInt(invN)], [968 * 9848, 807 * 20465]);
+        const inv2N = this._ratioFp([1, 2], [1, 2]).div(this);
+        const inv12N2 = this._ratioFp([1, 12], [1, 12]).div(this.mul(this));
+        return this.eLog(invLnPhiRatio).add(gammaT).add(inv2N).sub(inv12N2);
+    }
+
+    hExp(gammaPhiRatio = DEFAULT_GAMMA_PHI_RATIO, invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {
+        this.api._ensureGoldenConstants();
+        const invLnPhiT = this._ratioFp(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+        const gammaPhiT = this._ratioFp(gammaPhiRatio, DEFAULT_GAMMA_PHI_RATIO);
+        const halfT = this._ratioFp([1, 2], [1, 2]);
+        return this.mul(invLnPhiT).sub(gammaPhiT).sub(this.api.goldenC).gxp().sub(halfT);
+    }
+
+    fLog(invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO, stirlingPhiRatio = DEFAULT_STIRLING_PHI_RATIO) {
+        this.api._ensureGoldenConstants();
+        const [invN, invD] = invLnPhiRatio || DEFAULT_INV_LN_PHI_RATIO;
+        const invLnPhiT = this._ratioFp(invLnPhiRatio, DEFAULT_INV_LN_PHI_RATIO);
+        const stirlingPhiT = this._ratioFp(stirlingPhiRatio, DEFAULT_STIRLING_PHI_RATIO);
+        const halfT = this._ratioFp([1, 2], [1, 2]);
+        const bernPhiT = this._ratioFp([BigInt(invN), 12n * BigInt(invD)], [20465, 12 * 9848]).div(this);
+        const logPhiN = this.lg().add(this.api.goldenC);
+        return this.add(halfT).mul(logPhiN).sub(this.mul(invLnPhiT)).add(stirlingPhiT).add(bernPhiT).sub(this.api.goldenC);
+    }
+
+    fExp(invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO, stirlingPhiRatio = DEFAULT_STIRLING_PHI_RATIO) {
+        return this.fLog(invLnPhiRatio, stirlingPhiRatio).gxp();
+    }
+
     lucasMultiply(other, options = {}) {
         return this.api.pbaGoldenMul(this, other, options);
     }
@@ -3749,6 +3949,128 @@ export class FPTensor extends BaseTensor {
     }
 }
 
+export class GloatTensor extends BaseTensor {
+    constructor(api, ref, shape, cfg, defaultInputs = {}, cpuStep = null) {
+        super(api, ref, shape);
+        this.type = 'GLOAT';
+        this.cfg = cfg;
+        this.defaultInputs = { ...defaultInputs };
+        this._cpuStep = cpuStep;
+    }
+
+    _coerceGloat(other) {
+        if (other instanceof GloatTensor) return other;
+        if (typeof other === 'number' || typeof other === 'bigint') {
+            const filled = new Array(this.size).fill(Number(other));
+            return this.api.gloat(filled, this.cfg, { shape: this.shape });
+        }
+        return this.api.gloat(other, this.cfg, { shape: this.shape });
+    }
+
+    _unaryOp(op) {
+        const outRef = this.api.builder.goldenGloat(this.ref, this.ref, {
+            elemCount: this.size,
+            op,
+            config: this.cfg
+        });
+        return new GloatTensor(
+            this.api,
+            outRef,
+            this.shape,
+            this.cfg,
+            this.defaultInputs,
+            { op, a: this, b: null }
+        );
+    }
+
+    _binaryOp(op, other) {
+        const rhs = this._coerceGloat(other);
+        const outRef = this.api.builder.goldenGloat(this.ref, rhs.ref, {
+            elemCount: this.size,
+            op,
+            config: this.cfg
+        });
+        return new GloatTensor(
+            this.api,
+            outRef,
+            this.shape,
+            this.cfg,
+            { ...this.defaultInputs, ...rhs.defaultInputs },
+            { op, a: this, b: rhs }
+        );
+    }
+
+    recip() { return this._unaryOp('RECIP'); }
+    neg() { return this._unaryOp('NEG'); }
+    sqrt() { return this._unaryOp('SQRT'); }
+    rsqrt() { return this._unaryOp('RSQRT'); }
+    gLog() { return this._unaryOp('GLOG'); }
+    lg() { return this._unaryOp('GLOG'); }
+    gExp() { return this._unaryOp('GEXP'); }
+    gxp() { return this._unaryOp('GEXP'); }
+    eLog() { return this._unaryOp('ELOG'); }
+    ln() { return this._unaryOp('ELOG'); }
+    eExp() { return this._unaryOp('EEXP'); }
+    exp() { return this._unaryOp('EEXP'); }
+    hLog() { return this._unaryOp('HLOG'); }
+    hExp() { return this._unaryOp('HEXP'); }
+    fLog() { return this._unaryOp('FLOG'); }
+    fExp() { return this._unaryOp('FEXP'); }
+
+    cmp(other) { return this._binaryOp('CMP', other); }
+    mul(other) { return this._binaryOp('MUL', other); }
+    multiply(other) { return this._binaryOp('MUL', other); }
+    div(other) { return this._binaryOp('DIV', other); }
+    divide(other) { return this._binaryOp('DIV', other); }
+    add(other) { return this._binaryOp('ADD', other); }
+    sub(other) { return this._binaryOp('SUB', other); }
+    subtract(other) { return this._binaryOp('SUB', other); }
+
+    async _evalCpuCodes(mergedInputs) {
+        if (!this._cpuStep) {
+            const key = this.ref && this.ref.id ? this.ref.id : this.ref;
+            const raw = mergedInputs[key];
+            if (!raw) throw new Error(`Missing GloatTensor input buffer for '${key}'`);
+            return Uint32Array.from(raw).subarray(0, this.size);
+        }
+        const aCodes = await this._cpuStep.a._evalCpuCodes(mergedInputs);
+        const bCodes = this._cpuStep.b ? await this._cpuStep.b._evalCpuCodes(mergedInputs) : null;
+        const res = await GoldenGloatProcess.execute(aCodes, bCodes, {
+            op: this._cpuStep.op,
+            config: this.cfg,
+            engine: null
+        });
+        return res.output;
+    }
+
+    async compute(inputs = {}, batchSize = 1) {
+        const mergedInputs = { ...(this.defaultInputs || {}), ...inputs };
+        if (this.api.runtime && this.api.runtime.device) {
+            const raw = await this.api.compute(this.ref, mergedInputs, batchSize);
+            const targetId = this.ref && this.ref.id ? this.ref.id : this.ref;
+            const limbCount = this.api.builder.options.limbCount || 8;
+            if (raw && raw.fullHeap && raw.heapMap && raw.heapMap.has(targetId) && this.size > limbCount) {
+                const idx = raw.heapMap.get(targetId).heap_index;
+                return raw.fullHeap.slice(idx * limbCount, idx * limbCount + this.size);
+            }
+            let arr = raw;
+            if (raw && raw.data) arr = raw.data;
+            else if (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === 'object') {
+                arr = raw[0].results || raw[0][Object.keys(raw[0])[0]] || raw[0];
+            }
+            const u32 = arr instanceof Uint32Array ? arr : Uint32Array.from(arr);
+            return u32.slice(0, this.size);
+        }
+        return this._evalCpuCodes(mergedInputs);
+    }
+
+    async decode(inputs = {}) {
+        const codes = await this.compute(inputs, 1);
+        return gloatDecodeMatmul(codes, this.cfg);
+    }
+}
+
 if (typeof window !== 'undefined') {
     window.NumerakMathAPI = NumerakMathAPI;
+    window.GloatTensor = GloatTensor;
 }

@@ -107,16 +107,109 @@ fn mwn_phi_pow_q16(x_q16: i32) -> u32 {
     return base_q16 << e;
 }
 
+// Overflow-safe signed 32-bit integer ratio scaling round(x * num / den) for den <= 20465
+fn mwn_scale_ratio_i32(x: i32, num: i32, den: i32) -> i32 {
+    if (x == 0) { return 0; }
+    let sg = select(1, -1, x < 0);
+    let ax = abs(x);
+    let q = ax / den;
+    let r = ax - q * den;
+    return sg * (q * num + (r * num + (den >> 1u)) / den);
+}
+
+// Overflow-safe signed Q16.16 fixed-point multiplication (a_q16 * b_q16) >> 16
+fn mwn_mul_q16_i32(a_q16: i32, b_q16: i32) -> i32 {
+    if (a_q16 == 0 || b_q16 == 0) { return 0; }
+    let sg = select(1, -1, (a_q16 < 0) != (b_q16 < 0));
+    let aa = abs(a_q16);
+    let ab = abs(b_q16);
+    let a_hi = aa >> 16u;
+    let a_lo = aa & 65535;
+    let b_hi = ab >> 16u;
+    let b_lo = ab & 65535;
+    let mag = ((a_hi * b_hi) << 16u) + a_hi * b_lo + a_lo * b_hi + ((a_lo * b_lo + 32768) >> 16u);
+    return sg * mag;
+}
+
+// Signed Q16.16 log_phi(abs_q16 / 65536) via Cayley z = f/(2+f) and Sturmian 10698/7427 & 20465/9848 (< 2 ppm)
+fn mwn_abs_q16_to_log_phi_q16(abs_q16: u32) -> i32 {
+    if (abs_q16 == 0u) { return -0x3fffffff; }
+    let clz = countLeadingZeros(abs_q16);
+    let e2 = 31u - clz;
+    let rem = abs_q16 - (1u << e2);
+    var f_q16: u32 = 0u;
+    if (e2 <= 16u) {
+        f_q16 = rem << (16u - e2);
+    } else {
+        f_q16 = rem >> (e2 - 16u);
+    }
+    let z_q16 = i32((f_q16 << 16u) / (131072u + f_q16));
+    let z2 = (z_q16 * z_q16) >> 16u;
+    let z4 = (z2 * z2) >> 16u;
+    let ln_1p_q16 = (z_q16 * (65536 + (z2 / 3) + (z4 / 5)) + 16384) >> 15u;
+    let oct_phi = mwn_scale_ratio_i32((i32(e2) - 16) << 16u, 10698, 7427);
+    let frac_phi = mwn_scale_ratio_i32(ln_1p_q16, 20465, 9848);
+    return oct_phi + frac_phi;
+}
+
+// Unsigned Q16.16 value round(65536 * phi^(log_phi_q16 / 65536)) via Cayley tanh and Sturmian 7427/10698 (< 2 ppm)
+fn mwn_phi_pow_signed_q16(log_phi_q16: i32) -> u32 {
+    let log2_q16 = mwn_scale_ratio_i32(log_phi_q16, 7427, 10698);
+    var e2: i32 = 0;
+    var f_q16: i32 = 0;
+    if (log2_q16 >= 0) {
+        e2 = log2_q16 >> 16u;
+        f_q16 = log2_q16 & 65535;
+    } else {
+        let neg_mag = -log2_q16;
+        let ceil_oct = (neg_mag + 65535) >> 16u;
+        e2 = -ceil_oct;
+        f_q16 = (ceil_oct << 16u) - neg_mag;
+    }
+    if (e2 < -16) { return 0u; }
+    if (e2 >= 15) { return 0x7fffffffu; }
+    let w_q16 = (f_q16 * 22713 + 32768) >> 16u;
+    let w2 = (w_q16 * w_q16) >> 16u;
+    let w4 = (w2 * w2) >> 16u;
+    let z_q16 = u32(max(0, (w_q16 * (65536 - (w2 / 3) + ((w4 * 2) / 15)) + 32768) >> 16u));
+    let base_q16 = 65536u + (((2u * z_q16) << 16u) / max(1u, 65536u - z_q16));
+    if (e2 >= 0) {
+        return base_q16 << u32(e2);
+    }
+    let rsh = u32(-e2);
+    return (base_q16 + (1u << (rsh - 1u))) >> rsh;
+}
+
 // Maps signed positive offset k = posCode - quarter to Q16.16 log_phi(x)
-// mode: 0u = 'regular' (quantx sub-band), 2u = 'uniform_glog'
-fn mwn_pos_offset_to_log_phi_q16(k: i32, p_bits: u32, mode: u32) -> i32 {
+// mode: 0u = 'regular', 1u = 'super_octave', 2u = 'uniform_glog'
+fn mwn_pos_offset_to_log_phi_q16_ex(k: i32, width: u32, p_bits: u32, mode: u32) -> i32 {
     if (k == 0) { return 0; }
     let sg = select(1, -1, k < 0);
     let ak = u32(abs(k));
-    let p = 1u << p_bits;
     if (mode == 2u || p_bits == 0u) {
+        if (p_bits >= 16u) {
+            return sg * i32(ak >> (p_bits - 16u));
+        }
         return sg * i32((ak << 16u) >> p_bits);
     }
+    if (mode == 1u) {
+        let quarter = mwn_gloat_quarter(width);
+        let super_limit = max(1u, quarter >> 1u);
+        if (ak < super_limit) {
+            return sg * mwn_int_log_phi_q16(ak + 1u);
+        }
+        let base_log = mwn_int_log_phi_q16(super_limit);
+        let super_hi_p = select(p_bits - 1u, 0u, p_bits == 0u);
+        let rem = ak - super_limit + 1u;
+        var rem_q16: i32 = 0;
+        if (super_hi_p >= 16u) {
+            rem_q16 = i32(rem >> (super_hi_p - 16u));
+        } else {
+            rem_q16 = i32((rem << 16u) >> super_hi_p);
+        }
+        return sg * (base_log + rem_q16);
+    }
+    let p = 1u << p_bits;
     let e = ak >> p_bits;
     let m = ak & (p - 1u);
     if (m == 0u) {
@@ -130,21 +223,60 @@ fn mwn_pos_offset_to_log_phi_q16(k: i32, p_bits: u32, mode: u32) -> i32 {
         else { q_r = 51868; }
         return sg * (i32(e << 16u) + q_r);
     }
-    let f_val_q16 = i32((m * 40504u) >> p_bits); // in [0..40504]
-    let log2_v = mwn_log2_1p_q16(f_val_q16);
-    let frac_q16 = log2_v + ((log2_v * 28864) >> 16u); // * 1/log2(phi) = 94400/65536
-    return sg * (i32(e << 16u) + frac_q16);
+    if (p_bits <= 15u) {
+        let f_val_q16 = i32((m * 40504u) >> p_bits);
+        let log2_v = mwn_log2_1p_q16(f_val_q16);
+        let frac_q16 = log2_v + ((log2_v * 28864) >> 16u);
+        return sg * (i32(e << 16u) + frac_q16);
+    }
+    let f_hi_q16 = ((m >> (p_bits - 15u)) * 40504u) >> 15u;
+    let frac_hi_q16 = mwn_abs_q16_to_log_phi_q16(65536u + f_hi_q16);
+    return sg * (i32(e << 16u) + frac_hi_q16);
 }
 
-fn mwn_log_phi_q16_to_pos_offset(log_q16: i32, max_pos_offset: i32, p_bits: u32, mode: u32) -> i32 {
+fn mwn_pos_offset_to_log_phi_q16(k: i32, p_bits: u32, mode: u32) -> i32 {
+    return mwn_pos_offset_to_log_phi_q16_ex(k, 16u, p_bits, mode);
+}
+
+fn mwn_log_phi_q16_to_pos_offset_ex(log_q16: i32, max_pos_offset: i32, width: u32, p_bits: u32, mode: u32) -> i32 {
     if (log_q16 == 0) { return 0; }
     let sg = select(1, -1, log_q16 < 0);
     let alog = abs(log_q16);
     let p = 1u << p_bits;
     var ak: i32 = 0;
     if (mode == 2u || p_bits == 0u) {
-        let shifted = (alog + (1 << (15u - min(15u, p_bits)))) >> (16u - min(16u, p_bits));
-        ak = shifted;
+        if (p_bits <= 16u) {
+            let rsh = 16u - p_bits;
+            let half_add = select(0, 1 << (rsh - 1u), rsh > 0u);
+            ak = (alog + half_add) >> rsh;
+        } else {
+            ak = alog << (p_bits - 16u);
+        }
+    } else if (mode == 1u) {
+        let quarter = mwn_gloat_quarter(width);
+        let super_limit = max(1u, quarter >> 1u);
+        let base_log = mwn_int_log_phi_q16(super_limit);
+        if (alog <= base_log) {
+            let val_q16 = mwn_phi_pow_signed_q16(alog);
+            let n_lo = clamp(val_q16 >> 16u, 1u, super_limit);
+            let n_hi = min(super_limit, n_lo + 1u);
+            let err_lo = abs(alog - mwn_int_log_phi_q16(n_lo));
+            let err_hi = abs(mwn_int_log_phi_q16(n_hi) - alog);
+            let best_n = select(n_hi, n_lo, err_lo <= err_hi);
+            ak = i32(best_n) - 1;
+        } else {
+            let super_hi_p = select(p_bits - 1u, 0u, p_bits == 0u);
+            let rem_log = alog - base_log;
+            var rem_steps: i32 = 0;
+            if (super_hi_p <= 16u) {
+                let rsh = 16u - super_hi_p;
+                let half_add = select(0, 1 << (rsh - 1u), rsh > 0u);
+                rem_steps = (rem_log + half_add) >> rsh;
+            } else {
+                rem_steps = rem_log << (super_hi_p - 16u);
+            }
+            ak = i32(super_limit) - 1 + rem_steps;
+        }
     } else if (p_bits == 2u) {
         let e = alog >> 16u;
         let rem = alog & 65535;
@@ -156,18 +288,31 @@ fn mwn_log_phi_q16_to_pos_offset(log_q16: i32, max_pos_offset: i32, p_bits: u32,
         else { m = 4; }
         ak = (e << 2u) + m;
     } else {
-        // Zero-division exact Golden inverse: (phi^f - 1) / (phi - 1) === (phi^f - 1) * phi!
         let e = alog >> 16u;
         let f_q16 = alog & 65535;
-        let r_m1_q16 = max(0, i32(mwn_phi_pow_q16(f_q16)) - 65536); // in [0..40504]
-        let unit_q16 = r_m1_q16 + ((r_m1_q16 * 40504) >> 16u); // * phi = 1 + 0.618034 in [0..65536]
-        let m_est = ((unit_q16 << min(14u, p_bits)) + 32768) >> 16u;
+        let pow_val = select(mwn_phi_pow_signed_q16(f_q16), mwn_phi_pow_q16(f_q16), p_bits <= 15u);
+        let r_m1_q16 = max(0, i32(pow_val) - 65536);
+        let unit_q16 = r_m1_q16 + ((r_m1_q16 * 40504) >> 16u);
+        var m_est: i32 = 0;
+        if (p_bits <= 14u) {
+            m_est = ((unit_q16 << p_bits) + 32768) >> 16u;
+        } else if (p_bits <= 16u) {
+            let rsh = 16u - p_bits;
+            let half_add = select(0, 1 << (rsh - 1u), rsh > 0u);
+            m_est = (unit_q16 + half_add) >> rsh;
+        } else {
+            m_est = unit_q16 << (p_bits - 16u);
+        }
         ak = (e << p_bits) + clamp(m_est, 0, i32(p));
     }
     return sg * clamp(ak, 0, max_pos_offset);
 }
 
-// Zero-polynomial Golden Gaussian Logarithms Phi_+(Delta) and Phi_-(Delta) in Q16.16!
+fn mwn_log_phi_q16_to_pos_offset(log_q16: i32, max_pos_offset: i32, p_bits: u32, mode: u32) -> i32 {
+    return mwn_log_phi_q16_to_pos_offset_ex(log_q16, max_pos_offset, 16u, p_bits, mode);
+}
+
+// Zero-polynomial Golden Gaussian Logarithms Phi_+(Delta) and Phi_-(Delta) in Q16.16
 // Uses exact integer-octave knot interpolation (Phi_+(1)=+1, Phi_+(2)=1-C=44058, Phi_-(1)=-2, Phi_-(2)=-1, Phi_-(4)=-C=-21478).
 const PHI_PLUS_KNOTS_Q16 = array<i32, 18>(
     94403, 65536, 44058, 28867, 18553, 11761, 7391, 4618, 2875,
@@ -194,7 +339,6 @@ fn mwn_phi_minus_q16(delta_q16: i32) -> i32 {
     let idx = u32(delta_q16 >> 16u);
     if (idx >= 17u) { return 0; }
     if (idx == 0u) {
-        // Sub-octave cancellation Delta in (0, 1): 1 - phi^(-Delta) ~ 1 - 2^(-Delta * log2(phi))
         let y_q16 = (delta_q16 * 45498) >> 16u;
         let pow_q16 = 65536 + mwn_exp2_m1_q16(65536 - y_q16);
         let diff_q16 = u32(max(1, 65536 - (pow_q16 >> 1u)));
@@ -206,12 +350,12 @@ fn mwn_phi_minus_q16(delta_q16: i32) -> i32 {
     return y0 + (((y1 - y0) * frac) >> 16u);
 }
 
-// SWAR 4x ugloat8 / 8x ugloat4 packed reciprocal in a SINGLE 32-bit bitwise NOT (~u)!
+// SWAR 4x ugloat8 / 8x ugloat4 packed reciprocal in a single 32-bit bitwise NOT (~u)
 fn mwn_ugloat_swar_recip(packed_u32: u32) -> u32 {
     return ~packed_u32;
 }
 
-// Subtraction-free Unsigned UGloat addition (only ever calls 1-read mwn_phi_plus_q16!)
+// Subtraction-free Unsigned UGloat addition
 fn mwn_ugloat_add(a: u32, b: u32, width: u32, p_bits: u32) -> u32 {
     let mask = mwn_gloat_mask(width);
     let ua = a & mask;
@@ -246,9 +390,9 @@ fn mwn_gloat_mul(a: u32, b: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
     if (mode == 2u) {
         k_out = clamp(ka + kb, -max_pos, max_pos);
     } else {
-        let la = mwn_pos_offset_to_log_phi_q16(ka, p_bits, mode);
-        let lb = mwn_pos_offset_to_log_phi_q16(kb, p_bits, mode);
-        k_out = mwn_log_phi_q16_to_pos_offset(la + lb, max_pos, p_bits, mode);
+        let la = mwn_pos_offset_to_log_phi_q16_ex(ka, width, p_bits, mode);
+        let lb = mwn_pos_offset_to_log_phi_q16_ex(kb, width, p_bits, mode);
+        k_out = mwn_log_phi_q16_to_pos_offset_ex(la + lb, max_pos, width, p_bits, mode);
     }
     let pos_out = u32(i32(quarter) + k_out);
     return select(pos_out, mwn_gloat_neg(pos_out, width), out_neg);
@@ -277,8 +421,8 @@ fn mwn_gloat_sqrt(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
         let k_half = select(-(((-k) + 1) >> 1u), (k + 1) >> 1u, k >= 0);
         return u32(i32(quarter) + k_half);
     }
-    let l_half = mwn_pos_offset_to_log_phi_q16(k, p_bits, mode) >> 1u;
-    let k_out = mwn_log_phi_q16_to_pos_offset(l_half, max_pos, p_bits, mode);
+    let l_half = mwn_pos_offset_to_log_phi_q16_ex(k, width, p_bits, mode) >> 1u;
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(l_half, max_pos, width, p_bits, mode);
     return u32(i32(quarter) + k_out);
 }
 
@@ -315,15 +459,176 @@ fn mwn_gloat_add(a: u32, b: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
         p_lo = pa;
         out_neg = neg_b;
     }
-    let l_hi = mwn_pos_offset_to_log_phi_q16(i32(p_hi) - i32(quarter), p_bits, mode);
-    let l_lo = mwn_pos_offset_to_log_phi_q16(i32(p_lo) - i32(quarter), p_bits, mode);
+    let l_hi = mwn_pos_offset_to_log_phi_q16_ex(i32(p_hi) - i32(quarter), width, p_bits, mode);
+    let l_lo = mwn_pos_offset_to_log_phi_q16_ex(i32(p_lo) - i32(quarter), width, p_bits, mode);
     let delta = l_hi - l_lo;
     let corr = select(mwn_phi_minus_q16(delta), mwn_phi_plus_q16(delta), neg_a == neg_b);
     let l_out = l_hi + corr;
-    if (l_out <= -(max_pos << 17u)) { return 0u; }
-    let k_out = mwn_log_phi_q16_to_pos_offset(l_out, max_pos, p_bits, mode);
+    if (width < 28u && l_out <= -(max_pos << 17u)) { return 0u; }
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(l_out, max_pos, width, p_bits, mode);
     let pos_out = u32(i32(quarter) + k_out);
     return select(pos_out, mwn_gloat_neg(pos_out, width), out_neg);
+}
+
+fn mwn_gloat_sub(a: u32, b: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    return mwn_gloat_add(a, mwn_gloat_neg(b, width), width, p_bits, mode);
+}
+
+// --- Sturmian Pure-Integer Gloat Logarithms & Exponents (Base phi, Base e, Harmonic, Factorial) ---
+
+const GLOAT_HARMONIC_Q16 = array<i32, 17>(
+    0, 65536, 98304, 120149, 136533, 149641, 160563, 169925, 178117,
+    185399, 191953, 197911, 203372, 208413, 213094, 217463, 221559
+);
+
+const GLOAT_FACT_GLOG_Q16 = array<i32, 13>(
+    -21478, -21478, 72922, 222541, 411340, 630528, 874547,
+    1139560, 1422758, 1721997, 2035585, 2362153, 2700571
+);
+
+fn mwn_q16_linear_to_gloat(val_q16: i32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    if (val_q16 == 0) { return 0u; }
+    let quarter = mwn_gloat_quarter(width);
+    let max_pos = i32(quarter - 1u);
+    let neg = val_q16 < 0;
+    let abs_q16 = u32(abs(val_q16));
+    let log_phi_q16 = mwn_abs_q16_to_log_phi_q16(abs_q16);
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(log_phi_q16, max_pos, width, p_bits, mode);
+    let pos_out = u32(i32(quarter) + k_out);
+    return select(pos_out, mwn_gloat_neg(pos_out, width), neg);
+}
+
+fn mwn_gloat_to_q16_linear(u: u32, width: u32, p_bits: u32, mode: u32) -> i32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let v = u & mask;
+    if (v == 0u || v == half) { return 0; }
+    let neg = (v & half) != 0u;
+    let pv = select(v, mwn_gloat_neg(v, width), neg);
+    let log_phi_q16 = mwn_pos_offset_to_log_phi_q16_ex(i32(pv) - i32(quarter), width, p_bits, mode);
+    let mag_q16 = i32(min(0x7fffffffu, mwn_phi_pow_signed_q16(log_phi_q16)));
+    return select(mag_q16, -mag_q16, neg);
+}
+
+fn mwn_gloat_glog(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let v = u & mask;
+    if (v == 0u || v == half || (v & half) != 0u) { return half; }
+    let log_phi_q16 = mwn_pos_offset_to_log_phi_q16_ex(i32(v) - i32(quarter), width, p_bits, mode);
+    return mwn_q16_linear_to_gloat(log_phi_q16 - 21478, width, p_bits, mode);
+}
+
+fn mwn_gloat_gexp(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let max_pos = i32(quarter - 1u);
+    let v = u & mask;
+    if (v == half) { return half; }
+    let g_q16 = mwn_gloat_to_q16_linear(v, width, p_bits, mode);
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(g_q16 + 21478, max_pos, width, p_bits, mode);
+    return u32(i32(quarter) + k_out);
+}
+
+fn mwn_gloat_elog(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let v = u & mask;
+    if (v == 0u || v == half || (v & half) != 0u) { return half; }
+    let log_phi_q16 = mwn_pos_offset_to_log_phi_q16_ex(i32(v) - i32(quarter), width, p_bits, mode);
+    let ln_q16 = mwn_scale_ratio_i32(log_phi_q16, 9848, 20465);
+    return mwn_q16_linear_to_gloat(ln_q16, width, p_bits, mode);
+}
+
+fn mwn_gloat_eexp(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let max_pos = i32(quarter - 1u);
+    let v = u & mask;
+    if (v == half) { return half; }
+    let y_q16 = mwn_gloat_to_q16_linear(v, width, p_bits, mode);
+    let log_phi_q16 = mwn_scale_ratio_i32(y_q16, 20465, 9848);
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(log_phi_q16, max_pos, width, p_bits, mode);
+    return u32(i32(quarter) + k_out);
+}
+
+fn mwn_gloat_hlog(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let v = u & mask;
+    if (v == 0u) { return 0u; }
+    if (v == half || (v & half) != 0u) { return half; }
+    let x_q16 = mwn_gloat_to_q16_linear(v, width, p_bits, mode);
+    let n_near = (x_q16 + 32768) >> 16u;
+    if (n_near >= 1 && n_near <= 16 && abs(x_q16 - (n_near << 16u)) <= 32) {
+        return mwn_q16_linear_to_gloat(GLOAT_HARMONIC_Q16[u32(n_near)], width, p_bits, mode);
+    }
+    let xp_half = u32(max(32768, x_q16 + 32768));
+    let log_phi_xp = mwn_abs_q16_to_log_phi_q16(xp_half);
+    let xp_s = max(1u, xp_half >> 8u);
+    let denom_sq = min(0x3fffffffu, xp_s * xp_s);
+    let bern_phi_q16 = i32(371904132u / denom_sq);
+    let h_phi_q16 = log_phi_xp + 78611 + bern_phi_q16;
+    let h_q16 = mwn_scale_ratio_i32(h_phi_q16, 9848, 20465);
+    return mwn_q16_linear_to_gloat(h_q16, width, p_bits, mode);
+}
+
+fn mwn_gloat_hexp(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let v = u & mask;
+    if (v == 0u) { return 0u; }
+    if (v == half || (v & half) != 0u) { return half; }
+    let h_q16 = mwn_gloat_to_q16_linear(v, width, p_bits, mode);
+    let exp_phi_q16 = mwn_scale_ratio_i32(h_q16, 20465, 9848) - 78611;
+    let w_q16 = i32(min(0x7fffffffu, mwn_phi_pow_signed_q16(exp_phi_q16)));
+    var corr_q16: i32 = 0;
+    if (w_q16 > 16384) {
+        corr_q16 = 178956971 / w_q16;
+    }
+    let x_q16 = w_q16 - 32768 - corr_q16;
+    if (x_q16 <= 0) { return 0u; }
+    return mwn_q16_linear_to_gloat(x_q16, width, p_bits, mode);
+}
+
+fn mwn_gloat_flog_q16(v: u32, width: u32, p_bits: u32, mode: u32) -> i32 {
+    if (v == 0u) { return -21478; }
+    let quarter = mwn_gloat_quarter(width);
+    let x_q16 = mwn_gloat_to_q16_linear(v, width, p_bits, mode);
+    let n_near = (x_q16 + 32768) >> 16u;
+    if (n_near >= 1 && n_near <= 12 && abs(x_q16 - (n_near << 16u)) <= 32) {
+        return GLOAT_FACT_GLOG_Q16[u32(n_near)];
+    }
+    let log_phi_x = mwn_pos_offset_to_log_phi_q16_ex(i32(v) - i32(quarter), width, p_bits, mode);
+    let term1 = mwn_mul_q16_i32(x_q16 + 32768, log_phi_x);
+    let term2 = mwn_scale_ratio_i32(x_q16, 20465, 9848);
+    let bern_phi = 743808265 / max(64, x_q16);
+    return term1 - term2 + 125152 + bern_phi - 21478;
+}
+
+fn mwn_gloat_flog(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let v = u & mask;
+    if (v == half || (v & half) != 0u) { return half; }
+    return mwn_q16_linear_to_gloat(mwn_gloat_flog_q16(v, width, p_bits, mode), width, p_bits, mode);
+}
+
+fn mwn_gloat_fexp(u: u32, width: u32, p_bits: u32, mode: u32) -> u32 {
+    let mask = mwn_gloat_mask(width);
+    let half = mwn_gloat_half(width);
+    let quarter = mwn_gloat_quarter(width);
+    let max_pos = i32(quarter - 1u);
+    let v = u & mask;
+    if (v == half || (v & half) != 0u) { return half; }
+    let g_ord_q16 = mwn_gloat_flog_q16(v, width, p_bits, mode);
+    let k_out = mwn_log_phi_q16_to_pos_offset_ex(g_ord_q16 + 21478, max_pos, width, p_bits, mode);
+    return u32(i32(quarter) + k_out);
 }
 
 // View-2 4-wide SIMD vec4<u32> Fibonacci-prime tower squaring B_r = L_{2^r} mod (89, 233, 1597, 28657)
@@ -536,10 +841,21 @@ fn mwn_gloat_dispatch_lane(
             // for 1-word per lane, pack r_89 (bits 0..7), r_233 (bits 8..15), r_1597 (bits 16..27)!
             res = (v4.x & 0xffu) | ((v4.y & 0xffu) << 8u) | ((v4.z & 0xfffu) << 16u);
         }
+        case 9u: { res = mwn_ugloat_swar_recip(a); }
         case 10u: { res = mwn_soft_fp16_recip(a); }
         case 11u: { res = mwn_soft_fp16_mul(a, b); }
         case 12u: { res = mwn_soft_fp16_rsqrt(a); }
         case 13u: { res = mwn_soft_fp16_add(a, b); }
+        case 14u: { res = mwn_gloat_sub(a, b, width, p_bits, mode); }
+        case 15u: { res = mwn_gloat_glog(a, width, p_bits, mode); }
+        case 16u: { res = mwn_gloat_gexp(a, width, p_bits, mode); }
+        case 17u: { res = mwn_gloat_elog(a, width, p_bits, mode); }
+        case 18u: { res = mwn_ugloat_add(a, b, width, p_bits); }
+        case 19u: { res = mwn_gloat_eexp(a, width, p_bits, mode); }
+        case 20u: { res = mwn_gloat_hlog(a, width, p_bits, mode); }
+        case 21u: { res = mwn_gloat_hexp(a, width, p_bits, mode); }
+        case 22u: { res = mwn_gloat_flog(a, width, p_bits, mode); }
+        case 23u: { res = mwn_gloat_fexp(a, width, p_bits, mode); }
         default: { res = a; }
     }
     HEAP[out_ptr + lane] = res;
