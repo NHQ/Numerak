@@ -1,7 +1,7 @@
 # Stage-0 R&D Study: Golden Knight's Tour, Dynamic Spirograph Gears & QCSP DSL v3
 
 > [!NOTE]
-> **Living Book Commissioned (`dodecajamma-lingo`):**
+> **Living Book Commissioned:**
 > - **Title:** *Book of Numerak: Golden Knight's Tour, Dynamic Spirograph Gears & QCSP DSL*
 > - **Book Path:** `wip/books_on_numerak/book_of_numerak_knights_tour_spirograph/book_of_numerak_knights_tour_spirograph.lingo.txt`
 > - **Book ID:** `book_1796596198008_b3367f591d` (`3` planned chapters)

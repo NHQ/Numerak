@@ -1,7 +1,7 @@
 # Stage-0 R&D Study: Golden Satisfiability ($\varphi$-SAT) & Asymmetric Fibonacci Search
 
 > [!NOTE]
-> **Living Book Commissioned (`dodecajamma-lingo`):**
+> **Living Book Commissioned:**
 > - **Title:** *Book of Numerak: Golden Satisfiability (phi-SAT) & Asymmetric Fibonacci Search*
 > - **Book Path:** `wip/books_on_numerak/book_of_numerak_golden_satisfiability/book_of_numerak_golden_satisfiability.lingo.txt`
 > - **Book ID:** `book_1796596591724_7461db8158` (`3` planned chapters)
