@@ -711,6 +711,8 @@ export function parseStudioCliArgs(argv = []) {
     trainLatent: false,
     morphStrip: 0,
     diaphanous: 'off',
+    manifolds: 'off',
+    manifoldOpacity: 0.24,
     cutaway: false,
     closeup: false,
     orbit: 0,
@@ -767,6 +769,22 @@ export function parseStudioCliArgs(argv = []) {
           throw new Error(`Invalid --diaphanous "${val}". Expected off, on, or both`);
         }
         parsed.diaphanous = val;
+        break;
+      }
+      case '--manifolds': {
+        const val = tokens[++i];
+        if (!val || !VALID_DIAPHANOUS.includes(val)) {
+          throw new Error(`Invalid --manifolds "${val}". Expected off, on, or both`);
+        }
+        parsed.manifolds = val;
+        break;
+      }
+      case '--manifold-opacity': {
+        const val = Number.parseFloat(tokens[++i]);
+        if (!Number.isFinite(val)) {
+          throw new Error(`Invalid --manifold-opacity value`);
+        }
+        parsed.manifoldOpacity = clamp(val, 0.06, 0.85);
         break;
       }
       case '--cutaway': {
@@ -891,6 +909,8 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
         width: args.width,
         height: args.height,
         cutaway: args.cutaway,
+        manifolds: args.manifolds === 'on' ? 'on' : 'off',
+        manifoldOpacity: args.manifoldOpacity,
         instances
       };
 
@@ -908,11 +928,23 @@ export async function runCrossingBotanicalStudioCli(argv = process.argv.slice(2)
         });
         const opaquePath = path.join(args.outDir, `${stem}_opaque.png`);
         const diaphPath = path.join(args.outDir, `${stem}_diaphanous.png`);
+        const plateFrames = [opaqueRes.rgba, diaphRes.rgba];
+        if (args.manifolds === 'both') {
+          const manRes = await renderer.render(scene, camera, {
+            ...commonOpts,
+            diaphanous: 'off',
+            manifolds: 'on'
+          });
+          const manPath = path.join(args.outDir, `${stem}_manifolds.png`);
+          fs.writeFileSync(manPath, encodePngRgba(manRes.rgba, args.width, args.height));
+          writtenFiles.push(manPath);
+          plateFrames.push(manRes.rgba);
+        }
         const plate = composeComparePlateRgba(
-          [opaqueRes.rgba, diaphRes.rgba],
+          plateFrames,
           args.width,
           args.height,
-          2
+          plateFrames.length
         );
         const platePath = path.join(args.outDir, `${stem}_diaphanous_compare.png`);
 

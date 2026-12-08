@@ -149,7 +149,27 @@ fn evalFourChamberField(fa: f32, fb: f32, chamberKind: i32, softTau: f32) -> f32
   return smaxTau(fa, -fb, softTau);
 }
 
-fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f32) -> f32 {
+struct NodeToriEval {
+  fa: f32,
+  fb: f32,
+  uTwX: f32,
+  uTwZ: f32,
+  uNY: f32,
+  uBX: f32,
+  uBY: f32,
+  uBZ: f32,
+};
+
+struct ManifoldEval {
+  absDist: f32,
+  signedDist: f32,
+  nodeIdx: u32,
+  instIdx: u32,
+  shellType: u32,
+  gridTerm: f32,
+};
+
+fn evalNodeTori(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>) -> NodeToriEval {
   let centerA: vec3<f32> = node.centerA_R.xyz;
   let majorRA: f32 = node.centerA_R.w;
   let qA: vec4<f32> = normalizeQuat(node.quatA);
@@ -163,15 +183,9 @@ fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f
   let qB: vec4<f32> = normalizeQuat(node.quatB);
   let minorRB: f32 = max(node.radiiB.x, 1e-6);
   let poloidalBB: f32 = max(node.radiiB.y, 1e-6);
-  let chamberKind: i32 = i32(round(node.radiiB.z));
-  let softTau: f32 = max(node.radiiB.w, 1e-4);
 
-  let packedMeta: f32 = node.albedoRole.w;
-  let packedInt: i32 = i32(floor(packedMeta + 1e-5));
-  let taperWeight: f32 = clamp(packedMeta - f32(packedInt), 0.0, 0.95);
+  let packedInt: i32 = i32(floor(node.albedoRole.w + 1e-5));
   let roleId: u32 = u32(packedInt & 7);
-  let isSubRoot: bool = (packedInt & 16) != 0;
-  let isAerial: bool = !isSubRoot && ((packedInt & 8) != 0);
 
   let uN: vec3<f32> = quatRotateInv(qA, p - centerA);
   var uTw: vec3<f32> = uN;
@@ -204,24 +218,38 @@ fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f
 
   let fa: f32 = evalTorusLocal(uTw, majorRA, minorRA, poloidalBA, torsionKappaA, cassiniAmp, cassiniPhase, nHarm);
   let fb: f32 = evalTorusLocal(uB, majorRB, minorRB, poloidalBB, 0.0, 0.0, 0.0, 2.0);
+  return NodeToriEval(fa, fb, uTw.x, uTw.z, uN.y, uB.x, uB.y, uB.z);
+}
 
-  var fieldVal: f32 = evalFourChamberField(fa, fb, chamberKind, softTau);
+fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f32) -> f32 {
+  let chamberKind: i32 = i32(round(node.radiiB.z));
+  let softTau: f32 = max(node.radiiB.w, 1e-4);
+
+  let packedMeta: f32 = node.albedoRole.w;
+  let packedInt: i32 = i32(floor(packedMeta + 1e-5));
+  let taperWeight: f32 = clamp(packedMeta - f32(packedInt), 0.0, 0.95);
+  let roleId: u32 = u32(packedInt & 7);
+  let isSubRoot: bool = (packedInt & 16) != 0;
+  let isAerial: bool = !isSubRoot && ((packedInt & 8) != 0);
+
+  let tori: NodeToriEval = evalNodeTori(node, rootOrd, p);
+  var fieldVal: f32 = evalFourChamberField(tori.fa, tori.fb, chamberKind, softTau);
 
   let spanMin: f32 = node.sectorSpan.z;
   let spanMax: f32 = node.sectorSpan.w;
   if (taperWeight > 1e-6) {
     let midY: f32 = 0.5 * (spanMin + spanMax);
     let halfSpan: f32 = max(0.5 * (spanMax - spanMin), 0.05);
-    let sNorm: f32 = (uN.y - midY) / halfSpan;
+    let sNorm: f32 = (tori.uNY - midY) / halfSpan;
     let s2: f32 = sNorm * sNorm;
     fieldVal = fieldVal + taperWeight * (0.035 * s2 + 0.02 * s2 * s2);
   }
 
   let sectorCenterRad: f32 = node.sectorSpan.x;
   let sectorHalfRad: f32 = node.sectorSpan.y;
-  let rhoN: f32 = sqrt(uTw.x * uTw.x + uTw.z * uTw.z + 1e-12);
-  let wAz: f32 = rhoN * cos(sectorHalfRad) - (uTw.x * cos(sectorCenterRad) + uTw.z * sin(sectorCenterRad));
-  let wAx: f32 = smaxTau(spanMin - uN.y, uN.y - spanMax, 0.015);
+  let rhoN: f32 = sqrt(tori.uTwX * tori.uTwX + tori.uTwZ * tori.uTwZ + 1e-12);
+  let wAz: f32 = rhoN * cos(sectorHalfRad) - (tori.uTwX * cos(sectorCenterRad) + tori.uTwZ * sin(sectorCenterRad));
+  let wAx: f32 = smaxTau(spanMin - tori.uNY, tori.uNY - spanMax, 0.015);
 
   fieldVal = smaxTau(smaxTau(fieldVal, wAz, 0.012), wAx, 0.012);
 
@@ -235,10 +263,139 @@ fn evalOrganNodeField(node: OrganNodeGpu, rootOrd: u32, p: vec3<f32>, collarY: f
   return fieldVal;
 }
 
+fn evalManifoldShellNearest(pWorld: vec3<f32>) -> ManifoldEval {
+  let nodeCount: u32 = uScene.dimsCounts.z;
+  let instCount: u32 = max(uScene.dimsCounts.w, 1u);
+
+  var bestAbs: f32 = 1e6;
+  var bestSigned: f32 = 1e6;
+  var bestNode: u32 = 0u;
+  var bestInst: u32 = 0u;
+  var bestType: u32 = 0u;
+  var bestGrid: f32 = 0.0;
+
+  for (var ii: u32 = 0u; ii < instCount; ii = ii + 1u) {
+    var pInst: vec3<f32> = pWorld;
+    var instScale: f32 = 1.0;
+    if (uScene.dimsCounts.w > 0u) {
+      let inst: InstanceXformGpu = uInstances[ii];
+      instScale = max(inst.offsetScale.w, 1e-4);
+      let qInst: vec4<f32> = normalizeQuat(inst.rotorQuat);
+      pInst = quatRotateInv(qInst, (pWorld - inst.offsetScale.xyz) / instScale);
+    }
+
+    var rootOrd: u32 = 0u;
+    for (var ni: u32 = 0u; ni < nodeCount; ni = ni + 1u) {
+      let nd: OrganNodeGpu = uNodes[ni];
+      let packedInt: i32 = i32(floor(nd.albedoRole.w + 1e-5));
+      let roleId: u32 = u32(packedInt & 7);
+      let curRootOrd: u32 = rootOrd;
+      if (roleId == 3u) {
+        rootOrd = rootOrd + 1u;
+      }
+      if (roleId == 6u && nd.centerA_R.w < 0.045) {
+        continue;
+      }
+
+      let tori: NodeToriEval = evalNodeTori(nd, curRootOrd, pInst);
+      let majorRA: f32 = nd.centerA_R.w;
+      if (majorRA >= 0.045) {
+        let absA: f32 = abs(tori.fa) * instScale;
+        if (absA < bestAbs) {
+          let thA: f32 = atan2(tori.uTwZ, tori.uTwX);
+          let rhoA: f32 = sqrt(tori.uTwX * tori.uTwX + tori.uTwZ * tori.uTwZ + 1e-12);
+          let phA: f32 = atan2(tori.uNY, rhoA - majorRA);
+          bestAbs = absA;
+          bestSigned = tori.fa * instScale;
+          bestNode = ni;
+          bestInst = ii;
+          bestType = 0u;
+          bestGrid = max(pow(abs(cos(6.0 * thA)), 26.0), pow(abs(cos(4.0 * phA)), 26.0));
+        }
+      }
+
+      let majorRB: f32 = nd.centerB_R.w;
+      if (majorRB >= 0.045) {
+        let absB: f32 = abs(tori.fb) * instScale;
+        if (absB < bestAbs) {
+          let thB: f32 = atan2(tori.uBZ, tori.uBX);
+          let rhoB: f32 = sqrt(tori.uBX * tori.uBX + tori.uBZ * tori.uBZ + 1e-12);
+          let phB: f32 = atan2(tori.uBY, rhoB - majorRB);
+          bestAbs = absB;
+          bestSigned = tori.fb * instScale;
+          bestNode = ni;
+          bestInst = ii;
+          bestType = 1u;
+          bestGrid = max(pow(abs(cos(6.0 * thB)), 26.0), pow(abs(cos(4.0 * phB)), 26.0));
+        }
+      }
+    }
+  }
+
+  return ManifoldEval(bestAbs, bestSigned, bestNode, bestInst, bestType, bestGrid);
+}
+
+fn evalSingleManifoldSigned(nodeIdx: u32, instIdx: u32, shellType: u32, pWorld: vec3<f32>) -> f32 {
+  var pInst: vec3<f32> = pWorld;
+  var instScale: f32 = 1.0;
+  if (uScene.dimsCounts.w > 0u) {
+    let inst: InstanceXformGpu = uInstances[instIdx];
+    instScale = max(inst.offsetScale.w, 1e-4);
+    let qInst: vec4<f32> = normalizeQuat(inst.rotorQuat);
+    pInst = quatRotateInv(qInst, (pWorld - inst.offsetScale.xyz) / instScale);
+  }
+  var rootOrd: u32 = 0u;
+  for (var ni: u32 = 0u; ni < nodeIdx; ni = ni + 1u) {
+    let ndPre: OrganNodeGpu = uNodes[ni];
+    let rPre: u32 = u32(i32(floor(ndPre.albedoRole.w + 1e-5)) & 7);
+    if (rPre == 3u) {
+      rootOrd = rootOrd + 1u;
+    }
+  }
+  let nd: OrganNodeGpu = uNodes[nodeIdx];
+  let tori: NodeToriEval = evalNodeTori(nd, rootOrd, pInst);
+  let rawD: f32 = select(tori.fb, tori.fa, shellType == 0u);
+  return rawD * instScale;
+}
+
+fn computeManifoldShellNormal(pWorld: vec3<f32>, nodeIdx: u32, instIdx: u32, shellType: u32) -> vec3<f32> {
+  let eps: f32 = 0.0015;
+  let dx: f32 = evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld + vec3<f32>(eps, 0.0, 0.0))
+    - evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld - vec3<f32>(eps, 0.0, 0.0));
+  let dy: f32 = evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld + vec3<f32>(0.0, eps, 0.0))
+    - evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld - vec3<f32>(0.0, eps, 0.0));
+  let dz: f32 = evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld + vec3<f32>(0.0, 0.0, eps))
+    - evalSingleManifoldSigned(nodeIdx, instIdx, shellType, pWorld - vec3<f32>(0.0, 0.0, eps));
+  let g: vec3<f32> = vec3<f32>(dx, dy, dz);
+  let lenSq: f32 = dot(g, g);
+  if (lenSq < 1e-18) {
+    return vec3<f32>(0.0, 1.0, 0.0);
+  }
+  return g * inverseSqrt(lenSq);
+}
+
+fn shadeManifoldShell(rawNrm: vec3<f32>, rayDir: vec3<f32>, shellType: u32, gridTerm: f32, opBase: f32) -> vec4<f32> {
+  let viewDir: vec3<f32> = -rayDir;
+  let ndotvSigned: f32 = dot(rawNrm, viewDir);
+  let nrm: vec3<f32> = rawNrm * select(1.0, -1.0, ndotvSigned < 0.0);
+  let ndotv: f32 = clamp(abs(ndotvSigned), 0.0, 1.0);
+  let fres: f32 = (1.0 - ndotv) * (1.0 - ndotv);
+  let l1: vec3<f32> = vec3<f32>(0.483, 0.765, 0.426);
+  let ndotl: f32 = max(0.0, dot(nrm, l1));
+
+  let baseA: vec3<f32> = mix(vec3<f32>(0.12, 0.78, 0.92), vec3<f32>(0.68, 1.0, 0.98), 0.78 * gridTerm);
+  let baseB: vec3<f32> = mix(vec3<f32>(0.96, 0.48, 0.22), vec3<f32>(1.0, 0.88, 0.52), 0.78 * gridTerm);
+  let tint: vec3<f32> = select(baseB, baseA, shellType == 0u);
+  let surfRgb: vec3<f32> = tint * (0.58 + 0.42 * ndotl) + vec3<f32>(0.26) * fres;
+  let rawA: f32 = clamp(opBase * (0.08 + 0.92 * fres + 0.72 * gridTerm), 0.02, 0.58);
+  let qA: f32 = round(rawA * 255.0) / 255.0;
+  return vec4<f32>(surfRgb, qA);
+}
+
 fn evalSceneNearest(pWorld: vec3<f32>) -> SceneEval {
   let nodeCount: u32 = uScene.dimsCounts.z;
   let instCount: u32 = max(uScene.dimsCounts.w, 1u);
-  let cutawayOn: bool = uScene.renderOpts.y > 0.5;
+  let cutawayOn: bool = (i32(round(uScene.renderOpts.y)) & 1) != 0;
   let collarY: f32 = uScene.renderOpts.z;
 
   var negUnion: f32 = -1e6;
@@ -485,6 +642,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let camFwd: vec3<f32> = uScene.camFwdCut.xyz;
 
   let diaphFlag: f32 = uScene.renderOpts.x;
+  let renderFlagsY: i32 = i32(round(uScene.renderOpts.y));
+  let manifoldsOn: bool = (renderFlagsY & 2) != 0;
+  let manifoldOpBase: f32 = select(0.24, clamp(uScene.camFwdCut.w, 0.06, 0.85), uScene.camFwdCut.w > 0.001);
   let collarY: f32 = uScene.renderOpts.z;
   let soilDensity: f32 = uScene.renderOpts.w;
 
@@ -498,7 +658,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (slab.x > slab.y || nodeCount == 0u) {
     outRgb = applyRhizotronSoil(camPos, rayDir, 0.0, tMax, collarY, soilDensity, bgSky);
-  } else if (diaphFlag < 0.5) {
+  } else if (!manifoldsOn && diaphFlag < 0.5) {
     let hitEps: f32 = 0.0018;
     var tCur: f32 = slab.x;
     let tLimit: f32 = slab.y;
@@ -553,7 +713,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let shaded: vec4<f32> = shadeOrganSurface(hitPos, nrm, rayDir, ndHit.albedoRole.xyz, roleHit, collarY);
       outRgb = applyRhizotronSoil(camPos, rayDir, 0.0, hitT, collarY, soilDensity, shaded.xyz);
     }
-  } else {
+  } else if (!manifoldsOn) {
     let hitEps: f32 = 0.0018;
     var tCur: f32 = slab.x;
     let tLimit: f32 = slab.y;
@@ -608,6 +768,150 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       curRgb = applyRhizotronSoil(camPos, rayDir, hkT, prevSegEnd, collarY, soilDensity, curRgb);
       curRgb = hkAlpha * hkRgb + (1.0 - hkAlpha) * curRgb;
       prevSegEnd = hkT;
+    }
+    outRgb = applyRhizotronSoil(camPos, rayDir, 0.0, prevSegEnd, collarY, soilDensity, curRgb);
+  } else {
+    let hitEps: f32 = 0.0018;
+    let tLimit: f32 = slab.y;
+    var pCount: u32 = 0u;
+    var pTList: array<f32, 4>;
+    var pRgbList: array<vec3<f32>, 4>;
+    var pAlphaList: array<f32, 4>;
+
+    if (diaphFlag < 0.5) {
+      var tCur: f32 = slab.x;
+      var prevT: f32 = tCur;
+      var prevD: f32 = 1.0;
+      for (var sStep: u32 = 0u; sStep < 92u; sStep = sStep + 1u) {
+        if (tCur > tLimit) {
+          break;
+        }
+        let posCur: vec3<f32> = camPos + rayDir * tCur;
+        let evCur: SceneEval = evalSceneNearest(posCur);
+        if (evCur.dist <= hitEps) {
+          var aT: f32 = prevT;
+          var bT: f32 = tCur;
+          var fA: f32 = prevD;
+          var fB: f32 = evCur.dist;
+          for (var rStep: u32 = 0u; rStep < 2u; rStep = rStep + 1u) {
+            let denom: f32 = fB - fA;
+            var midT: f32 = 0.5 * (aT + bT);
+            if (abs(denom) > 1e-9) {
+              midT = clamp(aT - fA * ((bT - aT) / denom), aT, bT);
+            }
+            let mDist: f32 = evalSceneDist(camPos + rayDir * midT);
+            if (mDist > 0.0) {
+              aT = midT;
+              fA = mDist;
+            } else {
+              bT = midT;
+              fB = mDist;
+            }
+          }
+          let hT: f32 = 0.5 * (aT + bT);
+          let hitPos: vec3<f32> = camPos + rayDir * hT;
+          let lastEv: SceneEval = evalSceneNearest(hitPos);
+          let ndHit: OrganNodeGpu = uNodes[lastEv.nodeIdx];
+          let roleHit: u32 = u32(i32(floor(ndHit.albedoRole.w + 1e-5)) & 7);
+          let nrm: vec3<f32> = computeSceneNormal(hitPos);
+          let shaded: vec4<f32> = shadeOrganSurface(hitPos, nrm, rayDir, ndHit.albedoRole.xyz, roleHit, collarY);
+          pTList[0u] = hT;
+          pRgbList[0u] = shaded.xyz;
+          pAlphaList[0u] = 1.0;
+          pCount = 1u;
+          break;
+        }
+        prevT = tCur;
+        prevD = evCur.dist;
+        tCur = tCur + max(0.004, 0.72 * evCur.dist);
+      }
+    } else {
+      var tCur: f32 = slab.x;
+      for (var sStep: u32 = 0u; sStep < 92u; sStep = sStep + 1u) {
+        if (tCur > tLimit || pCount >= 4u) {
+          break;
+        }
+        let posCur: vec3<f32> = camPos + rayDir * tCur;
+        let evCur: SceneEval = evalSceneNearest(posCur);
+        if (evCur.dist <= hitEps) {
+          let ndHit: OrganNodeGpu = uNodes[evCur.nodeIdx];
+          let roleHit: u32 = u32(i32(floor(ndHit.albedoRole.w + 1e-5)) & 7);
+          let nrm: vec3<f32> = computeSceneNormal(posCur);
+          let shaded: vec4<f32> = shadeOrganSurface(posCur, nrm, rayDir, ndHit.albedoRole.xyz, roleHit, collarY);
+          let rimTerm: f32 = (1.0 - shaded.w) * (1.0 - shaded.w);
+          let rawAlpha: f32 = clamp(0.28 + 0.52 * rimTerm, 0.15, 0.85);
+          pTList[pCount] = tCur;
+          pRgbList[pCount] = shaded.xyz;
+          pAlphaList[pCount] = round(rawAlpha * 255.0) / 255.0;
+          pCount = pCount + 1u;
+          tCur = tCur + 0.035;
+          for (var esc: u32 = 0u; esc < 4u; esc = esc + 1u) {
+            if (tCur > tLimit) {
+              break;
+            }
+            if (evalSceneDist(camPos + rayDir * tCur) > 0.0025) {
+              break;
+            }
+            tCur = tCur + 0.016;
+          }
+        } else {
+          tCur = tCur + max(0.004, 0.72 * evCur.dist);
+        }
+      }
+    }
+
+    var mCount: u32 = 0u;
+    var mTList: array<f32, 3>;
+    var mRgbList: array<vec3<f32>, 3>;
+    var mAlphaList: array<f32, 3>;
+    let mMaxT: f32 = select(tLimit, pTList[0u], diaphFlag < 0.5 && pCount > 0u);
+    var tM: f32 = slab.x;
+    for (var mStep: u32 = 0u; mStep < 84u; mStep = mStep + 1u) {
+      if (tM > mMaxT || mCount >= 3u) {
+        break;
+      }
+      let mPos: vec3<f32> = camPos + rayDir * tM;
+      let mEv: ManifoldEval = evalManifoldShellNearest(mPos);
+      if (mEv.absDist <= 0.0055) {
+        let mNrm: vec3<f32> = computeManifoldShellNormal(mPos, mEv.nodeIdx, mEv.instIdx, mEv.shellType);
+        let mShaded: vec4<f32> = shadeManifoldShell(mNrm, rayDir, mEv.shellType, mEv.gridTerm, manifoldOpBase);
+        mTList[mCount] = tM;
+        mRgbList[mCount] = mShaded.xyz;
+        mAlphaList[mCount] = mShaded.w;
+        mCount = mCount + 1u;
+        tM = tM + 0.06;
+      } else {
+        tM = tM + max(0.008, 0.65 * mEv.absDist);
+      }
+    }
+
+    var curRgb: vec3<f32> = bgSky;
+    var prevSegEnd: f32 = tMax;
+    var pRem: u32 = pCount;
+    var mRem: u32 = mCount;
+    for (var kMerge: u32 = 0u; kMerge < 8u; kMerge = kMerge + 1u) {
+      if (pRem == 0u && mRem == 0u) {
+        break;
+      }
+      var pickPlant: bool = false;
+      if (pRem > 0u && mRem == 0u) {
+        pickPlant = true;
+      } else if (pRem > 0u && mRem > 0u) {
+        pickPlant = pTList[pRem - 1u] >= mTList[mRem - 1u];
+      }
+      if (pickPlant) {
+        pRem = pRem - 1u;
+        let hkT: f32 = pTList[pRem];
+        curRgb = applyRhizotronSoil(camPos, rayDir, hkT, prevSegEnd, collarY, soilDensity, curRgb);
+        curRgb = pAlphaList[pRem] * pRgbList[pRem] + (1.0 - pAlphaList[pRem]) * curRgb;
+        prevSegEnd = hkT;
+      } else {
+        mRem = mRem - 1u;
+        let mkT: f32 = mTList[mRem];
+        curRgb = applyRhizotronSoil(camPos, rayDir, mkT, prevSegEnd, collarY, soilDensity, curRgb);
+        curRgb = mAlphaList[mRem] * mRgbList[mRem] + (1.0 - mAlphaList[mRem]) * curRgb;
+        prevSegEnd = mkT;
+      }
     }
     outRgb = applyRhizotronSoil(camPos, rayDir, 0.0, prevSegEnd, collarY, soilDensity, curRgb);
   }
