@@ -52,6 +52,10 @@ import {
     BETA_2_5_SUB252,
     buildFibonacciBandBounds
 } from './GoldenBooleanLogic.js';
+import {
+    QcspSelfTuningController,
+    QCSP_TUNABLE_SOLVER_AXES
+} from './GoldenProcessSpec.js';
 
 export { SUB252_PER_NAT, BETA_2_5_SUB252, buildFibonacciBandBounds };
 export const GOLDEN_QCSP_SOLVER_FORMAT = 'numerak-golden-qcsp-solver-v1';
@@ -132,6 +136,8 @@ export const DEFAULT_QCSP_SOLVER_CONFIG = {
     baseBlendNum: 4,     // Base EMA plasticity 4/16
     maxBlendNum: 10,     // Surprise-gated max EMA plasticity 10/16 on regime shifts
     priorStrength: 4,    // Bayesian shrinkage denominator scale
+    selfTune: true,      // Default-on self-hosted 11-axis QcspSelfTuner meta-optimization
+    tuneEvery: 4,        // Sliding trial window per online meta-solver update
     seed: 1597
 };
 
@@ -1380,7 +1386,8 @@ export class GoldenQCSPHypervisor {
         baseConfig = {},
         solverConfig = {},
         device = null,
-        seed = 1597
+        seed = 1597,
+        metaTuner = null
     }) {
         if (!Array.isArray(axes) || axes.length === 0) {
             throw new Error('GoldenQCSPHypervisor requires a non-empty axes array');
@@ -1412,6 +1419,11 @@ export class GoldenQCSPHypervisor {
         this.baseConfig = { ...baseConfig };
         this.seed = seed >>> 0;
         this.rng = new GoldenIntRNG(this.seed);
+        const callerPinnedAxes = Array.isArray(solverConfig?.pinnedAxes)
+            ? [...solverConfig.pinnedAxes]
+            : Object.keys(solverConfig || {}).filter(
+                (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(solverConfig[k]))
+            );
         this.solverConfig = {
             ...DEFAULT_QCSP_SOLVER_CONFIG,
             ...solverConfig,
@@ -1465,14 +1477,73 @@ export class GoldenQCSPHypervisor {
         this._metaQ = new Int32Array(META_PROFILES.length);
         this._metaPulls = new Int32Array(META_PROFILES.length);
 
+        this.metaTuner = null;
         this.lastReport = null;
         // Compatibility shim for callers reading basic telemetry off `hv.csp`
         this.csp = {
             axes: this.axes,
             autoMuteState: this.axes.map(() => ({ autoMuted: false })),
             _lastInducedPeerCount: 0,
-            getActiveMetaParams: () => ({ ...META_PROFILES[this._metaProfileIdx] })
+            getActiveMetaParams: () => (this.metaTuner
+                ? this.metaTuner.getActiveMetaParams(this)
+                : { ...META_PROFILES[this._metaProfileIdx] })
         };
+        if (metaTuner) {
+            this.attachSelfTuner(metaTuner);
+        } else if (this.solverConfig.selfTune !== false && this.solverConfig.mode !== 'static') {
+            const autoTuner = new QcspSelfTuningController({
+                targetSpec: {
+                    kind: 'process',
+                    axes: this.axes,
+                    constraints: {},
+                    verifiers: [],
+                    collars: [],
+                    invariants: []
+                },
+                pinnedAxes: callerPinnedAxes,
+                pinnedConfig: solverConfig || {},
+                tuneEvery: this.solverConfig.tuneEvery ?? 4,
+                seed: (this.seed ^ 0x5A17) >>> 0
+            });
+            this.attachSelfTuner(autoTuner);
+        }
+    }
+
+    /**
+     * Synchronously updates tunable integer solver dynamics across `solverConfig`,
+     * `cpuSolver.config`, and `gpuSolver.config` without reallocating memory buffers.
+     */
+    applySolverConfigPatch(patch = {}) {
+        if (!patch || typeof patch !== 'object') return this.solverConfig;
+        const tunableKeys = [
+            'wMarginal', 'wRegime', 'wAction', 'wPair', 'wRecourse',
+            'wShear', 'wExplore', 'traceGammaNum', 'baseBlendNum',
+            'maxBlendNum', 'priorStrength', 'maxPairAxes', 'maxShearAxes'
+        ];
+        const clean = {};
+        for (let i = 0; i < tunableKeys.length; i++) {
+            const k = tunableKeys[i];
+            if (patch[k] !== undefined && Number.isFinite(Number(patch[k]))) {
+                clean[k] = Math.trunc(Number(patch[k]));
+            }
+        }
+        if (clean.baseBlendNum !== undefined && clean.maxBlendNum !== undefined && clean.baseBlendNum > clean.maxBlendNum) {
+            clean.baseBlendNum = clean.maxBlendNum;
+        }
+        Object.assign(this.solverConfig, clean);
+        Object.assign(this.cpuSolver.config, clean);
+        if (this.gpuSolver) {
+            Object.assign(this.gpuSolver.config, clean);
+        }
+        return this.solverConfig;
+    }
+
+    attachSelfTuner(metaTuner) {
+        this.metaTuner = metaTuner || null;
+        if (this.metaTuner && typeof this.metaTuner.bindTargetHypervisor === 'function') {
+            this.metaTuner.bindTargetHypervisor(this);
+        }
+        return this;
     }
 
     async attachDevice(device) {
@@ -1480,12 +1551,18 @@ export class GoldenQCSPHypervisor {
         if (this.gpuSolver) this.gpuSolver.destroy();
         this.gpuSolver = new GoldenQCSPSolverWebGPU(device, this.solverConfig, this.table, { shareTable: true });
         await this.gpuSolver.initPipelines();
+        if (this.metaTuner && typeof this.metaTuner.attachDevice === 'function') {
+            await this.metaTuner.attachDevice(device);
+        }
     }
 
     destroy() {
         if (this.gpuSolver) {
             this.gpuSolver.destroy();
             this.gpuSolver = null;
+        }
+        if (this.metaTuner && typeof this.metaTuner.destroy === 'function') {
+            this.metaTuner.destroy();
         }
     }
 
@@ -2105,6 +2182,9 @@ export class GoldenQCSPHypervisor {
     }
 
     _selectMetaProfile() {
+        if (this.metaTuner && typeof this.metaTuner.selectActiveProfile === 'function') {
+            return this.metaTuner.selectActiveProfile(this);
+        }
         // Pure-integer UCB over the 4 self-tuning meta profiles (zero fixed rules)
         let bestIdx = 0;
         let bestScore = -1000000;
@@ -2502,13 +2582,14 @@ export class GoldenQCSPHypervisor {
         const prevAct = tr.prevAction & 7;
         const chs = tr.choices;
         const regOff = L.offChRegime + reg * L.sizeMarginal;
-        const bNum = Math.max(1, Math.min(12, blendNum | 0));
+        const shrinkDen = Math.max(8, 12 + ((this.solverConfig.priorStrength ?? 4) | 0));
+        const bNum = Math.max(1, Math.min(shrinkDen - 2, Math.min(14, blendNum | 0)));
         const encPair = L.extended ? encodePairKey32 : encodePairKey24;
         const encSeq = L.extended ? encodeSeqKey32 : encodeSeqKey24;
         const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
 
         const emaStep = (prev, target, cap = 64) => {
-            const nxt = Math.trunc((prev * (16 - bNum) + target * bNum) / 16);
+            const nxt = Math.trunc((prev * (shrinkDen - bNum) + target * bNum) / shrinkDen);
             return Math.max(-cap, Math.min(cap, nxt)) | 0;
         };
 
@@ -2969,12 +3050,27 @@ export class GoldenQCSPHypervisor {
             this._prevScore = winScore;
         }
 
+        if (this.metaTuner && typeof this.metaTuner.observeWindowStep === 'function') {
+            this.metaTuner.observeWindowStep(this, {
+                entries,
+                batchMax,
+                batchMean,
+                batchImproved,
+                anyCollapsed,
+                incumbentCollapsed,
+                regimeShifted,
+                prevRollingBest
+            });
+        }
+
         if (this.gpuSolver) this.gpuSolver.markTableDirty();
 
         const hashActive = this._activeHashSlots.size;
         this.csp._lastInducedPeerCount = hashActive;
 
-        const activeProfile = META_PROFILES[this._metaProfileIdx] || META_PROFILES[1];
+        const activeProfile = this.metaTuner && typeof this.metaTuner.getActiveMetaParams === 'function'
+            ? this.metaTuner.getActiveMetaParams(this)
+            : (META_PROFILES[this._metaProfileIdx] || META_PROFILES[1]);
         this.lastReport = {
             trialsSeen: this.trialRows.length,
             bestScore: this.bestTrial ? this.bestTrial.primaryScore : 0,
@@ -2988,8 +3084,12 @@ export class GoldenQCSPHypervisor {
             activeMeta: {
                 name: activeProfile.name,
                 exploreRate: activeProfile.wExplore,
-                wRecourse: activeProfile.wRecourse
+                wRecourse: activeProfile.wRecourse,
+                ...(this.metaTuner ? { solverConfig: { ...this.solverConfig } } : {})
             },
+            metaTuner: this.metaTuner && typeof this.metaTuner.getSummary === 'function'
+                ? this.metaTuner.getSummary()
+                : null,
             activeHashEntries: hashActive,
             floraCount: this.floraBank.size,
             layoutMode: this.extended ? 'extended64' : 'compact32'
@@ -3084,6 +3184,10 @@ export class GoldenQCSPHypervisor {
             floraBank: this.getStratifiedFlora(),
             weightBanks: [...this.weightBanks.values()],
             trialRows: this.trialRows.slice(-256),
+            solverConfig: { ...this.solverConfig },
+            metaTunerState: this.metaTuner && typeof this.metaTuner.exportState === 'function'
+                ? this.metaTuner.exportState()
+                : null,
             tables: {
                 marginalEntries,
                 actRegimeEntries,
@@ -3093,19 +3197,35 @@ export class GoldenQCSPHypervisor {
         };
     }
 
-    static fromState(state, { axes, baseConfig = {}, solverConfig = {}, device = null, seed = 1597 }) {
+    static fromState(state, { axes, baseConfig = {}, solverConfig = {}, device = null, seed = 1597, metaTuner = null }) {
         const wantExt = Boolean(
             state?.extended ||
             state?.format === GOLDEN_QCSP_EXT_SOLVER_FORMAT ||
             solverConfig?.extendedCapacity
         );
+        const callerPinnedAxes = Array.isArray(solverConfig?.pinnedAxes)
+            ? [...solverConfig.pinnedAxes]
+            : Object.keys(solverConfig || {}).filter(
+                (k) => QCSP_TUNABLE_SOLVER_AXES.includes(k) && Number.isFinite(Number(solverConfig[k]))
+            );
+        const mergedSolverConfig = {
+            ...(state?.solverConfig || {}),
+            ...solverConfig,
+            pinnedAxes: callerPinnedAxes,
+            extendedCapacity: wantExt
+        };
         const hv = new GoldenQCSPHypervisor({
             axes,
             baseConfig,
-            solverConfig: { ...solverConfig, extendedCapacity: wantExt },
+            solverConfig: mergedSolverConfig,
             device,
-            seed: state?.seed ?? seed
+            seed: state?.seed ?? seed,
+            metaTuner
         });
+        if (hv.metaTuner && state?.metaTunerState && typeof hv.metaTuner.restoreState === 'function') {
+            hv.metaTuner.restoreState(state.metaTunerState);
+        }
+        hv.applySolverConfigPatch(mergedSolverConfig);
         if (
             !state ||
             (state.format !== GOLDEN_QCSP_SOLVER_FORMAT && state.format !== GOLDEN_QCSP_EXT_SOLVER_FORMAT)

@@ -40,7 +40,9 @@ GameStmt        ::= SolverDecl
                   | TransitionDecl
                   | TerminalDecl
 
-SolverDecl      ::= "solver" "{" ( Identifier ":" ( Number | Boolean ) ( "," Identifier ":" ( Number | Boolean ) )* )? "}"
+SolverDecl      ::= "solver" ( "self_tune" | "static" )? ( "{" SolverKVList? "}" )?
+SolverKVList    ::= SolverKV ( "," SolverKV )*
+SolverKV        ::= Identifier ":" ( Number | Boolean | Identifier )
 
 AxisDecl        ::= "axis" Identifier Topology DomainSpec AxisAttr*
 Topology        ::= "linear" | "periodic"
@@ -98,12 +100,57 @@ PhaseDecl       ::= "phase" Identifier ( Identifier "=" Value )*
 - Channel Introspection: `ch('axisName')` (returns discrete channel index `0..C-1`)
 
 ## 4. Verification & Kleene-3 Semantics
-- `forbid_equal`, `forbid_pair`: compiled directly into `-48` exclusions in `GoldenQCSPSolver` Tier-3 hash memory and enforced structurally when `verify csp_collision` is active.
+- `forbid_equal`, `forbid_pair`: compiled directly into `-48` exclusions in `GoldenQCSPSolver` Tier-3 hash memory (`[-55, +55]` $F_{10}$ clamp) and enforced structurally when `verify csp_collision` is active.
 - `invariant <name>: <expr>`: hard state predicate; evaluating to `false` (`0`) yields `REFUTED` (`collapsed: true`, taboo-marked).
 - `collar <name> penalty=<p>: <expr>`: safety margin predicate; evaluating to `false` (`0`) yields `INCONCLUSIVE` (soft score penalty `p`, quarantined from `eliteBank` and `floraBank` promotion).
 - `verify gpu_cpu_parity`: checks bit-exact candidate scoring agreement between `GoldenQCSPSolverWebGPU` and `GoldenQCSPSolverCPU`.
 - `verify attractor_stability(maxDrop=<d>, penalty=<p>)`: probes $\pm 1$ channel perturbations (with $S^1$ wrap on `periodic` axes) and quarantines razor-edge cliffs whose neighbor score drops by more than `maxDrop`.
 
-## 5. Current Scope & Boundaries
-- **Supported natively in DSL:** Finite product lattices up to `64` axes $\times$ `64` channels (`compact32` and `extended64`), continuous `glog` / `range` / `angle` manifolds via telescopic zoom (`runTelescopicProcessGPU`), and multi-turn deterministic/adversarial games over scalar integer state tuples (`state <v> = <init> domain(lo, hi)`) with composite action count $\le 64$.
+## 5. Self-Hosted Meta-Optimization (`QcspSelfTuner` Default-On)
+Self-hosted 11-axis meta-optimization is **enabled by default** across every `process`, `game`, and `GoldenQCSPHypervisor` (`selfTune: true`). Any tunable weights written explicitly in `solver { wShear: 18 }` act as locked pins while all remaining unpinned dynamics axes self-tune online; write `solver static { ... }` (or `selfTune: false`) only when freezing all weights statically:
+
+- **Canonical Self-Hosted Meta-Process (`QCSP_SELF_TUNING_DSL`):** QCSP's own 11 integer scoring and TD($\lambda$) plasticity parameters (`wMarginal`, `wRegime`, `wAction`, `wPair`, `wRecourse`, `wShear`, `wExplore`, `traceGammaNum`, `baseBlendNum`, `maxBlendNum`, `priorStrength`) are codified in `process QcspSelfTuner` (`compact32`, `solver { selfTune: false }` depth-1 termination):
+  ```text
+  process QcspSelfTuner {
+      solver { selfTune: false, wShear: 6, wRecourse: 10, wPair: 12, wExplore: 12, maxPairAxes: 11, maxBatchCandidates: 128 }
+
+      axis wMarginal     linear values(5, 8, 12, 16, 21, 34)
+      axis wRegime       linear values(5, 8, 10, 13, 21)
+      axis wAction       linear values(8, 13, 16, 21, 34)
+      axis wPair         linear values(5, 8, 10, 16, 21, 34)
+      axis wRecourse     linear values(5, 8, 10, 14, 21, 28)
+      axis wShear        linear values(0, 3, 5, 8, 10, 13, 21)
+      axis wExplore      linear values(4, 8, 12, 14, 16, 21, 28, 34)
+      axis traceGammaNum linear values(8, 10, 12, 14)
+      axis baseBlendNum  linear values(2, 3, 4, 6, 8)
+      axis maxBlendNum   linear values(6, 8, 10, 12, 14)
+      axis priorStrength linear values(2, 3, 4, 6, 8)
+
+      invariant plasticity_order: baseBlendNum <= maxBlendNum
+      invariant blend_below_shrink: maxBlendNum < 12 + priorStrength
+      invariant memory_nonzero: wMarginal + wRegime + wPair >= 16
+
+      collar explore_balance penalty=8: wExplore <= 2 * (wMarginal + wPair)
+      collar plasticity_gap penalty=5: maxBlendNum - baseBlendNum >= 2
+      collar recourse_bounded penalty=4: wRecourse <= wMarginal + wRegime + wPair
+
+      let signal_core = wMarginal + wRegime + wPair
+      let balance_prior = 40 - abs(signal_core - 34) - abs(wAction - 16) - abs(wRecourse - 12)
+      let td_prior = 20 - abs(traceGammaNum - 12) - abs(baseBlendNum - 4) - abs(maxBlendNum - 10) - abs(priorStrength - 4)
+      let regime_band = (wExplore >= 21) ? 3 : ((wShear >= 8) ? 2 : ((wPair >= 16) ? 1 : 0))
+      let plast_band = (maxBlendNum >= 11) ? 1 : 0
+
+      term balance_prior
+      term td_prior
+      secondary signal_core - wExplore
+      niche regime_band * 10 + plast_band
+
+      verify gpu_cpu_parity
+      phase MetaTune steps=16 requireConfirmed=true
+  }
+  ```
+- **AST-Derived Structural Priors & Partial Pinning:** `deriveStructuralMetaPriors(spec)` inspects the target AST (`periodic` axes, `forbid_equal` / `forbid_pair` / `pair_bias` density, `verify attractor_stability`, `collar` / `invariant` counts, and `game` state-pair conditioning) to seed initial `unary_bias` priors on `QcspSelfTuner`. Any tunable axis explicitly listed in `solver self_tune { wPair: 21 }` is locked to that integer value while the remaining axes self-tune online from sliding-window trial telemetry (`CONFIRMED` rate, best-score gain, TD-surprise calibration, and stagnation escape).
+
+## 6. Current Scope & Boundaries
+- **Supported natively in DSL:** Finite product lattices up to `64` axes $\times$ `64` channels (`compact32` and `extended64`), continuous `glog` / `range` / `angle` manifolds via telescopic zoom (`runTelescopicProcessGPU`), self-hosted meta-optimization (`solver self_tune`), and multi-turn deterministic/adversarial games over scalar integer state tuples (`state <v> = <init> domain(lo, hi)`) with composite action count $\le 64$.
 - **Not yet in DSL (implemented in dedicated engines):** 2D board/grid arrays, connected-component flood-fill / liberty counting, Zobrist Ko history, and $N \times N + 1$ (`82` or `362`) spatial action spaces used by Go (`deep_learning/GoEngineNxN.js`, `deep_learning/GoTiledQCSPWebGPU.js`, `deep_learning/GoEndgameQCSP.js`).

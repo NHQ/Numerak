@@ -39,7 +39,14 @@ import {
     solveGameMinimaxExact,
     GoldenProcessRunner,
     GoldenGameRunner,
-    runTelescopicProcessGPU
+    runTelescopicProcessGPU,
+    evaluateVerificationOracle,
+    QCSP_TUNABLE_SOLVER_AXES,
+    QCSP_SELF_TUNING_DSL,
+    getQcspSelfTunerSpec,
+    deriveStructuralMetaPriors,
+    QcspSelfTuningController,
+    createSelfTuningQcspHypervisor
 } from '../../deep_learning/GoldenProcessSpec.js';
 import {
     createBotanicalMorphogenesisSpec,
@@ -487,6 +494,243 @@ async function main() {
     );
     const symRestrictedReport = validateSpecPositiveCapabilities(symBitmaskSpec, [POSITIVE_CAPABILITIES.CORE_K3]);
     assert.equal(symRestrictedReport.ok, false, 'P8: omitting SYM_BITMASK from allowedCaps must reject bit_xor spec');
+
+    // -------------------------------------------------------------------------
+    // 6. Self-Hosted `QcspSelfTuner` DSL & `solver self_tune` Meta-Optimization
+    // -------------------------------------------------------------------------
+    console.log('=== 6. Self-Hosted QcspSelfTuner DSL & solver self_tune ===');
+
+    const metaSpec = getQcspSelfTunerSpec();
+    assert.equal(typeof QCSP_SELF_TUNING_DSL, 'string');
+    assert.equal(metaSpec.name, 'QcspSelfTuner');
+    assert.equal(metaSpec.axes.length, QCSP_TUNABLE_SOLVER_AXES.length);
+    assert.equal(metaSpec.layoutMode, 'compact32');
+    assert.equal(metaSpec.hasExternalCallbacks, false);
+    assert.equal(metaSpec.solverConfig.selfTune, false, 'Meta-process must terminate self-tuning recursion at depth 1');
+    assert.equal(validateSpecPositiveCapabilities(metaSpec).ok, true);
+
+    // Verify Kleene-3 invariants and collars on QcspSelfTuner directly
+    const validMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 2, 2, 2]; // wMarginal=12,wRegime=10,wAction=16,wPair=16,wRecourse=10,wShear=10,wExplore=14,gamma=12,base=4,max=10,prior=4
+    const validMetaCfg = {
+        wMarginal: 12, wRegime: 10, wAction: 16, wPair: 16, wRecourse: 10,
+        wShear: 10, wExplore: 14, traceGammaNum: 12, baseBlendNum: 4, maxBlendNum: 10, priorStrength: 4
+    };
+    const validMetaCert = evaluateVerificationOracle(
+        metaSpec,
+        validMetaChoices,
+        validMetaCfg,
+        metaSpec.evaluate(validMetaCfg, { choices: validMetaChoices })
+    );
+    assert.equal(validMetaCert.verdict, KLEENE3.CONFIRMED, 'Balanced meta configuration must certify as CONFIRMED');
+
+    const refutedMetaCfg = { ...validMetaCfg, baseBlendNum: 8, maxBlendNum: 6 };
+    const refutedMetaChoices = [2, 2, 2, 3, 2, 4, 3, 2, 4, 0, 2];
+    const refutedMetaCert = evaluateVerificationOracle(
+        metaSpec,
+        refutedMetaChoices,
+        refutedMetaCfg,
+        metaSpec.evaluate(refutedMetaCfg, { choices: refutedMetaChoices })
+    );
+    assert.equal(refutedMetaCert.verdict, KLEENE3.REFUTED, 'Inverted plasticity (baseBlendNum > maxBlendNum) must be REFUTED');
+    assert.equal(refutedMetaCert.collapsed, true);
+
+    const inconcMetaCfg = { ...validMetaCfg, wMarginal: 5, wRegime: 8, wPair: 5, wExplore: 34 };
+    const inconcMetaChoices = [0, 1, 2, 0, 2, 4, 7, 2, 2, 2, 2];
+    const inconcMetaCert = evaluateVerificationOracle(
+        metaSpec,
+        inconcMetaChoices,
+        inconcMetaCfg,
+        metaSpec.evaluate(inconcMetaCfg, { choices: inconcMetaChoices })
+    );
+    assert.equal(inconcMetaCert.verdict, KLEENE3.INCONCLUSIVE, 'Excessive explore_balance collar breach must be INCONCLUSIVE');
+
+    // Run QcspSelfTuner standalone on WebGPU
+    const standaloneMetaRunner = new GoldenProcessRunner(metaSpec, {
+        device,
+        seed: 1597,
+        verifyGpuParityInline: true
+    });
+    await standaloneMetaRunner.initGPU(device);
+    const standaloneMetaSummary = await standaloneMetaRunner.runGPU({ batchSize: 4, targetCount: 96 });
+    standaloneMetaRunner.destroy();
+    assert.equal(standaloneMetaSummary.parityMismatches, 0, 'Zero GPU/CPU mismatches when running QcspSelfTuner on WebGPU');
+    assert.ok(standaloneMetaSummary.stratifiedFlora.length >= 2, 'QcspSelfTuner must populate multiple solver regime niches');
+
+    // Domain CSP using `solver self_tune` with ZERO hand-picked solver weights (plus 1 pinned axis check)
+    const selfTunedPuzzleDSL = `
+        process SelfTunedDihedralPuzzle {
+            solver self_tune { tuneEvery: 3, maxBatchCandidates: 192, wAction: 21 }
+            axis p0     linear   values(0, 1, 2, 3)
+            axis p1     linear   values(0, 1, 2, 3)
+            axis p2     linear   values(0, 1, 2, 3)
+            axis p3     linear   values(0, 1, 2, 3)
+            axis rotorA periodic values(0, 1, 2, 3, 4, 5, 6, 7)
+            axis rotorB periodic values(0, 1, 2, 3, 4, 5, 6, 7)
+
+            forbid_equal p0 p1
+            forbid_equal p0 p2
+            forbid_equal p0 p3
+            forbid_equal p1 p2
+            forbid_equal p1 p3
+            forbid_equal p2 p3
+            forbid_pair  p0 0 p1 1
+
+            invariant ascending_pair: p0 < p1 and p2 > p3
+
+            let perm_term  = 30 - 5 * abs(p0 - 1) - 5 * abs(p1 - 3) - 5 * abs(p2 - 2) - 5 * abs(p3 - 0)
+            let lock_err   = cyc_dist((rotorA + 3) % 8, rotorB, 8)
+            let phase_term = 50 - 12 * lock_err - 6 * cyc_dist(rotorA, 5, 8)
+            let cross_term = (p1 == 3 and rotorB == 0) ? 40 : 10
+
+            term perm_term
+            term phase_term
+            term cross_term
+
+            verify csp_collision
+            verify gpu_cpu_parity
+            phase ExactSolve steps=32 minScore=120 requireConfirmed=true
+        }
+    `;
+    const selfTunedSpec = parseGoldenProcessDSL(selfTunedPuzzleDSL);
+    assert.equal(selfTunedSpec.solverConfig.selfTune, true);
+    assert.deepEqual(selfTunedSpec.pinnedSolverAxes, ['wAction']);
+    const stCap = validateSpecPositiveCapabilities(selfTunedSpec);
+    assert.equal(stCap.ok, true);
+    assert.ok(stCap.required.includes(POSITIVE_CAPABILITIES.SELF_TUNING_META_QCSP));
+
+    const stPriors = deriveStructuralMetaPriors(selfTunedSpec, {
+        pinnedAxes: selfTunedSpec.pinnedSolverAxes,
+        pinnedConfig: selfTunedSpec.solverConfig
+    });
+    assert.equal(stPriors.features.periodicCount, 2);
+    assert.equal(stPriors.features.pairConstraintCount, 7);
+    assert.equal(stPriors.pinnedConfig.wAction, 21);
+
+    const selfTunedRunner = new GoldenProcessRunner(selfTunedSpec, {
+        device,
+        seed: 1597,
+        verifyGpuParityInline: true
+    });
+    await selfTunedRunner.initGPU(device);
+    const selfTunedSummary = await selfTunedRunner.runGPU({ batchSize: 6, targetCount: 192 });
+
+    // Verify lossless exportState / fromState roundtrip of self-tuned hypervisor + metaTuner
+    const exportedSelfTuned = selfTunedRunner.hypervisor.exportState();
+    assert.ok(exportedSelfTuned.metaTunerState, 'exportState must include metaTunerState');
+    const restoredTuner = new QcspSelfTuningController({
+        targetSpec: selfTunedSpec,
+        pinnedAxes: selfTunedSpec.pinnedSolverAxes,
+        pinnedConfig: selfTunedSpec.solverConfig,
+        tuneEvery: 3
+    });
+    const reloadedSelfTuned = GoldenQCSPHypervisor.fromState(
+        JSON.parse(JSON.stringify(exportedSelfTuned)),
+        {
+            axes: selfTunedSpec.axes,
+            baseConfig: selfTunedSpec.baseConfig,
+            solverConfig: selfTunedSpec.solverConfig,
+            metaTuner: restoredTuner
+        }
+    );
+    assert.equal(reloadedSelfTuned.solverConfig.wAction, 21, 'Pinned wAction=21 must remain locked across self-tuning and reload');
+    assert.equal(
+        reloadedSelfTuned.metaTuner.getSummary().checksum,
+        selfTunedSummary.selfTuner.checksum,
+        'Meta-hypervisor table checksum must roundtrip identically'
+    );
+    reloadedSelfTuned.destroy();
+    selfTunedRunner.destroy();
+
+    assert.equal(selfTunedSummary.parityMismatches, 0, 'Zero GPU/CPU parity mismatches across inner and meta QCSP');
+    assert.equal(selfTunedSummary.selfTuner.parityMismatches, 0);
+    assert.ok(selfTunedSummary.selfTuner.parityChecks > 0);
+    assert.ok(selfTunedSummary.selfTuner.metaUpdates >= 8, 'Meta-tuner must execute online window updates');
+    assert.equal(selfTunedSummary.solverConfig.wAction, 21);
+    assert.equal(selfTunedSummary.bestConfirmed.primaryScore, 120, 'Self-tuned QCSP must find exact analytical optimum 120');
+    assert.deepEqual(selfTunedSummary.bestConfirmed.choices, [1, 3, 2, 0, 5, 0]);
+
+    // Default-on `new GoldenQCSPHypervisor({ axes })`, `createSelfTuningQcspHypervisor`, and `solver static` opt-out
+    const defaultHv = new GoldenQCSPHypervisor({
+        axes: selfTunedSpec.axes,
+        solverConfig: { tuneEvery: 2 },
+        seed: 987
+    });
+    assert.equal(defaultHv.solverConfig.selfTune, true, 'GoldenQCSPHypervisor must default to selfTune=true');
+    assert.ok(defaultHv.metaTuner, 'Default GoldenQCSPHypervisor must attach QcspSelfTuningController automatically');
+    for (let step = 0; step < 6; step++) {
+        const prop = defaultHv.propose();
+        defaultHv.recordOutcome(prop, { primaryScore: 50 + step * 4, certVerdict: KLEENE3.CONFIRMED });
+    }
+    assert.ok(defaultHv.metaTuner.getSummary().metaUpdates >= 2);
+    const defaultExport = defaultHv.exportState();
+    const defaultReload = GoldenQCSPHypervisor.fromState(JSON.parse(JSON.stringify(defaultExport)), {
+        axes: selfTunedSpec.axes
+    });
+    assert.equal(defaultReload.metaTuner.getSummary().checksum, defaultHv.metaTuner.getSummary().checksum);
+    defaultReload.destroy();
+    defaultHv.destroy();
+
+    const standaloneHv = createSelfTuningQcspHypervisor({
+        axes: selfTunedSpec.axes,
+        tuneEvery: 2,
+        seed: 987
+    });
+    assert.ok(standaloneHv.metaTuner);
+    standaloneHv.destroy();
+
+    const implicitAutoSpec = parseGoldenProcessDSL(`
+        process ImplicitDefaultAutotune {
+            axis x linear values(1, 2, 3)
+            objective x * 2
+        }
+    `);
+    assert.equal(implicitAutoSpec.solverConfig.selfTune, true, 'Omitting solver block must default to selfTune=true');
+
+    const staticOptOutSpec = parseGoldenProcessDSL(`
+        process ExplicitStaticSolver {
+            solver static { wShear: 6 }
+            axis x linear values(1, 2, 3)
+            objective x * 2
+        }
+    `);
+    assert.equal(staticOptOutSpec.solverConfig.selfTune, false, 'solver static must opt out of self-tuning');
+    const staticRunner = new GoldenProcessRunner(staticOptOutSpec);
+    assert.equal(staticRunner.hypervisor.metaTuner, null);
+    staticRunner.destroy();
+
+    const selfTunedGame = parseGoldenProcessDSL(`
+        game SelfTunedNim {
+            solver { tuneEvery: 12 }
+            state heap = 7 domain(0, 7)
+            max_turns 8
+            opponent optimal
+            axis take linear values(1, 2, 3)
+            let nextHeap = heap - take
+            invariant legal_take: nextHeap >= 0
+            transition heap = nextHeap
+            terminal_win: nextHeap == 0
+        }
+    `);
+    assert.equal(selfTunedGame.solverConfig.selfTune, true, 'Game specs must default to selfTune=true');
+    const stGameRunner = new GoldenGameRunner(selfTunedGame, { device, seed: 1597 });
+    await stGameRunner.initGPU(device);
+    const stGameTrain = await stGameRunner.trainEpisodesGPU({
+        episodes: 96,
+        startStates: [{ heap: 1 }, { heap: 2 }, { heap: 3 }, { heap: 5 }, { heap: 6 }, { heap: 7 }]
+    });
+    const stGreedy7 = await stGameRunner.playGreedyGameGPU({ heap: 7 });
+    const stGreedy6 = await stGameRunner.playGreedyGameGPU({ heap: 6 });
+    stGameRunner.destroy();
+    assert.ok(stGameTrain.selfTuner && stGameTrain.selfTuner.metaUpdates >= 6);
+    assert.equal(stGameTrain.selfTuner.activeConfig.wMarginal, 0, 'Game self-tuner must keep state-unconditioned wMarginal locked at 0');
+    assert.equal(stGreedy7.won, true, 'Self-tuned Nim QCSP must win from N-position heap=7 (7 -> 4)');
+    assert.equal(stGreedy6.won, true, 'Self-tuned Nim QCSP must win from N-position heap=6 (6 -> 4)');
+
+    console.log(
+        `  QcspSelfTuner Default-On (11 axes, flora=${standaloneMetaSummary.stratifiedFlora.length}) | ` +
+        `CSP=120/120 (metaUpdates=${selfTunedSummary.selfTuner.metaUpdates}, metaGPU==CPU mismatches=0) | ` +
+        `SelfTunedNim wins=2/2\n`
+    );
 
     console.log('ALL GOLDEN PROCESS DSL, GAME & ATTRACTOR TESTS PASSED.');
 }
