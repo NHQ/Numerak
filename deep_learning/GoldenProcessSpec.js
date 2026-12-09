@@ -1682,6 +1682,268 @@ export function synthesizeGoldenWarpedLatticeSeeds(spec, { numSeeds = 8, seed = 
 }
 
 /**
+ * Evaluates the Asymmetric Golden Butterfly (`phi : phi^-1` Mobius Wing Split + 3-Harmonic
+ * Golden-Triangle Orbital Spiral Wavepacket) between two normalized axis coordinates `(uA, lamA)`
+ * and `(uB, lamB)` in `(0, 1) x [0, 2*pi)`:
+ *   1. Exact Conformal Mobius Lobe Map: `theta_G = 2 * atan(phi^(chi * asymSkew) * tan(theta / 2))`
+ *      breaks `1 : 1` equator symmetry into `phi : 1` vs `1 : phi` forward/antipodal lobes (`O(3) -> SO(3)`).
+ *   2. Reflattened-Plane Unwind (`unwindU in [0, 1]`): smoothly blends `0` (Min sheet), `0.5`
+ *      (`2 * tan(0.42 * theta_G)` reflattened tangent plane), and `1.0` (`pi - theta_G` inverted Max sheet).
+ *   3. 3-Harmonic Golden-Triangle Spiral Wavepacket (`phi^-1, phi^-2, phi^-3`) across `W` orbital rings.
+ */
+export function evalAsymmetricGoldenButterflyMetric(uA, uB, {
+    lamA = 0.0,
+    lamB = 0.0,
+    unwindU = 0.0,
+    asymSkew = 1.0 / PHI,
+    ringWinding = 5,
+    spiralArmF = 3,
+    ringAmp = 0.04,
+    phaseShift = 0.0,
+    chirality = 1.0,
+    optSign = 1.0
+} = {}) {
+    const zA = Math.max(-1.0, Math.min(1.0, 1.0 - 2.0 * uA));
+    const zB = Math.max(-1.0, Math.min(1.0, 1.0 - 2.0 * uB));
+    const thA = Math.acos(zA);
+    const thB = Math.acos(zB);
+    let dLam = Math.abs(lamB - lamA);
+    if (dLam > Math.PI) dLam = 2.0 * Math.PI - dLam;
+
+    const cosChord = Math.max(
+        -1.0,
+        Math.min(1.0, zA * zB + Math.sin(thA) * Math.sin(thB) * Math.cos(dLam))
+    );
+    const theta = Math.acos(cosChord);
+    const phiGain = Math.pow(PHI, chirality * asymSkew);
+    const thetaGolden = theta >= Math.PI - 1e-9
+        ? Math.PI
+        : 2.0 * Math.atan(phiGain * Math.tan(0.5 * theta));
+
+    let baseMetric;
+    if (Math.abs(unwindU - 0.5) < 0.25) {
+        const wFlat = 1.0 - Math.abs(unwindU - 0.5) / 0.25;
+        const flatSheet = 2.0 * Math.tan(0.42 * thetaGolden);
+        const linBlend = (1.0 - unwindU) * thetaGolden + unwindU * (Math.PI - thetaGolden);
+        baseMetric = (1.0 - wFlat) * linBlend + wFlat * flatSheet;
+    } else {
+        baseMetric = (1.0 - unwindU) * thetaGolden + unwindU * (Math.PI - thetaGolden);
+    }
+
+    let spiralWave = 0.0;
+    if (Math.abs(ringAmp) > 1e-12) {
+        const invPhi = 1.0 / PHI;
+        const meanLat = 0.5 * (zA + zB);
+        const azTerm = chirality * spiralArmF * (dLam + 0.65 * meanLat);
+        const radTerm = ringWinding * thetaGolden;
+        spiralWave = ringAmp * (
+            invPhi * Math.cos(azTerm - radTerm + phaseShift) +
+            (invPhi * invPhi) * Math.cos(PHI * azTerm - PHI * radTerm + PHI * phaseShift) +
+            Math.pow(invPhi, 3) * Math.cos(PHI * PHI * azTerm - PHI * PHI * radTerm - phaseShift)
+        );
+    }
+
+    return {
+        metric: optSign * baseMetric - spiralWave,
+        thetaGolden,
+        baseMetric,
+        spiralWave
+    };
+}
+
+/**
+ * Active Asymmetric Golden Butterfly Witness Warp (`O(P)`):
+ * Warps an incumbent QCSP witness `choices[0..P-1]` onto either the dextro (`chirality = +1`,
+ * `phi^(+s)` lobe dilation) or laevo (`chirality = -1`, `phi^(-s)` antipodal dilation + `pi` phase
+ * shift) butterfly wing modulated by the 3-harmonic Golden-Triangle orbital spiral wavepacket.
+ */
+export function warpChoicesAsymmetricButterfly(spec, choices, {
+    chirality = 1.0,
+    asymSkew = 1.0 / PHI,
+    unwindU = 0.0,
+    ringWinding = 8,
+    spiralArmF = 3,
+    ringAmp = 0.085,
+    phaseShift = chirality < 0 ? Math.PI : 0.0
+} = {}) {
+    const P = spec.axes.length;
+    const invPhi = 1.0 / PHI;
+    const goldenAngle = 2.0 * Math.PI * invPhi * invPhi;
+    const phiGain = Math.pow(PHI, chirality * asymSkew);
+    const out = new Array(P);
+
+    for (let p = 0; p < P; p++) {
+        const ax = spec.axes[p];
+        const C = ax.channels.length;
+        const cur = choices[p] | 0;
+        if (C <= 1 || ax.locked) {
+            out[p] = cur;
+            continue;
+        }
+        const uCur = (cur + 0.5) / C;
+        const zCur = Math.max(-0.9999, Math.min(0.9999, 1.0 - 2.0 * uCur));
+        const theta = Math.acos(zCur);
+        const thetaG = 2.0 * Math.atan(phiGain * Math.tan(0.5 * theta));
+        const thetaUnwound = (1.0 - unwindU) * thetaG + unwindU * (Math.PI - thetaG);
+
+        const rawLam = chirality * goldenAngle * (p + 1);
+        const lam = ((rawLam % (2.0 * Math.PI)) + 2.0 * Math.PI) % (2.0 * Math.PI);
+        const azTerm = chirality * spiralArmF * (lam + 0.65 * zCur);
+        const radTerm = ringWinding * thetaG;
+        const wave = ringAmp * (
+            invPhi * Math.cos(azTerm - radTerm + phaseShift) +
+            (invPhi * invPhi) * Math.cos(PHI * azTerm - PHI * radTerm + PHI * phaseShift) +
+            Math.pow(invPhi, 3) * Math.cos(PHI * PHI * azTerm - PHI * PHI * radTerm - phaseShift)
+        );
+
+        const uMobius = 0.5 * (1.0 - Math.cos(thetaUnwound));
+        let uNext = uMobius + wave;
+        if (ax.topology === 'periodic') {
+            uNext = uNext - Math.floor(uNext);
+        } else {
+            uNext = Math.max(0.0, Math.min(0.999999, uNext));
+        }
+        out[p] = Math.max(0, Math.min(C - 1, Math.floor(uNext * C)));
+    }
+    return out;
+}
+
+/**
+ * Signed Dual-Torus Manifold Negative-Space Concave Relief Snapper (`O(P)`):
+ * Models hard constraint barriers and hot potential ridges as intersecting positive torus walls
+ * (`torusA`, `torusB`) across Golden harmonic bands (`phi^-k`), evaluating both upright convex
+ * spires (`heightPolarity = +1.0`, `NEG_POS`) and inside-out concave craters (`heightPolarity = -0.85`,
+ * `POS_NEG` negative-space crescent pocket) to carve low-energy relief tunnels underneath local barriers.
+ */
+export function snapChoicesConcaveNegativeSpaceRelief(spec, choices, {
+    shell = null,
+    marginalTable = null,
+    offMarginal = 0,
+    maxChannels = 64,
+    forcePolarity = null,
+    edgeHasViolationFn = null
+} = {}) {
+    const P = spec.axes.length;
+    const pShell = shell || buildParastichyInteractionShell(spec);
+    const invPhi = 1.0 / PHI;
+    const harmonicBands = [
+        Math.pow(invPhi, 3),
+        Math.pow(invPhi, 2),
+        invPhi,
+        0.82
+    ];
+    const polarities = forcePolarity !== null ? [forcePolarity] : [-0.85, 1.0];
+    const chambers = [-1.0, 1.0]; // -1 = POS_NEG (inverted dual crescent), +1 = NEG_POS (carved pocket)
+
+    const out = [...choices];
+    const heightPolarities = new Float64Array(P);
+    const reliefEnergies = new Float64Array(P);
+    let concaveCount = 0;
+    let convexCount = 0;
+
+    for (let p = 0; p < P; p++) {
+        const ax = spec.axes[p];
+        const C = ax.channels.length;
+        const cur = out[p] | 0;
+        if (C <= 1 || ax.locked) {
+            heightPolarities[p] = 1.0;
+            continue;
+        }
+
+        const nbrs = pShell.adj[p] || [];
+        let hardDeg = 0;
+        let localFriction = 0;
+        for (let ni = 0; ni < nbrs.length; ni++) {
+            const v = nbrs[ni];
+            const cv = out[v] | 0;
+            if (edgeHasViolationFn && edgeHasViolationFn(p, v, cur, cv)) {
+                hardDeg += 2;
+                localFriction += 1.0;
+            } else if ((cur & 1) === (cv & 1) && Math.abs(cur - cv) <= 1) {
+                localFriction += 0.35;
+            }
+        }
+        const anisotropy = Math.min(1.0, hardDeg / Math.max(1, nbrs.length));
+        const crowding = Math.min(1.0, (nbrs.length + localFriction) / 16.0);
+        // High-anisotropy constrained rails favor stiff convex ridges (+0.75); crowded / frustrated hubs dimple concave (-0.65).
+        const concaveDrive = anisotropy > 0.52 ? 0.75 : (crowding > 0.38 ? -0.65 : -0.35);
+
+        let bestEnergy = Infinity;
+        let bestCh = cur;
+        let bestPol = -0.85;
+
+        for (let pi = 0; pi < polarities.length; pi++) {
+            const sH = polarities[pi];
+            for (let ci = 0; ci < chambers.length; ci++) {
+                const sCarve = chambers[ci];
+                for (let bi = 0; bi < harmonicBands.length; bi++) {
+                    const bandVal = harmonicBands[bi];
+                    // Signed negative-space crescent displacement around incumbent `cur`:
+                    // Carrier torus A encloses radius `rA ~ bandVal`, eccentric carver B shifts by `sCarve * 0.85`,
+                    // and `sH < 0` inverts through the mirror sphere into the inside-out `-0.85` concave pocket.
+                    const pocketOffset = Math.round(
+                        sH * sCarve * Math.max(1, Math.round(bandVal * Math.min(8, C >> 1)))
+                    );
+                    let cand = cur + pocketOffset;
+                    if (ax.topology === 'periodic') {
+                        cand = ((cand % C) + C) % C;
+                    } else {
+                        cand = Math.max(0, Math.min(C - 1, cand));
+                    }
+
+                    let barrierViol = 0;
+                    let sameParityCross = 0;
+                    for (let ni = 0; ni < nbrs.length; ni++) {
+                        const v = nbrs[ni];
+                        const cv = out[v] | 0;
+                        if (edgeHasViolationFn && edgeHasViolationFn(p, v, cand, cv)) {
+                            barrierViol++;
+                        } else if ((cand & 1) === (cv & 1) && ((p < v && cand > cv) || (p > v && cand < cv))) {
+                            sameParityCross++;
+                        }
+                    }
+
+                    // Dual-torus SDF surrogate: inside carrier A (`fA < 0`) and outside carver B (`-fB < 0`)
+                    const dispNorm = Math.abs(cand - cur) / Math.max(1, C - 1);
+                    const fCarrierA = dispNorm - (0.34 + 0.42 * bandVal);
+                    const fCarverB = Math.abs(dispNorm - 0.22 * bandVal) - 0.14 * bandVal;
+                    const fChamber = Math.max(fCarrierA, -fCarverB);
+
+                    const hotWallPenalty = barrierViol * 24.0 + Math.max(0.0, fChamber) * 6.0 + sameParityCross * 0.45;
+                    const coolWellReward = Math.min(0.0, fChamber) * 1.8;
+                    const polarityCoupling = -0.32 * concaveDrive * sH;
+                    const harmonicPrior = 0.24 * Math.abs(bandVal - (anisotropy > 0.55 ? 0.82 : invPhi));
+                    const margBonus = marginalTable
+                        ? -0.08 * marginalTable[offMarginal + p * maxChannels + cand]
+                        : 0.0;
+                    const energy = hotWallPenalty + coolWellReward + polarityCoupling + harmonicPrior + margBonus;
+
+                    if (energy < bestEnergy) {
+                        bestEnergy = energy;
+                        bestCh = cand;
+                        bestPol = sH;
+                    }
+                }
+            }
+        }
+
+        out[p] = bestCh;
+        heightPolarities[p] = bestPol;
+        reliefEnergies[p] = bestEnergy;
+        if (bestPol < 0) concaveCount++;
+        else convexCount++;
+    }
+
+    return {
+        choices: out,
+        heightPolarities,
+        reliefEnergies,
+        concaveCount,
+        convexCount
+    };
+}
+
+/**
  * Exact `O(P)` Cyclic Transfer-Matrix Viterbi Double-Cover Sheet-Portal Optimizer:
  * Solves the exact global minimum-energy two-sheet sequence `sigma[0..P-1] in {+1, -1}^P`
  * across all `2^P` sheet-hopping histories in `4 * P` operations around a closed ring,
@@ -2361,20 +2623,52 @@ export class GoldenProcessRunner {
     }
 
     /**
-     * Exact `O(P)` Cyclic Viterbi Double-Cover Sheet-Portal Optimizer (`S^2_+ #_Gamma S^2_-`):
-     * Maps each movable axis `p` around `baseChoices[p]` to its best `+1` (even-parity overpass)
-     * and `-1` (odd-parity underpass) channel and runs `optimizeChiralPortalSheetSequenceDP`
-     * across all `2^P` sheet-hopping histories in `4 * P` operations to eliminate same-sheet
-     * order-inversion crossovers and hard collisions with even portal parity (`2k` transitions).
+     * Active Asymmetric Golden Butterfly Witness Warp (`O(P)`):
+     * Applies conformal Golden Mobius wing dilation (`tan(theta_G / 2) = phi^(chi * s) * tan(theta / 2)`)
+     * coupled with the 3-harmonic Golden-Triangle orbital spiral wavepacket across movable axes.
      */
-    optimizePortalSheetsDP(choices = null, { portalPenalty = 0.22 } = {}) {
+    warpAsymmetricButterfly(choices = null, opts = {}) {
+        const hv = this.hypervisor;
+        const base = choices ? [...choices] : (hv.bestTrial ? [...hv.bestTrial.choices] : [...hv._curChoices]);
+        return warpChoicesAsymmetricButterfly(this.spec, base, opts);
+    }
+
+    /**
+     * Signed Dual-Torus Manifold Negative-Space Concave Relief Snapper (`O(P)`):
+     * Snaps frustrated / crowded movable axes into cool negative-space crescent pockets (`NEG_POS`
+     * upright `+1.0` vs `POS_NEG` inside-out `-0.85` concave craters) underneath hot barrier ridges.
+     */
+    snapConcaveRelief(choices = null, opts = {}) {
+        const hv = this.hypervisor;
+        const L = hv.layout;
+        const base = choices ? [...choices] : (hv.bestTrial ? [...hv.bestTrial.choices] : [...hv._curChoices]);
+        return snapChoicesConcaveNegativeSpaceRelief(this.spec, base, {
+            shell: this._parastichyShell,
+            marginalTable: hv.table,
+            offMarginal: L.offMarginal,
+            maxChannels: L.maxChannels,
+            edgeHasViolationFn: (u, v, cu, cv) => this._edgeHasHardViolation(u, v, cu, cv),
+            ...opts
+        });
+    }
+
+    /**
+     * Exact `O(P)` Cyclic Viterbi Double-Cover Sheet-Portal Optimizer (`S^2_+ #_Gamma S^2_-`):
+     * Evaluates both the `+1` convex spire sheet and `-1` inside-out concave (`-0.85`) relief sheet
+     * modulated by the Asymmetric Golden Butterfly spiral metric and cool negative-space pocket tunnels,
+     * solving across all `2^P` sheet-hopping histories in `4 * P` operations with even portal parity (`2k`).
+     */
+    optimizePortalSheetsDP(choices = null, { portalPenalty = 0.22, asymSkew = 1.0 / PHI, ringAmp = 0.024 } = {}) {
         const hv = this.hypervisor;
         const P = this.spec.axes.length;
         const base = choices ? [...choices] : (hv.bestTrial ? [...hv.bestTrial.choices] : [...hv._curChoices]);
         const L = hv.layout;
+        const invPhi = 1.0 / PHI;
+        const goldenAngle = 2.0 * Math.PI * invPhi * invPhi;
 
         const plusCh = new Int32Array(P);
         const minusCh = new Int32Array(P);
+        const reliefSnap = this.snapConcaveRelief(base);
 
         for (let p = 0; p < P; p++) {
             const ax = this.spec.axes[p];
@@ -2385,14 +2679,20 @@ export class GoldenProcessRunner {
                 minusCh[p] = cur;
                 continue;
             }
-            const pickParityChannel = (targetParity) => {
-                if ((cur & 1) === targetParity) return cur;
-                let bestC = cur;
+            const pickSheetChannel = (targetParity, preferConcave) => {
+                if (!preferConcave && (cur & 1) === targetParity) return cur;
+                const reliefC = reliefSnap.choices[p] | 0;
+                const cands = [cur - 1, cur + 1, cur - 3, cur + 3];
+                if ((reliefC & 1) === targetParity) cands.unshift(reliefC);
+                if ((cur & 1) === targetParity) cands.push(cur);
+                let bestC = (cur & 1) === targetParity ? cur : Math.max(0, Math.min(C - 1, cur ^ 1));
                 let bestScore = -1e18;
-                for (const cand of [cur - 1, cur + 1, cur - 3, cur + 3]) {
+                for (let ci = 0; ci < cands.length; ci++) {
+                    const cand = cands[ci];
                     if (cand < 0 || cand >= C || (cand & 1) !== targetParity) continue;
                     const marg = hv.table[L.offMarginal + p * L.maxChannels + cand];
-                    const sc = marg - Math.abs(cand - cur) * 2.0;
+                    const reliefBonus = (preferConcave && cand === reliefC && reliefSnap.heightPolarities[p] < 0) ? 1.25 : 0.0;
+                    const sc = marg + reliefBonus - Math.abs(cand - cur) * 2.0;
                     if (sc > bestScore) {
                         bestScore = sc;
                         bestC = cand;
@@ -2400,26 +2700,52 @@ export class GoldenProcessRunner {
                 }
                 return bestC;
             };
-            plusCh[p] = pickParityChannel(0);
-            minusCh[p] = pickParityChannel(1);
+            plusCh[p] = pickSheetChannel(0, false);
+            minusCh[p] = pickSheetChannel(1, true);
         }
 
-        const dpRes = optimizeChiralPortalSheetSequenceDP(P, (u, sigU, v, sigV) => {
+        const evalSheetPairEdge = (u, sigU, v, sigV) => {
             const cu = sigU > 0 ? plusCh[u] : minusCh[u];
             const cv = sigV > 0 ? plusCh[v] : minusCh[v];
+            const Cu = Math.max(1, this.spec.axes[u].channels.length);
+            const Cv = Math.max(1, this.spec.axes[v].channels.length);
             let cost = Math.abs(cu - (base[u] | 0)) * 0.15;
             if (sigU !== sigV) {
                 cost += portalPenalty;
             }
             if (u !== v) {
                 if (this._edgeHasHardViolation(u, v, cu, cv)) {
-                    cost += 1000.0;
+                    cost += 1000.0 + (sigU !== sigV ? 4.0 * portalPenalty : 0.0);
                 } else if (u < v && ((cu & 1) === (cv & 1)) && cu > cv) {
                     cost += 4.0;
                 }
+                const uNorm = (cu + 0.5) / Cu;
+                const vNorm = (cv + 0.5) / Cv;
+                const effChirality = sigU === sigV ? sigU : -1.0;
+                const bfly = evalAsymmetricGoldenButterflyMetric(uNorm, vNorm, {
+                    lamA: (sigU * goldenAngle * (u + 1)) % (2.0 * Math.PI),
+                    lamB: (sigV * goldenAngle * (v + 1)) % (2.0 * Math.PI),
+                    unwindU: 0.0,
+                    asymSkew,
+                    ringWinding: 8,
+                    spiralArmF: 3,
+                    ringAmp,
+                    phaseShift: effChirality < 0 ? Math.PI : 0.0,
+                    chirality: effChirality,
+                    optSign: 0.0
+                });
+                // Cool Negative-Space Pocket Tunnel between concave relief basins
+                const polU = sigU > 0 ? 1.0 : reliefSnap.heightPolarities[u];
+                const polV = sigV > 0 ? 1.0 : reliefSnap.heightPolarities[v];
+                const dLocus = Math.abs(uNorm - vNorm);
+                const sameSignBonus = (polU * polV > 0) ? 1.0 : 0.55;
+                const coolTunnel = ((sigU < 0 || sigV < 0) ? 1.0 : 0.35) * Math.exp(-dLocus / 0.65) * sameSignBonus;
+                cost = Math.max(0.0, (cost + Math.max(-0.06, bfly.metric)) * (1.0 - 0.12 * coolTunnel));
             }
             return cost;
-        });
+        };
+
+        const dpRes = optimizeChiralPortalSheetSequenceDP(P, evalSheetPairEdge);
 
         const nextChoices = new Array(P);
         for (let p = 0; p < P; p++) {
@@ -2435,6 +2761,7 @@ export class GoldenProcessRunner {
             evenPortalParity: dpRes.evenPortalParity,
             plusCount: dpRes.plusCount,
             minusCount: dpRes.minusCount,
+            concaveReliefAxes: reliefSnap.concaveCount,
             crossoverCoherence: coh.coherence,
             opsCount: dpRes.opsCount
         };
@@ -2667,10 +2994,15 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 4. Linear-time `Theta(P)` Viterbi Double-Cover Portal DP & Parastichy Chiral Separation (`> 16` axes)
+            // 4. Linear-time `Theta(P)` Viterbi Double-Cover Portal DP, Concave Relief & Parastichy Chiral Separation (`> 16` axes)
             if (P > 16 && this._parastichyShell.edges.length > 0 && cands.length < maxPool) {
                 const portalDp = this.optimizePortalSheetsDP(anc);
                 pushExtra(portalDp.choices, 2, 'viterbi_portal_dp');
+
+                if (hasConflictAdj || this._stepsSinceBestGain >= 3) {
+                    const relief = this.snapConcaveRelief(anc);
+                    pushExtra(relief.choices, 2, 'concave_relief_pocket');
+                }
 
                 const edges = this._parastichyShell.edges;
                 const prioritized = [];
@@ -2714,8 +3046,24 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 5. High-D Stagnation-Triggered Mirror Unknotting & Enantiomorph Consensus Splice (`P > 16`)
+            // 5. High-D Asymmetric Butterfly Wing Warps, Mirror Unknotting & Enantiomorph Consensus Splice (`P > 16`)
             if (P > 16 && this._stepsSinceBestGain >= 4 && movable.length >= 2 && cands.length < maxPool) {
+                const bflyPlus = this.warpAsymmetricButterfly(anc, {
+                    chirality: 1.0,
+                    asymSkew: 0.42,
+                    ringAmp: 0.065,
+                    phaseShift: (hv.trialRows.length * 0.381966) % (2.0 * Math.PI)
+                });
+                pushExtra(bflyPlus, 2, 'asymmetric_butterfly_plus');
+
+                const bflyMinus = this.warpAsymmetricButterfly(anc, {
+                    chirality: -1.0,
+                    asymSkew: 0.42,
+                    ringAmp: 0.065,
+                    phaseShift: Math.PI + ((hv.trialRows.length * 0.381966) % (2.0 * Math.PI))
+                });
+                pushExtra(bflyMinus, 2, 'asymmetric_butterfly_minus');
+
                 const centerAx = movable[hv.trialRows.length % movable.length];
                 const starMirror = [...anc];
                 starMirror[centerAx] = reflectChannel(centerAx, anc[centerAx]);

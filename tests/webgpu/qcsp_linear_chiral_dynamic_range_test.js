@@ -17,6 +17,9 @@ import {
     computeExactFocalizationRate,
     buildParastichyInteractionShell,
     synthesizeGoldenWarpedLatticeSeeds,
+    evalAsymmetricGoldenButterflyMetric,
+    warpChoicesAsymmetricButterfly,
+    snapChoicesConcaveNegativeSpaceRelief,
     optimizeChiralPortalSheetSequenceDP,
     measureEnantiomorphConsensus,
     parseGoldenProcessDSL,
@@ -287,16 +290,66 @@ async function main() {
         assert.equal(recomb.verdict, KLEENE3.CONFIRMED);
     }
 
+    // -----------------------------------------------------------------------
+    // 6. Asymmetric Golden Butterfly & Signed Concave Negative-Space Relief
+    // -----------------------------------------------------------------------
+    const bflyEqPlus = evalAsymmetricGoldenButterflyMetric(0.0, 0.5, {
+        lamA: 0.0,
+        lamB: 0.0,
+        asymSkew: 1.0,
+        chirality: 1.0,
+        ringAmp: 0.0
+    });
+    const bflyEqMinus = evalAsymmetricGoldenButterflyMetric(0.0, 0.5, {
+        lamA: 0.0,
+        lamB: 0.0,
+        asymSkew: 1.0,
+        chirality: -1.0,
+        ringAmp: 0.0
+    });
+    // At equator `theta = pi / 2`, `2 * atan(phi) + 2 * atan(phi^-1) === pi` (`phi : 1` lobe split)
+    assert.ok(
+        Math.abs((bflyEqPlus.thetaGolden + bflyEqMinus.thetaGolden) - Math.PI) < 1e-12,
+        'Expected dextro + laevo asymmetric butterfly wing angles to partition pi at equator'
+    );
+    assert.ok(
+        bflyEqPlus.thetaGolden > Math.PI * 0.55 && bflyEqMinus.thetaGolden < Math.PI * 0.45,
+        'Expected O(3)->SO(3) asymmetric butterfly wing split (phi : 1 vs 1 : phi)'
+    );
+
+    const warpedPlus = runner48.warpAsymmetricButterfly(scrambled, { chirality: 1.0 });
+    const warpedMinus = runner48.warpAsymmetricButterfly(scrambled, { chirality: -1.0 });
+    assert.equal(warpedPlus.length, 48);
+    assert.notDeepEqual(warpedPlus, warpedMinus, 'Expected +1 and -1 asymmetric butterfly wings to produce distinct chiral states');
+
+    // Colliding / crossed state snapped via Signed Dual-Torus Concave Negative-Space Relief
+    const colliding48 = Array.from({ length: 48 }, (_, p) => ((23 - (p >> 1)) % 24));
+    const relief48 = runner48.snapConcaveRelief(colliding48);
+    assert.ok(relief48.concaveCount > 0, 'Expected crowded frustrated axes to snap into -0.85 concave negative-space pockets');
+    let collidingHard = 0;
+    let reliefHard = 0;
+    for (let i = 0; i < 47; i++) {
+        if (colliding48[i] === colliding48[i + 1]) collidingHard++;
+        if (relief48.choices[i] === relief48.choices[i + 1]) reliefHard++;
+    }
+    assert.ok(
+        collidingHard > 0 && reliefHard === 0,
+        `Expected concave negative-space relief to clear all ${collidingHard} adjacent collisions, got ${reliefHard}`
+    );
+
     runner12.destroy();
     runner48.destroy();
     dynStepRunner.destroy();
     console.log(
-        `[PASS 4/5] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
+        `[PASS 4/6] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
     );
     console.log(
-        `[PASS 5/5] O(P) Viterbi double-cover portal DP matched exact 2^10 optimum (err=${Math.abs(viterbiRing.totalEnergy - exactBest).toExponential(2)}, portals=${portal48.portalCrossings} even, coherence=${(portal48.crossoverCoherence * 100).toFixed(2)}%)`
+        `[PASS 5/6] O(P) Viterbi double-cover portal DP matched exact 2^10 optimum (err=${Math.abs(viterbiRing.totalEnergy - exactBest).toExponential(2)}, portals=${portal48.portalCrossings} even, coherence=${(portal48.crossoverCoherence * 100).toFixed(2)}%)`
     );
-    console.log('ALL QCSP DYNAMIC RANGE, CHIRAL, DOUBLE-COVER PORTAL & LINEAR-TIME UPGRADE TESTS PASSED');
+    console.log(
+        `[PASS 6/6] Asymmetric Golden Butterfly (theta+=${bflyEqPlus.thetaGolden.toFixed(4)}, theta-=${bflyEqMinus.thetaGolden.toFixed(4)}) & Concave Negative-Space Relief (concave=${relief48.concaveCount}/48, collisions ${collidingHard}->${reliefHard}) verified`
+    );
+    console.log('ALL QCSP DYNAMIC RANGE, ASYMMETRIC BUTTERFLY, CONCAVE RELIEF, DOUBLE-COVER PORTAL & LINEAR-TIME TESTS PASSED');
 }
 
 main().catch((err) => {
