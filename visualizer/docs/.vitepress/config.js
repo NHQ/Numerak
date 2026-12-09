@@ -112,6 +112,7 @@ export default defineConfig({
   themeConfig: {
     nav: [
       { text: 'Home', link: '/' },
+      { text: 'Backend SDK', link: '/backend/' },
       { text: 'Guide', link: '/guide/introduction' },
       { text: 'Theory', link: '/theory/index' },
       { text: 'Studies', link: '/studies/index' },

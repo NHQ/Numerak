@@ -47,4 +47,8 @@ npx vite build react-apps/hypervisor-viz --base=/examples/hypervisor-viz-app/ --
 echo "-> Building go-viz"
 npx vite build react-apps/go-viz --base=/examples/go-viz-app/ --outDir ../../docs/public/examples/go-viz-app --emptyOutDir
 
+# Build numerak-site
+echo "-> Building numerak-site"
+npx vite build react-apps/numerak-site --base=/examples/numerak-site-app/ --outDir ../../docs/public/examples/numerak-site-app --emptyOutDir
+
 echo "Done."

@@ -71,7 +71,10 @@ export const SOLVER_IR_CAPABILITIES = Object.freeze({
     STATEWORD_EXACT_CSP: 'stateword_exact_csp',
     GATE_TSEITIN_LOWER: 'gate_tseitin_lower',
     HIERARCHICAL_MODULES: 'hierarchical_modules',
-    LINGO_SEAL_EXPORT: 'lingo_seal_export'
+    LINGO_SEAL_EXPORT: 'lingo_seal_export',
+    FORTRAN_NATIVE_CDCL: 'fortran_native_cdcl',
+    FORTRAN_AST_BRIDGE: 'fortran_ast_bridge',
+    KLEENE3_X_HAZARD_DUALRAIL: 'kleene3_x_hazard_dualrail'
 });
 
 const KNOWN_CAPABILITY_SET = new Set(Object.values(SOLVER_IR_CAPABILITIES));
@@ -1916,6 +1919,9 @@ export async function solveGoldenIR(ir, {
     device = null,
     seed = 1,
     preferParallelGPU = false,
+    preferNativeFortran = false,
+    useFortranDaemon = true,
+    assumptions = null,
     useBandBP = true,
     stratifyPriors = true,
     useVIGReindex = false,
@@ -2273,7 +2279,132 @@ export async function solveGoldenIR(ir, {
         };
     }
 
-    // 4d. Exact Band-CDCL (`phiPlusQ16` EVSIDS + Max-Heap + LBD Clause Deletion + optional VIG)
+    // 4d. Native Pure-Integer Fortran 2018 Band-CDCL (`gfortran -O3`, zero floats)
+    if (backend === 'fortran_cdcl' || (backend === 'auto' && preferNativeFortran)) {
+        const {
+            resolveGfortranCompiler,
+            solveCnfWithFortranBandCDCL
+        } = await import('../engine/fortran/GoldenFortranSatBackend.js');
+        const hasGfortran = Boolean(resolveGfortranCompiler());
+        if (backend === 'fortran_cdcl' && !hasGfortran) {
+            throw new Error("Backend 'fortran_cdcl' requested, but gfortran is not installed");
+        }
+        if (hasGfortran) {
+            let cnfAssumps = null;
+            if (Array.isArray(assumptions) && assumptions.length > 0) {
+                cnfAssumps = [];
+                for (const aRef of assumptions) {
+                    if (typeof aRef === 'number' && Number.isInteger(aRef) && aRef !== 0) {
+                        cnfAssumps.push(aRef);
+                    } else if (typeof aRef === 'string') {
+                        const parsed = parseLitRef(aRef);
+                        if (parsed.isConst) {
+                            if (parsed.value === 0) {
+                                return {
+                                    format: GOLDEN_SOLVER_IR_FORMAT,
+                                    name: ir.name,
+                                    backend: 'fortran_cdcl',
+                                    status: 'UNSAT',
+                                    solved: true,
+                                    exactProof: true,
+                                    verdict: KLEENE3.REFUTED,
+                                    assignment: null,
+                                    telemetry: { reason: 'Contradictory constant assumption', floatOps: 0 },
+                                    wallMs: +(performance.now() - t0).toFixed(3)
+                                };
+                            }
+                        } else {
+                            const vid = lowered.varToId.get(parsed.name);
+                            if (!vid) {
+                                throw new Error(`Unknown assumption variable '${parsed.name}' in solveGoldenIR`);
+                            }
+                            cnfAssumps.push(parsed.neg ? -vid : vid);
+                        }
+                    }
+                }
+            }
+
+            const fRes = await solveCnfWithFortranBandCDCL(instance, {
+                maxConflicts,
+                maxWallMs,
+                seed,
+                useVIGReindex,
+                useDaemon: useFortranDaemon,
+                initialPhase: bp ? bp.hardPolarity : null,
+                assumptions: cnfAssumps
+            });
+
+            if (fRes.status === 'SAT' && fRes.assignment) {
+                const decodedAssign = decodeCnfAssignment(lowered, fRes.assignment);
+                if (Array.isArray(cnfAssumps) && cnfAssumps.length > 0) {
+                    for (const lit of cnfAssumps) {
+                        const av = Math.abs(lit);
+                        const bit = fRes.assignment[av - 1];
+                        if ((lit > 0 && bit !== 1) || (lit < 0 && bit !== 0)) {
+                            return {
+                                format: GOLDEN_SOLVER_IR_FORMAT,
+                                name: ir.name,
+                                backend: 'fortran_cdcl',
+                                status: 'VERIFICATION_FAILED',
+                                solved: false,
+                                verdict: KLEENE3.REFUTED,
+                                assignment: null,
+                                telemetry: { reason: 'Assumption literal mismatch', floatOps: 0 },
+                                wallMs: +(performance.now() - t0).toFixed(3)
+                            };
+                        }
+                    }
+                }
+                return finalizeSatResult(
+                    ir,
+                    'fortran_cdcl',
+                    decodedAssign,
+                    {
+                        cnfVars: instance.numVars,
+                        cnfClauses: instance.clauses.length,
+                        conflicts: fRes.conflicts,
+                        propagations: fRes.propagations,
+                        deletedLearnts: fRes.deletedLearnts ?? 0,
+                        prunedAtBand: fRes.prunedAtBand ?? null,
+                        vigReindexMs: fRes.vigReindexMs ?? 0,
+                        bandBpMs: bp ? bp.wallMs : 0,
+                        floatOps: 0,
+                        nativeElapsedUs: fRes.nativeElapsedUs,
+                        solverWallMs: fRes.wallMs
+                    },
+                    t0
+                );
+            }
+
+            const fUnsat = fRes.status === 'UNSAT';
+            return {
+                format: GOLDEN_SOLVER_IR_FORMAT,
+                name: ir.name,
+                backend: 'fortran_cdcl',
+                status: fRes.status,
+                solved: fUnsat,
+                exactProof: fUnsat,
+                verdict: fUnsat ? KLEENE3.REFUTED : KLEENE3.INCONCLUSIVE,
+                assignment: null,
+                telemetry: {
+                    cnfVars: instance.numVars,
+                    cnfClauses: instance.clauses.length,
+                    conflicts: fRes.conflicts,
+                    propagations: fRes.propagations,
+                    deletedLearnts: fRes.deletedLearnts ?? 0,
+                    prunedAtBand: fRes.prunedAtBand ?? null,
+                    vigReindexMs: fRes.vigReindexMs ?? 0,
+                    bandBpMs: bp ? bp.wallMs : 0,
+                    floatOps: 0,
+                    nativeElapsedUs: fRes.nativeElapsedUs,
+                    solverWallMs: fRes.wallMs
+                },
+                wallMs: +(performance.now() - t0).toFixed(3)
+            };
+        }
+    }
+
+    // 4e. Exact JS Band-CDCL (`phiPlusQ16` EVSIDS + Max-Heap + LBD Clause Deletion + optional VIG)
     const cdcl = solveBandCDCLGloat252(instance, {
         maxConflicts,
         maxWallMs,
