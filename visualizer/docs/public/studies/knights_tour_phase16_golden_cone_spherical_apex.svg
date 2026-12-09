@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="1040" height="580" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1040" height="580" fill="#0b1020" rx="12"/>
+<text x="26" y="33" font-size="15.5" font-weight="700" fill="#f8fafc">Phase 16: Unified 3-DOF Spherical-Apex Oblique Golden Cone Across Levels 1, 2, 3, &amp; 4</text>
+<text x="26" y="53" font-size="11.5" fill="#94a3b8">Concentric Golden Spheres &amp; Harmonic Bands (quantxRungs(21)): 100% Critical 3-SAT, 36/36 3-XOR-SAT, 100% Planar Crossover Coherence, &amp; 0.000%–0.0006% Proof Floors</text>
+<rect x="20" y="70" width="490" height="236" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="93" font-size="13" font-weight="700" fill="#34d399">A. Level 1: Critical Coupled 3-SAT (Ops ~ M^0.913, WallMs ~ M^0.691)</text>
+<text x="34" y="110" font-size="10.5" fill="#94a3b8">Escapes Phase 14 V=5 (20/21) &amp; V=8 (32/34) parity traps + Unplanted α=4.30</text>
+<text x="34" y="132" font-size="10.6" fill="#e2e8f0">3-Var 6-Clause Coupled SAT</text>
+<text x="322" y="132" font-size="10.2" fill="#94a3b8">P14: 6/6</text>
+<text x="392" y="132" font-size="10.6" font-weight="700" fill="#10b981">Cone: 6/6 (1.2ms)</text>
+<text x="34" y="165" font-size="10.6" fill="#e2e8f0">5-Var 21-Clause Critical (Phase14: 20/21)</text>
+<text x="322" y="165" font-size="10.2" fill="#94a3b8">P14: 20/21</text>
+<text x="392" y="165" font-size="10.6" font-weight="700" fill="#10b981">Cone: 21/21 (2.6ms)</text>
+<text x="34" y="198" font-size="10.6" fill="#e2e8f0">8-Var 34-Clause Critical (Phase14: 32/34)</text>
+<text x="322" y="198" font-size="10.2" fill="#94a3b8">P14: 32/34</text>
+<text x="392" y="198" font-size="10.6" font-weight="700" fill="#10b981">Cone: 34/34 (3.9ms)</text>
+<text x="34" y="231" font-size="10.6" fill="#e2e8f0">12-Var 51-Clause Critical (α=4.25)</text>
+<text x="322" y="231" font-size="10.2" fill="#94a3b8">P14: 51/51</text>
+<text x="392" y="231" font-size="10.6" font-weight="700" fill="#10b981">Cone: 51/51 (16.7ms)</text>
+<text x="34" y="264" font-size="10.6" fill="#e2e8f0">10-Var 43-Clause UNPLANTED Critical (α=4.30)</text>
+<text x="322" y="264" font-size="10.2" fill="#94a3b8">P14: N/A</text>
+<text x="392" y="264" font-size="10.6" font-weight="700" fill="#10b981">Cone: 43/43 (8.9ms)</text>
+<rect x="526" y="70" width="494" height="236" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="540" y="93" font-size="13" font-weight="700" fill="#38bdf8">B. Level 2: Coupled 3-XOR-SAT 36/36 SAT (Ops ~ M^0.982, WallMs ~ M^0.986)</text>
+<text x="540" y="110" font-size="10.5" fill="#94a3b8">Intrinsic 4-saddle tetrahedral parity cells + 3-DOF S² spinor up to M=12,880</text>
+<text x="540" y="130" font-size="10.5" fill="#e2e8f0">6-Var 6-XOR Coupled Cycle (SAT) (M=1176)</text>
+<text x="815" y="130" font-size="10.2" fill="#94a3b8">P15: 8/8</text>
+<text x="882" y="130" font-size="10.6" font-weight="700" fill="#34d399">Cone: 8/8 (1.8ms)</text>
+<text x="540" y="158" font-size="10.5" fill="#e2e8f0">8-Var 8-XOR Frustrated Ring (SAT) (M=2080)</text>
+<text x="815" y="158" font-size="10.2" fill="#94a3b8">P15: 7/8</text>
+<text x="882" y="158" font-size="10.6" font-weight="700" fill="#34d399">Cone: 8/8 (2ms)</text>
+<text x="540" y="186" font-size="10.5" fill="#e2e8f0">12-Var 12-XOR Coupled Lattice (SAT) (M=4656)</text>
+<text x="815" y="186" font-size="10.2" fill="#94a3b8">P15: 8/8</text>
+<text x="882" y="186" font-size="10.6" font-weight="700" fill="#34d399">Cone: 8/8 (6.1ms)</text>
+<text x="540" y="214" font-size="10.5" fill="#e2e8f0">16-Var 16-XOR Coupled Lattice (SAT) (M=8256)</text>
+<text x="815" y="214" font-size="10.2" fill="#94a3b8">P15: 4/6</text>
+<text x="882" y="214" font-size="10.6" font-weight="700" fill="#34d399">Cone: 6/6 (12.7ms)</text>
+<text x="540" y="242" font-size="10.5" fill="#e2e8f0">20-Var 20-XOR Coupled Lattice (SAT) (M=12880)</text>
+<text x="815" y="242" font-size="10.2" fill="#94a3b8">P15: NEW</text>
+<text x="882" y="242" font-size="10.6" font-weight="700" fill="#34d399">Cone: 6/6 (14.4ms)</text>
+<text x="540" y="270" font-size="10.5" fill="#e2e8f0">4-Var Contradictory 3-XOR (UNSAT) (M=528)</text>
+<text x="815" y="270" font-size="10.2" fill="#94a3b8">P15: 0/4</text>
+<text x="882" y="270" font-size="10.6" font-weight="700" fill="#f59e0b">Cone: 0/4 (6.7ms)</text>
+<rect x="20" y="320" width="490" height="240" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="343" font-size="13" font-weight="700" fill="#a78bfa">C. Level 3: 3-DOF Spherical-Apex Oblique Golden Cones (30-Pass Budget)</text>
+<text x="34" y="360" font-size="10.5" fill="#94a3b8">Apex moves on concentric Golden Spheres (r_sph, θ, ψ) with zero facet aliasing</text>
+<ellipse cx="102" cy="492" rx="48" ry="16" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.4"/>
+<circle cx="102" cy="422" r="36" fill="none" stroke="#38bdf8" stroke-dasharray="3 3" opacity="0.55"/>
+<circle cx="102" cy="422" r="24" fill="none" stroke="#34d399" stroke-dasharray="2 2" opacity="0.65"/>
+<polygon points="122,404 54,492 150,492" fill="#312e81" opacity="0.55" stroke="#c4b5fd" stroke-width="1.4"/>
+<circle cx="122" cy="404" r="4" fill="#f59e0b"/>
+<text x="102" y="528" font-size="9.5" fill="#c4b5fd" text-anchor="middle">3-DOF Apex on Golden Spheres</text>
+<text x="174" y="388" font-size="10.0" font-weight="600" fill="#cbd5e1">Flat 2D Baseline (Equal 30-Pass Budget)</text>
+<text x="174" y="403" font-size="9.8" fill="#94a3b8">Wire: 89.6% | HK-18: 4/8 (+1.511%) | M64: 5.0077 | M144: 5.3924</text>
+<text x="174" y="430" font-size="10.0" font-weight="600" fill="#cbd5e1">Phase 15 Rigid 3-Sided Golden Pyramid (30-Pass)</text>
+<text x="174" y="445" font-size="9.8" fill="#94a3b8">Wire: 92.5% | HK-18: 6/8 (+0.426%) | M64: 4.9815 | M144: 5.3813</text>
+<text x="174" y="472" font-size="10.0" font-weight="600" fill="#cbd5e1">Phase 15 Rigid 4-Sided Golden Pyramid (30-Pass)</text>
+<text x="174" y="487" font-size="9.8" fill="#94a3b8">Wire: 95.2% | HK-18: 5/8 (+0.467%) | M64: 4.9777 | M144: 5.3623</text>
+<text x="174" y="514" font-size="10.0" font-weight="700" fill="#f8fafc">3-DOF Spherical-Apex Golden Cone (Harmonic Bands)</text>
+<text x="174" y="529" font-size="9.8" fill="#6ee7b7">Wire: 100% | HK-18: 6/8 (+0.168%) | M64: 5.0016 | M144: 5.3771</text>
+<rect x="526" y="320" width="494" height="240" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="540" y="343" font-size="13" font-weight="700" fill="#f59e0b">D. Level 4: Certified Optimality Floors (Harmonic 1-Tree + Subtour Cuts)</text>
+<text x="540" y="360" font-size="10.5" fill="#94a3b8">Rigorous L_floor(z, γ) ≤ L*_opt ≤ L_tour without enumerating M! permutations</text>
+<text x="540" y="388" font-size="10.4" font-weight="600" fill="#e2e8f0">Two Parallel Circles SAT (M=36)</text>
+<text x="540" y="403" font-size="10" fill="#fde68a">Floor=5.7543 ≤ Tour=5.7543 | P15 Gap=0.000% → Cone ProofGap=0% (cuts=0)</text>
+<text x="540" y="431" font-size="10.4" font-weight="600" fill="#e2e8f0">Two Parallel Circles SAT (M=90, Phase15: 0.116%)</text>
+<text x="540" y="446" font-size="10" fill="#fde68a">Floor=5.72124 ≤ Tour=5.72127 | P15 Gap=0.116% → Cone ProofGap=0.0006% (cuts=25)</text>
+<text x="540" y="474" font-size="10.4" font-weight="600" fill="#e2e8f0">Frustrated UNSAT Parity Conflict (M=20, Phase15: 0.037%)</text>
+<text x="540" y="489" font-size="10" fill="#fde68a">Floor=6.51028 ≤ Tour=6.51028 | P15 Gap=0.037% → Cone ProofGap=0% (cuts=9)</text>
+<text x="540" y="517" font-size="10.4" font-weight="600" fill="#e2e8f0">Random Geometric Cloud M=18 (HK-Certified Seed 0)</text>
+<text x="540" y="532" font-size="10" fill="#fde68a">Floor=4.26392 ≤ Tour=4.26392 | P15 Gap=NEW → Cone ProofGap=0% (cuts=0)</text>
+</svg>
