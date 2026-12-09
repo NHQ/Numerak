@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" width="1080" height="620" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1080" height="620" fill="#090e1a" rx="12"/>
+<text x="26" y="33" font-size="14.9" font-weight="700" fill="#f8fafc">Phase 22: Chiral Looking-Glass Mirror &amp; Alice-in-Wonderland Phyral ↔ Chiral Portal Traversals (S²₊ #_Γ S²₋)</text>
+<text x="26" y="53" font-size="11.0" fill="#94a3b8">Orientable Riemann Double-Cover, O(M) 2×2 Viterbi Portal-Sheet DP, Even Topological Winding (2g Portals), &amp; Enantiomorph Consensus (Ops ~ M^0.951)</text>
+<rect x="20" y="70" width="430" height="272" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="93" font-size="12.3" font-weight="700" fill="#34d399">A. Riemann Double-Cover: Phyral (χ=+1) ↔ Chiral (χ=−1)</text>
+<text x="34" y="110" font-size="9.8" fill="#94a3b8">Bumblebee dives through Looking-Glass Portals to unknot crossovers!</text>
+<circle cx="132" cy="216" r="68" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-width="1.6"/>
+<text x="132" y="138" font-size="10.0" font-weight="700" fill="#6ee7b7" text-anchor="middle">Phyral Sheet (χ = +1)</text>
+<path d="M 132,216 m -36,0 a 36,22 0 1,1 72,0 a 24,14 0 1,1 -48,0" fill="none" stroke="#34d399" stroke-width="1.3" stroke-dasharray="3 2"/>
+<line x1="234" y1="124" x2="234" y2="306" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="6 3"/>
+<ellipse cx="234" cy="186" rx="11" ry="20" fill="#0ea5e9" fill-opacity="0.28" stroke="#7dd3fc" stroke-width="1.6"/>
+<ellipse cx="234" cy="248" rx="11" ry="20" fill="#f59e0b" fill-opacity="0.28" stroke="#fde68a" stroke-width="1.6"/>
+<text x="234" y="118" font-size="9.4" font-weight="700" fill="#7dd3fc" text-anchor="middle">Looking-Glass Γ</text>
+<circle cx="336" cy="216" r="68" fill="#312e81" fill-opacity="0.40" stroke="#a78bfa" stroke-width="1.6"/>
+<text x="336" y="138" font-size="10.0" font-weight="700" fill="#c4b5fd" text-anchor="middle">Chiral Mirror (χ = −1)</text>
+<path d="M 336,216 m 36,0 a 36,22 0 1,0 -72,0 a 24,14 0 1,0 48,0" fill="none" stroke="#a78bfa" stroke-width="1.3" stroke-dasharray="3 2"/>
+<path d="M 96,192 C 138,162 194,174 234,186 C 274,198 372,172 372,216 C 372,260 274,236 234,248 C 194,260 138,270 96,240 Z" fill="none" stroke="#fbbf24" stroke-width="2.1"/>
+<circle cx="234" cy="186" r="4.0" fill="#fde68a"/>
+<circle cx="234" cy="248" r="4.0" fill="#fde68a"/>
+<text x="234" y="326" font-size="9.3" fill="#fde68a" text-anchor="middle">Mean 38.0 Even Portal Crossings | 95.0% Invariant Backbone</text>
+<rect x="466" y="70" width="594" height="272" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="480" y="93" font-size="12.3" font-weight="700" fill="#38bdf8">B. Min-TSP: Phyral vs. Chiral vs. Dual Compare vs. Alice Portals (30-Pass)</text>
+<text x="480" y="110" font-size="9.8" fill="#94a3b8">Chiral wins 4/6 &amp; Phyral wins 1/6 on M=144; Alice Portals traverse χ=+1 ↔ −1 dynamically!</text>
+<text x="480" y="138" font-size="10.2" font-weight="600" fill="#cbd5e1">Phyral Only (χ = +1 Right-Handed Sheet, 30-Pass)</text>
+<text x="480" y="154" font-size="9.8" fill="#94a3b8">Wire: 74.4% | HK-18: 7/8 (+0.173%) | M=64: 4.7152 | M=144: 5.2158</text>
+<text x="480" y="188" font-size="10.2" font-weight="600" fill="#cbd5e1">Chiral Mirror Only (χ = −1 Left-Handed Sheet, 30-Pass)</text>
+<text x="480" y="204" font-size="9.8" fill="#94a3b8">Wire: 75.8% | HK-18: 5/8 (+0.658%) | M=64: 4.7148 | M=144: 5.2151</text>
+<text x="480" y="238" font-size="10.2" font-weight="700" fill="#fde68a">Dual Enantiomorph Solve &amp; Compare (15 + 15 = 30-Pass)</text>
+<text x="480" y="254" font-size="9.8" fill="#38bdf8">Wire: 74.4% | HK-18: 7/8 (+0.173%) | M=64: 4.7148 | M=144: 5.2139</text>
+<text x="480" y="288" font-size="10.2" font-weight="700" fill="#f8fafc">Alice Looking-Glass Portal Traversal (χ = +1 ↔ −1, 30-Pass)</text>
+<text x="480" y="304" font-size="9.8" fill="#34d399">Wire: 96.9% | HK-18: 6/8 (+0.241%) | M=64: 4.7152 | M=144: 5.2066</text>
+<rect x="20" y="356" width="1040" height="246" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="381" font-size="12.5" font-weight="700" fill="#f59e0b">C. Max-TSP Longest Path Across Looking-Glass Sheets &amp; Linear O(M) Viterbi Portal Scaling</text>
+<text x="34" y="406" font-size="10.0" font-weight="500" fill="#cbd5e1">Phyral Only (χ = +1 Right-Handed Sheet, 30-Pass)</text>
+<text x="650" y="406" font-size="10.0" font-weight="500" fill="#94a3b8">ExactMax: 7/8 | MaxOpt: 99.9998% | Min→Max: 99.9997%</text>
+<text x="34" y="427" font-size="10.0" font-weight="500" fill="#cbd5e1">Chiral Mirror Only (χ = −1 Left-Handed Sheet, 30-Pass)</text>
+<text x="650" y="427" font-size="10.0" font-weight="500" fill="#94a3b8">ExactMax: 8/8 | MaxOpt: 100% | Min→Max: 100%</text>
+<text x="34" y="448" font-size="10.0" font-weight="700" fill="#fde68a">Dual Enantiomorph Solve &amp; Compare (15 + 15 = 30-Pass)</text>
+<text x="650" y="448" font-size="10.0" font-weight="700" fill="#34d399">ExactMax: 8/8 | MaxOpt: 100% | Min→Max: 100%</text>
+<text x="34" y="469" font-size="10.0" font-weight="700" fill="#fde68a">Alice Looking-Glass Portal Traversal (χ = +1 ↔ −1, 30-Pass)</text>
+<text x="650" y="469" font-size="10.0" font-weight="700" fill="#34d399">ExactMax: 6/8 | MaxOpt: 99.996% | Min→Max: 99.9943%</text>
+<rect x="42" y="548" width="136" height="8" rx="4" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.1" opacity="0.88"/>
+<text x="110" y="542" font-size="9.4" font-weight="700" fill="#e2e8f0" text-anchor="middle">56,426 ops</text>
+<text x="110" y="573" font-size="10.1" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 36 (12 portals)</text>
+<text x="110" y="588" font-size="9.1" fill="#94a3b8" text-anchor="middle">1567 ops/city · 47.85 ms</text>
+<rect x="240" y="545" width="136" height="11" rx="4" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.1" opacity="0.88"/>
+<text x="308" y="539" font-size="9.4" font-weight="700" fill="#e2e8f0" text-anchor="middle">143,185 ops</text>
+<text x="308" y="573" font-size="10.1" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 72 (16 portals)</text>
+<text x="308" y="588" font-size="9.1" fill="#94a3b8" text-anchor="middle">1989 ops/city · 84.12 ms</text>
+<rect x="438" y="537" width="136" height="19" rx="4" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.1" opacity="0.88"/>
+<text x="506" y="531" font-size="9.4" font-weight="700" fill="#e2e8f0" text-anchor="middle">261,990 ops</text>
+<text x="506" y="573" font-size="10.1" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 144 (38 portals)</text>
+<text x="506" y="588" font-size="9.1" fill="#94a3b8" text-anchor="middle">1819 ops/city · 162.28 ms</text>
+<rect x="636" y="517" width="136" height="39" rx="4" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.1" opacity="0.88"/>
+<text x="704" y="511" font-size="9.4" font-weight="700" fill="#e2e8f0" text-anchor="middle">535,454 ops</text>
+<text x="704" y="573" font-size="10.1" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 288 (40 portals)</text>
+<text x="704" y="588" font-size="9.1" fill="#94a3b8" text-anchor="middle">1859 ops/city · 259.52 ms</text>
+<rect x="834" y="498" width="136" height="58" rx="4" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.1" opacity="0.88"/>
+<text x="902" y="492" font-size="9.4" font-weight="700" fill="#e2e8f0" text-anchor="middle">787,591 ops</text>
+<text x="902" y="573" font-size="10.1" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 576 (0 portals)</text>
+<text x="902" y="588" font-size="9.1" fill="#94a3b8" text-anchor="middle">1367 ops/city · 435.91 ms</text>
+</svg>
