@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vitepress dev docs",
     "dev:app": "vite react-apps/network-viz",
+    "dev:site": "vite react-apps/numerak-site",
     "build": "bash react-apps/build-all.sh && vitepress build docs",
     "build:apps": "bash react-apps/build-all.sh",
     "lint": "oxlint",

@@ -1,0 +1,37 @@
+ΣContext Miter_sat_alu_add6_vs_sat_alu_add6_Certificate {
+  format: "numerak-golden-solver-ir-v3"
+  book_ref: "book_of_numerak_golden_satisfiability"
+  author: "Numerak/UpstreamFortranMainline"
+  version: "3.1.0"
+}
+
+ΦProcess Solve_Miter_sat_alu_add6_vs_sat_alu_add6 {
+  backend: "fortran_cdcl"
+  scalar_vars: 237
+  constraints: 228
+  capabilities: ["fortran_ast_bridge", "fortran_native_cdcl", "gate_tseitin_lower"]
+}
+
+ΨAxiom Kleene3_IndependentVerification {
+  rule: "Witnesses are verified directly against original flattened IR constraints; zero false CONFIRMED."
+  status: "UNSAT"
+  verdict: "REFUTED"
+  exact_proof: true
+}
+
+ΘObservation SolverResult_Miter_sat_alu_add6_vs_sat_alu_add6 {
+  status: "UNSAT"
+  verdict: "REFUTED"
+  assignment_sha256: "none"
+}
+
+ΠCodeBlock CanonicalPayloadJson {
+```json
+{"format":"numerak-golden-solver-ir-v3","name":"Miter_sat_alu_add6_vs_sat_alu_add6","capabilities":["fortran_ast_bridge","fortran_native_cdcl","gate_tseitin_lower"],"stats":{"scalarVars":237,"totalConstraints":228,"byVarType":{"bool":237},"byConstraintKind":{"gate":225,"clause":3}},"backend":"fortran_cdcl","status":"UNSAT","verdict":"REFUTED","exactProof":true,"verifiedHardViolations":null,"assignmentDigest":null}
+```
+}
+
+ΨCryptoSeal {
+  algorithm: "SHA-256"
+  digest: "fd6c87476a22e2ec0059b02de1c7a8a6246d8e0b6d559ed9a5fd7024624e01a2"
+}

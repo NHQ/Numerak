@@ -46,11 +46,13 @@ SolverKV        ::= Identifier ":" ( Number | Boolean | Identifier )
 
 AxisDecl        ::= "axis" Identifier Topology DomainSpec AxisAttr*
 Topology        ::= "linear" | "periodic"
-DomainSpec      ::= "values" "(" ValueList ")"
-                  | "range"  "(" Expr "," Expr ( "," Int )? ")"
-                  | "angle"  "(" Expr "," Expr ( "," Int )? ")"
-                  | "glog"   "(" Expr "," Expr ( "," Int )? ")"
-AxisAttr        ::= "role=" Identifier | "band=" Identifier
+DomainSpec      ::= "values"            "(" ValueList ")"
+                  | "range"             "(" Expr "," Expr ( "," Int )? ")"
+                  | "dynamic_range"     "(" Expr "," Expr ( "," Int ( "," Expr "," Expr )? )? ")"
+                  | "int_dynamic_range" "(" Expr "," Expr ( "," Int ( "," Expr "," Expr )? )? ")"
+                  | "angle"             "(" Expr "," Expr ( "," Int )? ")"
+                  | "glog"              "(" Expr "," Expr ( "," Int )? ")"
+AxisAttr        ::= "role=" Identifier | "band=" Identifier | "minSpan=" Number
 
 StateDecl       ::= "state" Identifier "=" Int "domain" "(" Int "," Int ")"
 MaxTurnsDecl    ::= "max_turns" Int
@@ -155,6 +157,11 @@ Self-hosted 12-axis meta-optimization is **enabled by default** across every `pr
   ```
 - **AST-Derived Structural Priors & Partial Pinning:** `deriveStructuralMetaPriors(spec)` inspects the target AST (`periodic` axes, `forbid_equal` / `forbid_pair` / `pair_bias` density, `verify attractor_stability`, `collar` / `invariant` counts, and `game` state-pair conditioning) to seed initial `unary_bias` priors on `QcspSelfTuner`. Any tunable axis explicitly listed in `solver self_tune { wPair: 21 }` is locked to that integer value while the remaining axes self-tune online from sliding-window trial telemetry (`CONFIRMED` rate, best-score gain, TD-surprise calibration, and stagnation escape).
 
-## 6. Current Scope & Boundaries
-- **Supported natively in DSL:** Finite product lattices up to `64` axes $\times$ `64` channels (`compact32` and `extended64`), continuous `glog` / `range` / `angle` manifolds via telescopic zoom (`runTelescopicProcessGPU`), self-hosted meta-optimization (`solver self_tune`), and multi-turn deterministic/adversarial games over scalar integer state tuples (`state <v> = <init> domain(lo, hi)`) with composite action count $\le 64$.
+## 6. Dynamic Ranges & Linear-Time Geometric Primitives
+- **Adaptive Dynamic Ranges (`dynamic_range` / `int_dynamic_range`):** `axis x linear dynamic_range(lo, hi, C[, minFloor, maxCeil]) minSpan=s` maintains fixed channel cardinality `C` (zero WebGPU pipeline recompilation) while adapting `[lo, hi]` online in place. When boundary probes dominate (`ch <= 1` or `ch >= C - 2`), the window slides outward and expands by $\varphi$; when an interior witness dominates both rims, the window focalizes inward at Theorem 1's exact scale-stationary contraction rate $\nu^*(C) = \frac{\ln \varphi}{\ln(C/(C-2))}$ (`((C - 2)/C)^{\nu^*} = \varphi^{-1}`).
+- **Linear-Time $\Theta(P)$ Parastichy Chiral Separation & Unknotting:** `buildParastichyInteractionShell(spec)` constructs a bounded-degree ($\le 16$) $\Theta(P)$ interaction shell over `1..64` axes combining explicit constraints with Fibonacci parastichy hops $(p \pm F_k) \bmod P$, enabling zero-pass Golden-Weyl + phase/concavity-inverted seeding (`synthesizeGoldenWarpedLatticeSeeds`), chiral overpass/underpass separation, and mirror-handedness unknotting (`measureCrossoverCoherence`).
+- **$\Theta(P)$ Optimality Certificates & $\mathcal{O}(1)$ Incremental Perturbations:** `runner.certifyOptimalityFloor()` computes a linear-time sparse parastichy star-relaxation bound alongside Kleene-3 oracle verification and crossover coherence, while `runner.stepIncrementalPerturbation({ axis, newChannel, newValue })` updates and repairs only the bounded local parastichy star in $\mathcal{O}(1)$ operations independent of `P`.
+
+## 7. Current Scope & Boundaries
+- **Supported natively in DSL:** Finite product lattices up to `64` axes $\times$ `64` channels (`compact32` and `extended64`), adaptive `dynamic_range` / `int_dynamic_range` axes, continuous `glog` / `range` / `angle` manifolds via telescopic zoom (`runTelescopicProcessGPU`), self-hosted meta-optimization (`solver self_tune`), and multi-turn deterministic/adversarial games over scalar integer state tuples (`state <v> = <init> domain(lo, hi)`) with composite action count $\le 64$.
 - **Not yet in DSL (implemented in dedicated engines):** 2D board/grid arrays, connected-component flood-fill / liberty counting, Zobrist Ko history, and $N \times N + 1$ (`82` or `362`) spatial action spaces used by Go (`deep_learning/GoEngineNxN.js`, `deep_learning/GoTiledQCSPWebGPU.js`, `deep_learning/GoEndgameQCSP.js`).
