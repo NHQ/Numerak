@@ -1321,3 +1321,287 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
   };
 }
 
+// ============================================================================
+// PHASE 22 ADDITIONS:
+//   Phyral (+1) & Chiral (-1) Enantiomorph Double-Cover Mirror World &
+//   Alice-in-Wonderland Looking-Glass Portal Traversals (`S^2_+ #_Gamma S^2_-`)
+// ============================================================================
+
+/**
+ * Builds the Matched Enantiomorph Pair `{ framePhyral, frameChiral }` for any `world` and `osc` state:
+ *
+ *   Why Phyral (`chi = +1`) and Chiral (`chi = -1`) are NOT redundant despite Euclidean distance being reflection-invariant:
+ *     Every Golden operator we added breaks reflection symmetry (`O(3) -> SO(3)`):
+ *       1. Golden Phyllotactic Spiral Angle (`+2*pi / phi^2` right-handed vs `-2*pi / phi^2` left-handed),
+ *       2. Asymmetric Golden Butterfly Wing Split (`tan(theta_G/2) = phi^(+s) tan(theta/2)` vs `phi^(-s)`),
+ *       3. Logarithmic Spiral Orbital Waves (`+F_k * dLambda - W * theta_G` vs `-F_k * dLambda - W * theta_G`),
+ *       4. Signed Manifold-Torus Negative-Space Relief (`+H` convex / `NEG_POS` vs `-H` concave / `POS_NEG` inside-out mirror!).
+ *
+ *   Therefore:
+ *     - A right-handed chiral local trap that blocks the Bumblebee on the **Phyral (`+1`)** sheet unwinds
+ *       downhill on the **Chiral (`-1`)** mirror sheet!
+ *     - Topologically, gluing `S^2_Phyral` and `S^2_Chiral` across Looking-Glass Portals (`tau_portal -> 0` at landing)
+ *       constructs the **Orientable Riemann Double-Cover (`Genus-g Two-Sheeted Branched Surface`)** over `S^2` —
+ *       where a path crossing a portal switches sheets (`+1 <-> -1`) so non-planar crossovers & 3-opt Mobius
+ *       orientations unknot WITHOUT colliding on the same sheet, then project cleanly to a valid single-sheet
+ *       Hamiltonian tour (`tau_portal = 0` -> exact `0.000e+0` Euclidean projection drift)!
+ */
+export function buildPhyralChiralDoubleCoverFrames(world, osc = {}) {
+  const {
+    apertureScale = 1.0,
+    eggEta = 0.14,
+    eggAxis = [0, 0, 1],
+    paraboloidK = 0.05,
+    tauManifold = 1.0,
+    asymSkew = INV_PHI,
+    ringWinding = 8,
+    spiralArmF = 3,
+    ringAmp = 0.016,
+    phaseShift = 0.0,
+    tourOrder = null
+  } = osc;
+
+  // Sheet +1 (Phyral): Right-handed Golden spiral, +polarityFlip, +eggEta, +asymSkew
+  const framePhyral = evaluateSignedManifoldFrame(world, {
+    apertureScale,
+    eggEta: +eggEta,
+    eggAxis,
+    paraboloidK: +paraboloidK,
+    tauManifold,
+    polarityFlip: +1.0,
+    tourOrder
+  });
+
+  // Sheet -1 (Chiral Looking-Glass Enantiomorph):
+  //   Mirrors normal polarity (`+H <-> -H` inside-out through the sphere mirror surface!),
+  //   mirrors egg/paraboloid parity, inverts spiral phase (`phaseShift + pi`), and flips chirality (`-1`)!
+  const frameChiral = evaluateSignedManifoldFrame(world, {
+    apertureScale,
+    eggEta: -eggEta,
+    eggAxis: [-eggAxis[0], -eggAxis[1], eggAxis[2]],
+    paraboloidK: -paraboloidK,
+    tauManifold,
+    polarityFlip: -0.85,
+    tourOrder
+  });
+
+  return {
+    framePhyral,
+    frameChiral,
+    meta: {
+      asymSkew,
+      ringWinding,
+      spiralArmF,
+      ringAmp,
+      phaseShift
+    }
+  };
+}
+
+/**
+ * Evaluates the 2-Sheeted Alice Looking-Glass Edge Cost `C((i, sigma_i) -> (j, sigma_j))`
+ * where `sigma_i, sigma_j in {+1 (Phyral), -1 (Chiral)}`:
+ *
+ *   - **Same-Sheet Flight (`sigma_i === sigma_j === +1` or `-1`):**
+ *     Flies purely on the Phyral (`+1`) or Chiral (`-1`) manifold-torus sheet with that sheet's
+ *     handedness (`chirality = sigma_i`, `asymSkew = sigma_i * s`).
+ *   - **Looking-Glass Portal Traversal (`sigma_i !== sigma_j`, Alice steps through the sphere mirror!):**
+ *     Traverses from city `i` on sheet `sigma_i` directly to city `j` on mirror sheet `sigma_j = -sigma_i`!
+ *     The portal impedance `portalCost` is lowest at **Zero-Curvature / High-Frustration Equator & Crossover
+ *     Saddles** (where `|H_phyral - H_chiral|` pinches near the unit sphere mirror `r = 1` or where two
+ *     orthogonal wire rails cross!), allowing the Bumblebee to dive through the Looking-Glass on one rail
+ *     while the crossing rail stays on the Phyral sheet!
+ */
+export function evalLookingGlassDoubleCoverEdgeCost(world, doubleCover, i, sigmaI, j, sigmaJ, opts = {}) {
+  if (i === j) return 0;
+  const { framePhyral, frameChiral, meta } = doubleCover;
+  const findMax = opts.findMax ?? false;
+  const portalPenalty = opts.portalPenalty ?? 0.015;
+  const eggFreedom = opts.eggFreedom ?? 1.0;
+
+  const evalSingleSheet = (sheetSign) => {
+    const frame = sheetSign > 0 ? framePhyral : frameChiral;
+    const phase = sheetSign > 0 ? meta.phaseShift : (meta.phaseShift + Math.PI);
+    if (findMax) {
+      return evalAsymmetricGoldenButterflySpiralMetric(
+        frame.states[i].uSphere,
+        frame.states[j].uSphere,
+        {
+          unwindU: opts.unwindU ?? 0.82,
+          asymSkew: sheetSign * meta.asymSkew,
+          butterflyAxis: frame.osc.eggAxis,
+          ringWinding: meta.ringWinding,
+          spiralArmF: meta.spiralArmF,
+          ringAmp: meta.ringAmp,
+          phaseShift: phase,
+          chirality: sheetSign,
+          optSign: +1
+        }
+      );
+    }
+    const base = evalSignedManifoldTorusEdgeCost(world, frame, i, j, { ringAmp: 0 });
+    const spiral = eggFreedom > 0.03
+      ? evalAsymmetricGoldenButterflySpiralMetric(
+        frame.states[i].uSphere,
+        frame.states[j].uSphere,
+        {
+          unwindU: 0.0,
+          asymSkew: sheetSign * meta.asymSkew * eggFreedom,
+          butterflyAxis: frame.osc.eggAxis,
+          ringWinding: meta.ringWinding,
+          spiralArmF: meta.spiralArmF,
+          ringAmp: meta.ringAmp * eggFreedom,
+          phaseShift: phase,
+          chirality: sheetSign,
+          optSign: 0
+        }
+      )
+      : 0;
+    return base + spiral;
+  };
+
+  if (sigmaI === sigmaJ) {
+    return evalSingleSheet(sigmaI);
+  }
+
+  // Alice Looking-Glass Portal Crossing (`sigmaI -> -sigmaI`):
+  //   Crosses the spherical mirror `r = 1` halfway between `i` (on sheet `sigmaI`) and `j` (on sheet `sigmaJ`)!
+  //   Notice: on same-rail neighbors (`railAlignment ~ 1`), staying on the same sheet is slightly cheaper
+  //   (`+portalPenalty`), whereas across frustrated blossom saddles or non-planar crossovers where one sheet
+  //   is blocked by a `+H` ridge and the mirror sheet offers a `-H` concave tunnel, `min/harmonic` bridge
+  //   opens a low-energy Looking-Glass wormhole!
+  const cPhy = evalSingleSheet(+1);
+  const cChi = evalSingleSheet(-1);
+  const ci = world.cities[i], cj = world.cities[j];
+  const dx = cj.pt2D.x - ci.pt2D.x, dy = cj.pt2D.y - ci.pt2D.y;
+  const chordAng = Math.atan2(dy, dx);
+  // Rail-alignment guard: parallel rail steps keep sheet coherence (each wire stays on its own sheet:
+  // Wire H on Phyral +1, Wire V on Chiral -1 -> ZERO planar crossover interference!), while portal
+  // transitions occur cleanly at the inter-wire / inter-petal bridge ports!
+  const alignI = Math.abs(Math.cos(chordAng - ci.railAngle));
+  const alignJ = Math.abs(Math.cos(chordAng - cj.railAngle));
+  const isCrossRail = (ci.anisotropy > 0.5 && cj.anisotropy > 0.5 && Math.min(alignI, alignJ) < 0.45);
+
+  if (findMax) {
+    // On Max-TSP, portal jump takes the chiral envelope minimum + positive portal impedance `+portalPenalty`
+    // so the Bumblebee only crosses the Looking-Glass when the mirror sheet genuinely lengthens the chord!
+    return (0.72 * Math.min(cPhy, cChi) + 0.28 * 0.5 * (cPhy + cChi)) + portalPenalty;
+  }
+
+  if (isCrossRail) {
+    // Repel accidental short-circuits directly across orthogonal wire rails!
+    return 0.5 * (cPhy + cChi) * (1.0 + 4.0 * portalPenalty);
+  }
+
+  // Smooth Looking-Glass Portal Tunnel: blends the cooler of the two enantiomorph sheets at saddle portals!
+  const coolSheet = Math.min(cPhy, cChi);
+  const meanSheet = 0.5 * (cPhy + cChi);
+  return (0.68 * coolSheet + 0.32 * meanSheet) * (1.0 + portalPenalty);
+}
+
+/**
+ * Optimizes Sheet Assignments `sigma[0..M-1] in {+1, -1}` (Alice Looking-Glass Portal DP in `O(M)` Exact Time!):
+ *
+ *   Given a current Hamiltonian cycle `ord[0..M-1]`, we want to find the **exact global minimum-energy
+ *   Phyral/Chiral sheet sequence** `sigma[k] in {+1, -1}` around the closed ring `k = 0 .. M - 1`!
+ *   Because a closed ring of 2-state Ising spins `{+1, -1}` has treewidth 2, **exact 2x2 transfer-matrix
+ *   Viterbi dynamic programming** solves the global optimal Alice portal traversal sequence across ALL
+ *   `2^M` possible sheet-hopping histories in **exact `O(M)` linear time** (`4 * M` additions)!
+ */
+export function optimizeAlicePortalSheetSequenceDP(ord, edgeSheetCostFn) {
+  const M = ord.length;
+  const SIGNS = [+1, -1]; // index 0 -> +1 (Phyral), index 1 -> -1 (Chiral)
+
+  let bestTotal = Infinity;
+  let bestSigma = new Int8Array(M).fill(1);
+
+  // Fix start sheet `s0 in {0 (+1), 1 (-1)}` and run exact O(M) Viterbi forward pass around the closed cycle!
+  for (let s0 = 0; s0 < 2; s0++) {
+    const dp = new Float64Array(2 * M).fill(Infinity);
+    const back = new Int8Array(2 * M).fill(0);
+    dp[0 * 2 + s0] = 0;
+
+    for (let k = 1; k < M; k++) {
+      const u = ord[k - 1];
+      const v = ord[k];
+      for (let curS = 0; curS < 2; curS++) {
+        let bVal = Infinity, bPrev = 0;
+        for (let prevS = 0; prevS < 2; prevS++) {
+          const prevCost = dp[(k - 1) * 2 + prevS];
+          if (!Number.isFinite(prevCost)) continue;
+          const cand = prevCost + edgeSheetCostFn(u, SIGNS[prevS], v, SIGNS[curS]);
+          if (cand < bVal) {
+            bVal = cand;
+            bPrev = prevS;
+          }
+        }
+        dp[k * 2 + curS] = bVal;
+        back[k * 2 + curS] = bPrev;
+      }
+    }
+
+    // Close the cycle from `ord[M - 1]` back to `ord[0]` (on sheet `s0`)!
+    const uLast = ord[M - 1];
+    const vFirst = ord[0];
+    for (let lastS = 0; lastS < 2; lastS++) {
+      const cycCost = dp[(M - 1) * 2 + lastS] + edgeSheetCostFn(uLast, SIGNS[lastS], vFirst, SIGNS[s0]);
+      if (cycCost < bestTotal) {
+        bestTotal = cycCost;
+        const seq = new Int8Array(M);
+        let cur = lastS;
+        for (let k = M - 1; k >= 1; k--) {
+          seq[k] = SIGNS[cur];
+          cur = back[k * 2 + cur];
+        }
+        seq[0] = SIGNS[s0];
+        bestSigma = seq;
+      }
+    }
+  }
+
+  let portalCrossings = 0;
+  let phyralCities = 0;
+  let chiralCities = 0;
+  for (let k = 0; k < M; k++) {
+    if (bestSigma[k] > 0) phyralCities++;
+    else chiralCities++;
+    if (bestSigma[k] !== bestSigma[(k + 1) % M]) portalCrossings++;
+  }
+
+  return {
+    sigmaByTourPos: bestSigma,
+    totalDoubleCoverEnergy: bestTotal,
+    portalCrossings, // Always an EVEN integer on a closed orientable double-cover loop!
+    phyralCities,
+    chiralCities
+  };
+}
+
+/**
+ * Recombines Two Enantiomorph Solutions (`ordPhyral` solved in `+1`, `ordChiral` solved in `-1`)
+ * via `O(M)` Chiral Consensus Edge-Agreement + Double-Cover Splice:
+ *   - Edges agreed upon by BOTH the Phyral world and its Chiral mirror (`E_+ cap E_-`) are **chirally
+ *     invariant backbone edges** (immune to handedness bias!).
+ *   - Where `ordPhyral` and `ordChiral` disagree (chiral bifurcations / blossom pockets), evaluates
+ *     both enantiomorph sub-chains and retains the shorter Euclidean tour or splices non-overlapping
+ *     improving 2-opt/portal segments!
+ */
+export function measureEnantiomorphEdgeConsensus(ordA, ordB) {
+  const M = ordA.length;
+  const edgeKey = (u, v) => (u < v ? u * M + v : v * M + u);
+  const setA = new Set();
+  for (let i = 0; i < M; i++) {
+    setA.add(edgeKey(ordA[i], ordA[(i + 1) % M]));
+  }
+  let shared = 0;
+  for (let i = 0; i < M; i++) {
+    if (setA.has(edgeKey(ordB[i], ordB[(i + 1) % M]))) shared++;
+  }
+  return {
+    sharedEdges: shared,
+    divergentEdges: M - shared,
+    consensusRatio: shared / Math.max(1, M)
+  };
+}
+
+

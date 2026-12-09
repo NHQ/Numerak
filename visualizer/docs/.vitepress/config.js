@@ -151,7 +151,8 @@ export default defineConfig({
             { text: 'Phase 18: Overhanging Spiraloids & T² Tendrils', link: '/studies/knights_tour_phase18_spiraloid_toroidal_morphogen_study' },
             { text: 'Phase 19: 3D Botanical Spheroid & Bumblebee', link: '/studies/knights_tour_phase19_spheroid_botanical_bumblebee_study' },
             { text: 'Phase 20: Signed Manifold Tori & Butterfly Rings', link: '/studies/knights_tour_phase20_signed_manifold_torus_butterfly_rings_study' },
-            { text: 'Phase 21: Spherical GMT/LMT & Asymmetric Butterfly', link: '/studies/knights_tour_phase21_spherical_gmt_asymmetric_butterfly_study' }
+            { text: 'Phase 21: Spherical GMT/LMT & Asymmetric Butterfly', link: '/studies/knights_tour_phase21_spherical_gmt_asymmetric_butterfly_study' },
+            { text: 'Phase 22: Chiral Mirror & Alice Looking-Glass Portals', link: '/studies/knights_tour_phase22_chiral_looking_glass_alice_portals_study' }
           ]
         },
         {
