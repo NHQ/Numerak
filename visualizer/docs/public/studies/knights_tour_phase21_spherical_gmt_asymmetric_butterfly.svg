@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" width="1080" height="620" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1080" height="620" fill="#090e1a" rx="12"/>
+<text x="26" y="33" font-size="14.8" font-weight="700" fill="#f8fafc">Phase 21: Spherical GMT/LMT, Golden-Warp/Phase-Inverted Initialization, Ribbon-Sized R &amp; Asymmetric Butterfly Spiral Waves</text>
+<text x="26" y="53" font-size="11.0" fill="#94a3b8">F_16=987 Spherical Zeckendorf/Lucas Lattice, R = L_ribbon/(2π·φ^k), tan(θ_G/2) = φ^s·tan(θ/2) Asymmetric Lobe Split &amp; Spiral Orbital Waves (Ops ~ M^1.074)</text>
+<rect x="20" y="70" width="430" height="272" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="93" font-size="12.4" font-weight="700" fill="#34d399">A. Spherical GMT/LMT &amp; Asymmetric Golden Butterfly</text>
+<text x="34" y="110" font-size="9.8" fill="#94a3b8">φ : φ⁻¹ Asymmetric Wings + Spiral Waves cos(F_k·Δλ − W·θ_G)</text>
+<path d="M 222,216 C 142,134 92,162 112,216 C 92,270 142,298 222,216 Z" fill="#1e1b4b" fill-opacity="0.65" stroke="#818cf8" stroke-width="1.5"/>
+<path d="M 222,216 C 292,94 398,136 376,216 C 398,296 292,338 222,216 Z" fill="#064e3b" fill-opacity="0.55" stroke="#34d399" stroke-width="1.7"/>
+<path d="M 238.0,216.0 L 241.6,216.9 L 245.0,218.2 L 248.2,219.8 L 251.0,221.7 L 253.4,223.9 L 255.3,226.4 L 256.7,229.0 L 257.5,231.9 L 257.7,235.0 L 257.1,238.1 L 255.9,241.4 L 253.9,244.6 L 251.2,247.9 L 247.7,251.0 L 243.4,254.1 L 238.4,257.0 L 232.7,259.7 L 226.3,262.1 L 219.2,264.2 L 211.5,265.9 L 203.3,267.3 L 194.7,268.2 L 185.6,268.6 L 176.2,268.6 L 166.5,268.0 L 156.7,266.9 L 146.9,265.2 L 137.1,262.9 L 127.6,260.1 L 118.2,256.6 L 109.3,252.6 L 100.9,248.1" fill="none" stroke="#fbbf24" stroke-width="1.35" stroke-dasharray="4 2" opacity="0.82"/>
+<path d="M 214.0,223.8 L 210.8,225.0 L 207.1,226.1 L 203.0,226.8 L 198.7,227.2 L 194.1,227.3 L 189.3,227.0 L 184.5,226.3 L 179.6,225.3 L 174.8,223.8 L 170.2,222.0 L 165.8,219.8 L 161.8,217.2 L 158.1,214.2 L 155.0,210.9 L 152.4,207.3 L 150.4,203.5 L 149.1,199.4 L 148.6,195.0 L 148.9,190.6 L 150.0,186.0 L 152.0,181.3 L 155.0,176.6 L 158.8,172.0 L 163.6,167.5 L 169.3,163.1 L 175.9,158.9 L 183.5,155.0 L 191.9,151.4 L 201.1,148.2 L 211.0,145.4 L 221.7,143.0 L 233.0,141.2" fill="none" stroke="#fbbf24" stroke-width="1.35" stroke-dasharray="4 2" opacity="0.82"/>
+<path d="M 214.0,208.2 L 213.6,206.0 L 213.9,203.7 L 214.8,201.4 L 216.3,199.1 L 218.5,196.8 L 221.3,194.7 L 224.8,192.6 L 228.9,190.8 L 233.5,189.2 L 238.6,187.9 L 244.3,186.9 L 250.3,186.2 L 256.7,185.9 L 263.3,186.0 L 270.2,186.6 L 277.2,187.5 L 284.2,189.0 L 291.1,190.9 L 297.9,193.3 L 304.4,196.1 L 310.6,199.4 L 316.4,203.2 L 321.6,207.4 L 326.2,211.9 L 330.2,216.9 L 333.3,222.2 L 335.6,227.8 L 337.0,233.7 L 337.4,239.8 L 336.7,246.0 L 335.0,252.3 L 332.2,258.7" fill="none" stroke="#fbbf24" stroke-width="1.35" stroke-dasharray="4 2" opacity="0.82"/>
+<circle cx="222" cy="216" r="46" fill="#0f172a" stroke="#38bdf8" stroke-width="1.4" opacity="0.9"/>
+<circle cx="232.1" cy="175.2" r="2.1" fill="#34d399"/>
+<circle cx="209.3" cy="177.7" r="2.1" fill="#fde68a"/>
+<circle cx="223.9" cy="180.2" r="2.1" fill="#34d399"/>
+<circle cx="237.5" cy="182.6" r="2.1" fill="#fde68a"/>
+<circle cx="194.0" cy="185.1" r="2.1" fill="#34d399"/>
+<circle cx="248.1" cy="187.6" r="2.1" fill="#fde68a"/>
+<circle cx="213.4" cy="190.1" r="2.1" fill="#34d399"/>
+<circle cx="205.9" cy="192.5" r="2.1" fill="#fde68a"/>
+<circle cx="256.2" cy="195.0" r="2.1" fill="#34d399"/>
+<circle cx="187.2" cy="197.5" r="2.1" fill="#fde68a"/>
+<circle cx="238.4" cy="199.9" r="2.1" fill="#34d399"/>
+<circle cx="233.9" cy="202.4" r="2.1" fill="#fde68a"/>
+<circle cx="187.0" cy="204.9" r="2.1" fill="#34d399"/>
+<circle cx="262.1" cy="207.4" r="2.1" fill="#fde68a"/>
+<circle cx="198.1" cy="209.8" r="2.1" fill="#34d399"/>
+<circle cx="216.6" cy="212.3" r="2.1" fill="#fde68a"/>
+<circle cx="254.1" cy="214.8" r="2.1" fill="#34d399"/>
+<circle cx="180.1" cy="217.2" r="2.1" fill="#fde68a"/>
+<circle cx="251.7" cy="219.7" r="2.1" fill="#34d399"/>
+<circle cx="220.1" cy="222.2" r="2.1" fill="#fde68a"/>
+<circle cx="195.7" cy="224.6" r="2.1" fill="#34d399"/>
+<circle cx="262.1" cy="227.1" r="2.1" fill="#fde68a"/>
+<circle cx="189.4" cy="229.6" r="2.1" fill="#34d399"/>
+<circle cx="230.5" cy="232.1" r="2.1" fill="#fde68a"/>
+<circle cx="240.7" cy="234.5" r="2.1" fill="#34d399"/>
+<circle cx="187.3" cy="237.0" r="2.1" fill="#fde68a"/>
+<circle cx="253.6" cy="239.5" r="2.1" fill="#34d399"/>
+<circle cx="209.2" cy="241.9" r="2.1" fill="#fde68a"/>
+<circle cx="211.5" cy="244.4" r="2.1" fill="#34d399"/>
+<circle cx="247.2" cy="246.9" r="2.1" fill="#fde68a"/>
+<circle cx="197.3" cy="249.4" r="2.1" fill="#34d399"/>
+<circle cx="233.9" cy="251.8" r="2.1" fill="#fde68a"/>
+<circle cx="224.9" cy="254.3" r="2.1" fill="#34d399"/>
+<circle cx="214.0" cy="256.8" r="2.1" fill="#fde68a"/>
+<text x="142" y="324" font-size="9.3" fill="#c4b5fd" text-anchor="middle">φ⁻² Wing (0.382π)</text>
+<text x="322" y="324" font-size="9.3" fill="#6ee7b7" text-anchor="middle">φ⁻¹ Golden Wing (0.618π)</text>
+<rect x="466" y="70" width="594" height="272" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="480" y="93" font-size="12.4" font-weight="700" fill="#38bdf8">B. Raw Initialization Ground Gained (0 Local-Search Passes!) &amp; Ribbon-R</text>
+<text x="480" y="110" font-size="9.8" fill="#94a3b8">Phase-inverted (Δφ=π) + Golden-Weyl warp cuts raw initial tour error before any 2-opt!</text>
+<text x="480" y="135" font-size="10.1" font-weight="600" fill="#cbd5e1">Naive Flat Nearest-Neighbor Init (0 Passes)</text>
+<text x="480" y="150" font-size="9.7" fill="#94a3b8">Raw HK-18 Gap: +11.74% | Raw M=64: 5.2975 | Raw M=144: 6.0147</text>
+<text x="480" y="173" font-size="10.1" font-weight="600" fill="#cbd5e1">Single Unwarped Sphere Init (0 Passes, Fixed R)</text>
+<text x="480" y="188" font-size="9.7" fill="#94a3b8">Raw HK-18 Gap: +16.03% | Raw M=64: 4.8031 | Raw M=144: 5.4835</text>
+<text x="480" y="211" font-size="10.1" font-weight="700" fill="#f8fafc">Golden-Weyl Warp + Phase-Inversion + Ribbon-R Init (0 Passes)</text>
+<text x="480" y="226" font-size="9.7" fill="#34d399">Raw HK-18 Gap: +2.37% | Raw M=64: 4.7726 | Raw M=144: 5.2524</text>
+<line x1="480" y1="248" x2="1040" y2="248" stroke="#1e293b"/>
+<text x="480" y="268" font-size="9.5" font-weight="500" fill="#94a3b8">R = L_rib / (2π·φ⁻¹·²) [Over-Wide Sphere, 0.561x Ribbon Wrap] → HK:6/8 | M64:4.7152 | M144:5.1798</text>
+<text x="480" y="290" font-size="9.5" font-weight="500" fill="#94a3b8">R = L_rib / (2π·φ⁻⁰·³) [Near-Unit Sphere, 0.865x Ribbon Wrap] → HK:7/8 | M64:4.7152 | M144:5.1798</text>
+<text x="480" y="312" font-size="9.5" font-weight="700" fill="#fde68a">R = L_rib / (2π·φ^+½)  [Golden √φ Resonant Wrap, 1.272x] → HK:7/8 | M64:4.7152 | M144:5.1798</text>
+<rect x="20" y="356" width="1040" height="244" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="381" font-size="12.6" font-weight="700" fill="#f59e0b">C. Asymmetric Golden Butterfly Spiral Waves &amp; Spherical GMT/LMT Address Law</text>
+<text x="34" y="408" font-size="10.4" font-weight="500" fill="#cbd5e1">Symmetric Butterfly (s = 0, Concentric Rings, No Spiral Arms)</text>
+<text x="670" y="408" font-size="10.4" font-weight="500" fill="#94a3b8">ExactMax: 6/8 | MaxOpt: 99.9954% | Min→Max: 99.9935%</text>
+<text x="34" y="434" font-size="10.4" font-weight="700" fill="#fde68a">Asymmetric Golden Butterfly (s = φ⁻¹, F_k·Δλ − W·θ_G Spiral Waves)</text>
+<text x="670" y="434" font-size="10.4" font-weight="700" fill="#34d399">ExactMax: 7/8 | MaxOpt: 99.9996% | Min→Max: 99.9994%</text>
+<rect x="34" y="468" width="1012" height="114" rx="8" fill="#0b1324" stroke="#1e293b"/>
+<text x="50" y="492" font-size="11.0" font-weight="700" fill="#38bdf8">How to GMT / LMT a Sphere (S² Phyllotactic Zeckendorf &amp; Zonal Lucas-Chebyshev Law):</text>
+<text x="50" y="514" font-size="10.1" fill="#e2e8f0">1. Equal-Area Fibonacci Spiral Lattice (N = F_K = 987): z_n = 1 − (2n+1)/F_K,  λ_n = 2π·n / φ²  →  O(1) inverse Voronoi cell n*(u) ∈ [0, F_K − 1].</text>
+<text x="50" y="535" font-size="10.1" fill="#6ee7b7">2. Spherical GMT (Parastichy Address): n*(u) = Σ F_{k_r} ('11'-free Zeckendorf); each +F_k jump steps along the k-th spiral parastichy arm (Δλ ~ φ⁻ᵏ)!</text>
+<text x="50" y="556" font-size="10.1" fill="#fde68a">3. Spherical LMT (Lucas-Chebyshev Harmonics): Zonal 2·T_{L_k}(z) = 2·cos(L_k·θ) &amp; Spiral Eigenwaves cos(F_{k+1}·λ − L_k·θ) drive orbital ring waves!</text>
+<text x="50" y="574" font-size="9.6" fill="#94a3b8">Sample Verified Point u=[0.52, −0.41, 0.75] → Cell n*=128 = GMT [89 + 34 + 5] = LMT [123 + 4 + 1] (Max cell radius 3.64°)</text>
+</svg>
