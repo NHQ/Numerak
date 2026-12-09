@@ -1058,7 +1058,9 @@ export function estimateRibbonLengthAndSphereRadius(pts2D, worldNeighbors = null
   }
 
   const rawRibbonR = ribbonLenEst / (2 * Math.PI * Math.pow(PHI, octaveK));
-  const clampedSphereR = Math.max(0.22 * maxSpan, Math.min(4.50 * maxSpan, rawRibbonR));
+  // Guard South-Pole stereographic foldover (`R >= 0.48 * maxSpan` keeps all cities on the smooth
+  // upper/equatorial Spheregg cap `Z_sph > -0.36` so outer-rim distances never invert!):
+  const clampedSphereR = Math.max(0.48 * maxSpan, Math.min(3.60 * maxSpan, rawRibbonR));
   const windingNumber = ribbonLenEst / Math.max(1e-6, 2 * Math.PI * clampedSphereR);
 
   return {
@@ -1073,22 +1075,18 @@ export function estimateRibbonLengthAndSphereRadius(pts2D, worldNeighbors = null
 /**
  * Golden-Warp + Phase-Inversion + Spherical-GMT/LMT Initial Tour Synthesizer (`O(M)`):
  *
- * Why naive Greedy Nearest-Neighbor fails at initialization (`+11.7%..+16%` raw gap):
- *   Greedy NN walks blindly down one branch and is forced to take giant cross-board "orphan jumps" at the end!
- *
- * Instead, `buildGoldenWarpedInitialTour` orders cities along the **Spherical GMT/LMT Parastichy Spiral**
- * (or Golden Weyl quasi-random angle order) and builds the initial closed cycle by **Local Candidate-Window
- * Golden-Warped Cheapest Insertion** (`O(M * K_cand)` = strict `O(M)` linear time, ZERO 2-opt passes!):
- *   - Every city is inserted into its minimum-energy slot among its `K_cand` local neighbors on the
- *     Golden-warped, phase-inverted (`0` vs `pi`, `+H` vs `-H` concave) Spheregg!
- *   - Eliminates end-of-walk orphan jumps completely BEFORE a single 2-opt pass runs!
+ * Combines:
+ *   1. Spherical GMT/LMT Parastichy Anchoring + Furthest-Rim Triangle Hull Seeding,
+ *   2. Golden Weyl Quasi-Random Egg/Paraboloid Warpiture (`(s * phi^-1, s * phi^-2)`),
+ *   3. Phase Inversion (`0 <-> pi` spiral wave phase + `+H <-> -H` convex/concave flip on odd seeds),
+ *   4. Bounded-Candidate Cheapest Insertion on the exact Conformal-Restored Warped Spheregg!
  */
 export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
   const M = world.M;
   const pts2D = world.cities.map((c) => c.pt2D);
   const numSeeds = opts.numSeeds ?? 6;
   const findMax = opts.findMax ?? false;
-  const ribbonOctave = opts.ribbonOctave ?? 0.5;
+  const ribbonOctave = opts.ribbonOctave ?? 0.0;
   const opCounter = opts.opCounter ?? null;
 
   const ribInfo = estimateRibbonLengthAndSphereRadius(
@@ -1108,12 +1106,13 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
     return s;
   };
 
-  // Precompute Spherical GMT/LMT Parastichy Spiral Keys for every city (`O(M)`):
+  // Precompute Spherical GMT/LMT Parastichy Spiral Keys & Radial Rim Depth (`O(M)`):
   const gmtOrder = new Array(M);
   for (let i = 0; i < M; i++) {
     const uRib = projectPlanarToSphereAperture(pts2D[i], world.center2D, ribInfo.sphereRadiusAperture);
     const g = decomposeSpherePointGMTAndLMT(uRib, 16);
-    gmtOrder[i] = { idx: i, key: g.spiralPhaseKey, fibIndex: g.fibIndex, uRib };
+    const r2D = Math.hypot(pts2D[i].x - world.center2D.x, pts2D[i].y - world.center2D.y);
+    gmtOrder[i] = { idx: i, key: g.spiralPhaseKey, fibIndex: g.fibIndex, uRib, r2D };
     if (opCounter) opCounter.ops += 8;
   }
   gmtOrder.sort((a, b) => a.key - b.key);
@@ -1130,20 +1129,19 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
     const phiAxis = 2 * Math.PI * w2;
     const warpAxis = [rAxis * Math.cos(phiAxis), rAxis * Math.sin(phiAxis), zAxis];
 
-    // Phase Inversion (`0 <-> pi`) & Signed Convex/Concave Inversion (`+1 <-> -1`) on odd seeds!
     const isPhaseInverted = (s % 2) === 1;
     const phaseShift = isPhaseInverted ? Math.PI : 0.0;
     const polarityFlip = isPhaseInverted ? -1.0 : +1.0;
-    const octShift = ((s % 3) - 1) * 0.35;
-    const curApScale = apertureRatio * Math.pow(PHI, octShift);
+    const octShift = ((s % 3) - 1) * 0.28;
+    const curApScale = Math.max(0.75, apertureRatio * Math.pow(PHI, octShift));
 
     const eggFreedom = Math.max(0.05, Math.min(1.0, (0.50 - world.meanAnisotropy) / 0.24));
     const frame = evaluateSignedManifoldFrame(world, {
       apertureScale: curApScale,
-      eggEta: 0.16 * eggFreedom * polarityFlip,
+      eggEta: 0.14 * eggFreedom * polarityFlip,
       eggAxis: warpAxis,
-      paraboloidK: 0.06 * eggFreedom * polarityFlip,
-      tauManifold: findMax ? 0.35 : 0.72,
+      paraboloidK: 0.05 * eggFreedom * polarityFlip,
+      tauManifold: findMax ? 0.35 : 0.55,
       polarityFlip
     });
     if (opCounter) opCounter.ops += M * 4;
@@ -1151,9 +1149,7 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
     const fibWindings = [5, 8, 13, 21];
     const wRing = fibWindings[s % fibWindings.length];
     const spiralArm = FIB_SEQ_32[3 + (s % 4)];
-    const curAp = frame.curAperture;
 
-    // Exact Conformal-Restored Golden-Warped 3D Edge Cost (`O(1)`):
     const initCost = (a, b) => {
       const sa = frame.states[a];
       const sb = frame.states[b];
@@ -1161,6 +1157,7 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
         return evalAsymmetricGoldenButterflySpiralMetric(sa.uSphere, sb.uSphere, {
           unwindU: isPhaseInverted ? 0.76 : 1.0,
           asymSkew: (opts.asymSkew ?? INV_PHI) * polarityFlip,
+          butterflyAxis: warpAxis,
           ringWinding: wRing,
           spiralArmF: spiralArm,
           ringAmp: 0.052,
@@ -1169,45 +1166,55 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
           optSign: +1
         });
       }
-      const la = sa.cityLocusWorld;
-      const lb = sb.cityLocusWorld;
-      const chord3D = Math.hypot(lb[0] - la[0], lb[1] - la[1], lb[2] - la[2]);
-      // Restore exact inverse stereographic conformal factor `2 * alpha / (2 + Z_a + Z_b)`!
-      const invConf = (2.0 * curAp) / Math.max(0.25, 2.0 + sa.uSphere[2] + sb.uSphere[2]);
+      // Exact Planar Base Distance modulated by 3D Warped Spheregg + Signed Manifold-Torus Negative-Space Relief
+      // + Asymmetric Golden Butterfly Spiral Wave (`phaseShift = 0` vs `pi`)!
+      const d2D = Math.hypot(pts2D[b].x - pts2D[a].x, pts2D[b].y - pts2D[a].y);
+      const dSurf3D = Math.hypot(
+        sb.surfacePos[0] - sa.surfacePos[0],
+        sb.surfacePos[1] - sa.surfacePos[1],
+        sb.surfacePos[2] - sa.surfacePos[2]
+      );
+      const dSphereChord = Math.hypot(
+        sb.uSphere[0] - sa.uSphere[0],
+        sb.uSphere[1] - sa.uSphere[1],
+        sb.uSphere[2] - sa.uSphere[2]
+      ) || 1e-9;
+      const eggStretchRatio = dSurf3D / dSphereChord; // Exact 1.0 when eggEta=0; warps cleanly along eggAxis!
+      const dhSigned = Math.abs(sb.signedRadialHeight - sa.signedRadialHeight) * frame.curAperture * 0.45;
       const spiralRip = evalAsymmetricGoldenButterflySpiralMetric(sa.uSphere, sb.uSphere, {
         unwindU: 0.0,
         asymSkew: 0.24 * polarityFlip * eggFreedom,
+        butterflyAxis: warpAxis,
         ringWinding: wRing,
         spiralArmF: spiralArm,
-        ringAmp: 0.018 * eggFreedom,
+        ringAmp: 0.024 * eggFreedom,
         phaseShift,
         chirality: polarityFlip,
         optSign: 0
       });
-      return chord3D * invConf * (1.0 + spiralRip);
+      return (d2D * eggStretchRatio + dhSigned) * (1.0 + spiralRip);
     };
 
-    // Alternate outer-to-inner spherical GMT colatitude order (`z_sph` ascending = equatorial/outer rim first ->
-    // North-pole interior last!) with coprime GMT parastichy stride so initial hulls never tangle inside clusters!
+    // Order cities from Outer Spherical Rim -> Inner Core (modulated by Golden Weyl axis + GMT spiral key!)
+    // Outer-to-inner insertion builds the exact global perimeter loop FIRST and threads interior pockets cleanly!
     let insSeq;
-    if (!findMax && (s % 2 === 0)) {
+    if (!findMax) {
       const byRim = gmtOrder
         .map((e) => {
-          const rotPush = 0.25 * (e.uRib[0] * warpAxis[0] + e.uRib[1] * warpAxis[1]);
-          return { idx: e.idx, rimKey: e.uRib[2] + rotPush };
+          const axisProj = e.uRib[0] * warpAxis[0] + e.uRib[1] * warpAxis[1] + e.uRib[2] * warpAxis[2];
+          const gmtWave = 0.08 * Math.cos((2 * Math.PI * e.fibIndex) / 987 + phaseShift);
+          return { idx: e.idx, score: -e.r2D + 0.14 * world.maxSpan * ( polarityFlip * axisProj + gmtWave ) };
         })
-        .sort((a, b) => a.rimKey - b.rimKey);
+        .sort((a, b) => a.score - b.score);
       insSeq = byRim.map((e) => e.idx);
     } else {
-      const stride = (s === 0) ? 1 : Math.max(1, Math.round(M * Math.pow(INV_PHI, 1 + (s % 3))));
+      const stride = Math.max(1, Math.round(M * Math.pow(INV_PHI, 1 + (s % 3))));
       let coprimeStride = stride;
       const gcd = (a, b) => { while (b) { const t = a % b; a = b; b = t; } return a; };
       while (M > 2 && gcd(coprimeStride, M) !== 1) coprimeStride++;
       insSeq = new Array(M);
       const offset = Math.floor(w1 * M) % M;
-      for (let k = 0; k < M; k++) {
-        insSeq[k] = gmtOrder[(offset + k * coprimeStride) % M].idx;
-      }
+      for (let k = 0; k < M; k++) insSeq[k] = gmtOrder[(offset + k * coprimeStride) % M].idx;
     }
 
     if (M <= 3) {
@@ -1217,13 +1224,25 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
       continue;
     }
 
-    // Seed 3-city triangle from the first 3 widely-separated outer hull anchors!
+    // Pick 3 maximally spread perimeter triangle anchors in O(M) (`i0` = extremum 0, `i1` = farthest from `i0`,
+    // `i2` = maximizes `d(i0, u) + d(i1, u)`):
     const i0 = insSeq[0];
-    const i1 = (s % 2 === 0 && !findMax) ? insSeq[1] : insSeq[Math.floor(M / 3)];
-    const i2 = (s % 2 === 0 && !findMax) ? insSeq[2] : insSeq[Math.floor((2 * M) / 3)];
+    let i1 = insSeq[1], bestD1 = -1;
+    for (let k = 1; k < Math.min(M, 24); k++) {
+      const u = insSeq[k];
+      const d = initCost(i0, u);
+      if (d > bestD1) { bestD1 = d; i1 = u; }
+    }
+    let i2 = insSeq[2] === i1 ? insSeq[1] : insSeq[2], bestD2 = -1;
+    for (let k = 1; k < Math.min(M, 24); k++) {
+      const u = insSeq[k];
+      if (u === i0 || u === i1) continue;
+      const d = initCost(i0, u) + initCost(i1, u);
+      if (d > bestD2) { bestD2 = d; i2 = u; }
+    }
+
     const inTour = new Uint8Array(M);
     inTour[i0] = 1; inTour[i1] = 1; inTour[i2] = 1;
-    // Linked-ring representation `nextOf[u]` for O(1) insertion!
     const nextOf = new Int32Array(M).fill(-1);
     const prevOf = new Int32Array(M).fill(-1);
     nextOf[i0] = i1; nextOf[i1] = i2; nextOf[i2] = i0;
@@ -1237,10 +1256,7 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
       let bestA = -1;
       let bestDelta = Infinity;
 
-      // When current partial ring has `<= 48` cities, scan all placed ring edges (`O(1)` bounded work `<= 48`!)
-      // so initial outer hull edges across distant hubs are NEVER missed! Above `48` cities, switch to `O(1)`
-      // local candidate-neighbor window `nbs[u]` so asymptotic complexity stays strictly `O(M)` linear!
-      const candNbs = (!findMax && placedCount > 48 && nbs && nbs[u]) ? nbs[u] : null;
+      const candNbs = (!findMax && placedCount > 56 && nbs && nbs[u]) ? nbs[u] : null;
       if (candNbs) {
         for (let q = 0; q < candNbs.length; q++) {
           const v = candNbs[q];
@@ -1277,7 +1293,6 @@ export function buildGoldenWarpedInitialTour(world, nbs, opts = {}) {
       placedCount++;
     }
 
-    // Unroll linked cycle into tour array
     const ord = new Array(M);
     let ptr = i0;
     for (let k = 0; k < M; k++) {
