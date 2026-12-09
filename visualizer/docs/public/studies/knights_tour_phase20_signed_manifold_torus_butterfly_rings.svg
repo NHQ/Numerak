@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" width="1080" height="620" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1080" height="620" fill="#090e1a" rx="12"/>
+<text x="26" y="33" font-size="15.0" font-weight="700" fill="#f8fafc">Phase 20: Signed Manifold-Torus Negative-Space QCSP, Concave Ingrowths (±H) &amp; Convolving Butterfly Rings</text>
+<text x="26" y="53" font-size="11.1" fill="#94a3b8">Exact TorusA × TorusB Negative-Space Snapping (F_chamber ≤ 0), Convex/Concave Inside-Sphere Polarity, &amp; Full-Reflattening Butterfly Rings (Ops ~ M^0.966)</text>
+<rect x="20" y="70" width="430" height="276" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="93" font-size="12.5" font-weight="700" fill="#34d399">A. Signed Manifold Tori (±H) &amp; Convolving Butterfly Rings</text>
+<text x="34" y="110" font-size="9.9" fill="#94a3b8">QCSP snaps city to cool negative space F≤0; grows +H out &amp; −H inside S²!</text>
+<ellipse cx="234" cy="222" rx="158" ry="42" fill="none" stroke="#f59e0b" stroke-dasharray="5 3" stroke-width="1.3" opacity="0.65"/>
+<ellipse cx="234" cy="222" rx="132" ry="66" fill="none" stroke="#38bdf8" stroke-dasharray="3 3" stroke-width="1.2" opacity="0.55"/>
+<circle cx="234" cy="222" r="82" fill="#0f172a" stroke="#475569" stroke-width="1.6"/>
+<ellipse cx="222" cy="134" rx="28" ry="12" fill="#065f46" fill-opacity="0.45" stroke="#34d399" stroke-width="1.5"/>
+<ellipse cx="244" cy="136" rx="25" ry="11" fill="#090e1a" fill-opacity="0.80" stroke="#6ee7b7" stroke-dasharray="2 2" stroke-width="1.2"/>
+<circle cx="206" cy="134" r="4.0" fill="#fde68a" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="234" y="116" font-size="9.2" font-weight="700" fill="#6ee7b7" text-anchor="middle">+H Convex Negative-Space Cusp (r &gt; 1)</text>
+<path d="M 314,202 Q 274,222 314,242" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.8"/>
+<ellipse cx="286" cy="220" rx="22" ry="11" fill="#312e81" fill-opacity="0.55" stroke="#a78bfa" stroke-width="1.4"/>
+<ellipse cx="298" cy="224" rx="19" ry="10" fill="#0f172a" fill-opacity="0.85" stroke="#c4b5fd" stroke-dasharray="2 2" stroke-width="1.1"/>
+<circle cx="274" cy="221" r="4.0" fill="#38bdf8" stroke="#f8fafc" stroke-width="1.0"/>
+<text x="234" y="225" font-size="9.1" font-weight="700" fill="#c4b5fd" text-anchor="middle">−H Concave Ingrowth</text>
+<text x="234" y="237" font-size="8.7" fill="#94a3b8" text-anchor="middle">(Inside Sphere Pit r &lt; 1)</text>
+<text x="234" y="330" font-size="9.4" fill="#fde68a" text-anchor="middle">Convolving 1 : φ⁻¹ : φ⁻² Butterfly Rings Replace Big R (R = 1.0)</text>
+<rect x="466" y="70" width="594" height="276" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="480" y="93" font-size="12.5" font-weight="700" fill="#38bdf8">B. Regression Audit: Heuristic Plants vs. Exact Signed Manifold Tori (30-Pass)</text>
+<text x="480" y="109" font-size="9.8" fill="#94a3b8">Exact Manifold-Torus negative space + concave ingrowths (±H) fix wire &amp; dense-cloud regression!</text>
+<text x="480" y="132" font-size="10.0" font-weight="600" fill="#cbd5e1">Flat 2D Baseline (30-Pass)</text>
+<text x="480" y="146" font-size="9.5" fill="#94a3b8">Wire: 84.3% | HK-18: 6/8 (+1.042%) | M=64: 4.956 | M=144: 5.3485</text>
+<text x="480" y="167" font-size="10.0" font-weight="600" fill="#cbd5e1">Phase 15 Rigid 4-Sided Golden Pyramid</text>
+<text x="480" y="181" font-size="9.5" fill="#94a3b8">Wire: 86.8% | HK-18: 7/8 (+0.173%) | M=64: 4.9585 | M=144: 5.3375</text>
+<text x="480" y="202" font-size="10.0" font-weight="600" fill="#cbd5e1">Phase 16 3-DOF Clamped Golden Cone</text>
+<text x="480" y="216" font-size="9.5" fill="#94a3b8">Wire: 100% | HK-18: 5/8 (+0.688%) | M=64: 4.9554 | M=144: 5.3373</text>
+<text x="480" y="237" font-size="10.0" font-weight="600" fill="#cbd5e1">Phase 19 Heuristic 40-Ch Plant Shelves</text>
+<text x="480" y="251" font-size="9.5" fill="#94a3b8">Wire: 93.1% | HK-18: 7/8 (+0.173%) | M=64: 4.9637 | M=144: 5.3412</text>
+<text x="480" y="272" font-size="10.0" font-weight="600" fill="#e2e8f0">Phase 20A Manifold Tori (Convex Only +H)</text>
+<text x="480" y="286" font-size="9.5" fill="#38bdf8">Wire: 88.9% | HK-18: 7/8 (+0.003%) | M=64: 4.9627 | M=144: 5.3357</text>
+<text x="480" y="307" font-size="10.0" font-weight="700" fill="#f8fafc">Phase 20B Signed Convex/Concave Tori (±H)</text>
+<text x="480" y="321" font-size="9.5" fill="#34d399">Wire: 89.4% | HK-18: 8/8 (+0%) | M=64: 4.9617 | M=144: 5.3317</text>
+<rect x="20" y="360" width="1040" height="242" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="384" font-size="12.6" font-weight="700" fill="#f59e0b">C. Do We Still Need Big R &amp; 3 Triangles? Full-Reflattening Convolving Butterfly Rings (R = 1.0, Ops ~ M^0.966)</text>
+<text x="34" y="407" font-size="10.1" font-weight="500" fill="#cbd5e1">Static 180° Antipodal Flip Only (Equal 4-Start, No Rings)</text>
+<text x="650" y="407" font-size="10.1" font-weight="500" fill="#94a3b8">ExactMax: 6/8 | MaxOpt: 99.9954% | Min→Max Ruler: 99.9935%</text>
+<text x="34" y="428" font-size="10.1" font-weight="700" fill="#fde68a">Full Sphere Reflatten + Convolving 3-Band Golden-Triangle Rings</text>
+<text x="650" y="428" font-size="10.1" font-weight="700" fill="#34d399">ExactMax: 7/8 | MaxOpt: 99.9996% | Min→Max Ruler: 99.9994%</text>
+<rect x="42" y="548" width="132" height="8" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.1" opacity="0.85"/>
+<text x="108" y="542" font-size="9.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">43,929 ops</text>
+<text x="108" y="574" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 36</text>
+<text x="108" y="589" font-size="9.2" fill="#94a3b8" text-anchor="middle">1220 ops/city · 9.11 ms</text>
+<rect x="240" y="545" width="132" height="11" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.1" opacity="0.85"/>
+<text x="306" y="539" font-size="9.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">96,983 ops</text>
+<text x="306" y="574" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 72</text>
+<text x="306" y="589" font-size="9.2" fill="#94a3b8" text-anchor="middle">1347 ops/city · 23.46 ms</text>
+<rect x="438" y="535" width="132" height="21" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.1" opacity="0.85"/>
+<text x="504" y="529" font-size="9.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">185,558 ops</text>
+<text x="504" y="574" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 144</text>
+<text x="504" y="589" font-size="9.2" fill="#94a3b8" text-anchor="middle">1289 ops/city · 43.3 ms</text>
+<rect x="636" y="512" width="132" height="44" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.1" opacity="0.85"/>
+<text x="702" y="506" font-size="9.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">388,175 ops</text>
+<text x="702" y="574" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 288</text>
+<text x="702" y="589" font-size="9.2" fill="#94a3b8" text-anchor="middle">1348 ops/city · 71.42 ms</text>
+<rect x="834" y="486" width="132" height="70" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.1" opacity="0.85"/>
+<text x="900" y="480" font-size="9.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">623,690 ops</text>
+<text x="900" y="574" font-size="10.2" font-weight="700" fill="#f8fafc" text-anchor="middle">M = 576</text>
+<text x="900" y="589" font-size="9.2" fill="#94a3b8" text-anchor="middle">1083 ops/city · 120.84 ms</text>
+</svg>

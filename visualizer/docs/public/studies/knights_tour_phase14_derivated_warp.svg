@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" font-family="system-ui, -apple-system, sans-serif">
+<rect width="960" height="500" fill="#0b1020" rx="12"/>
+<text x="28" y="34" font-size="16" font-weight="700" fill="#f8fafc">Phase 14: Derivating Both Whole-Projection Conformal Scale &amp; Per-Square Anisotropic Saddle Metric</text>
+<text x="28" y="54" font-size="12" fill="#94a3b8">Whole-Projection Conformal Log-Chart Eliminates Multi-Ring Scale Drift; Per-Square Shear + Saddle Fibers Jump Pure-Parity to 100% (51/51 Clauses at M=4,947)</text>
+<rect x="24" y="72" width="440" height="404" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="40" y="96" font-size="13.5" font-weight="700" fill="#34d399">A. Conformal Rings + Geodesic Clause Saddles (100% Pure Parity)</text>
+<text x="40" y="114" font-size="11" fill="#94a3b8">R_v = R_0 φ^(0.38v), per-square diagonal shear τ=2.60, saddle fibers d=1.05</text>
+<circle cx="244" cy="285" r="71.3" fill="none" stroke="#1e293b" stroke-dasharray="3 3"/>
+<circle cx="244" cy="285" r="85.5" fill="none" stroke="#1e293b" stroke-dasharray="3 3"/>
+<circle cx="244" cy="285" r="102.7" fill="none" stroke="#1e293b" stroke-dasharray="3 3"/>
+<line x1="329.1" y1="249.0" x2="349.3" y2="250.8" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="329.1" y1="249.0" x2="331.7" y2="256.5" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="329.1" y1="249.0" x2="306.2" y2="239.8" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="232.6" y1="193.5" x2="244.0" y2="192.8" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="232.6" y1="193.5" x2="209.8" y2="179.7" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="232.6" y1="193.5" x2="244.0" y2="208.2" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="153.8" y1="265.7" x2="151.8" y2="285.0" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="153.8" y1="265.7" x2="170.9" y2="261.3" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="153.8" y1="265.7" x2="138.7" y2="250.8" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="215.2" y1="373.7" x2="209.8" y2="390.3" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="215.2" y1="373.7" x2="220.3" y2="358.1" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="215.2" y1="373.7" x2="215.5" y2="372.7" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="304.5" y1="354.8" x2="298.2" y2="359.6" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="304.5" y1="354.8" x2="306.2" y2="330.2" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<line x1="304.5" y1="354.8" x2="309.1" y2="374.6" stroke="#f59e0b" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.5"/>
+<polygon points="322.9,285.0 336.2,285.0 331.7,256.5 319.0,260.6 307.8,238.7 318.6,230.8 298.2,210.4 290.3,221.2 268.4,210.0 272.5,197.3 244.0,192.8 244.0,206.1 219.6,210.0 215.5,197.3 189.8,210.4 197.7,221.2 180.2,238.7 169.4,230.8 156.3,256.5 169.0,260.6 165.1,285.0 151.8,285.0 153.8,265.7 156.3,313.5 169.0,309.4 180.2,331.3 169.4,339.2 189.8,359.6 197.7,348.8 219.6,360.0 215.5,372.7 215.2,373.7 244.0,377.2 244.0,363.9 268.4,360.0 272.5,372.7 298.2,359.6 290.3,348.8 307.8,331.3 318.6,339.2 331.7,313.5 319.0,309.4 320.8,285.0 309.7,285.0 306.5,264.7 317.1,261.3 306.2,239.8 297.1,246.4 282.6,231.9 289.2,222.8 267.7,211.9 264.3,222.5 244.0,219.3 244.0,208.2 232.6,193.5 220.3,211.9 223.7,222.5 205.4,231.9 198.8,222.8 181.8,239.8 190.9,246.4 181.5,264.7 170.9,261.3 167.2,285.0 178.3,285.0 181.5,305.3 170.9,308.7 181.8,330.2 190.9,323.6 205.4,338.1 198.8,347.2 220.3,358.1 223.7,347.5 244.0,350.7 244.0,361.8 267.7,358.1 264.3,347.5 282.6,338.1 289.2,347.2 306.2,330.2 297.1,323.6 306.5,305.3 317.1,308.7 304.5,354.8 309.1,374.6 299.6,361.6 273.3,375.0 278.2,390.3 244.0,395.7 244.0,379.7 214.7,375.0 209.8,390.3 178.9,374.6 188.4,361.6 167.4,340.6 154.4,350.1 138.7,319.2 154.0,314.3 149.3,285.0 133.3,285.0 138.7,250.8 154.0,255.7 167.4,229.4 154.4,219.9 178.9,195.4 188.4,208.4 214.7,195.0 209.8,179.7 244.0,174.3 244.0,190.3 273.3,195.0 278.2,179.7 309.1,195.4 299.6,208.4 320.6,229.4 333.6,219.9 329.1,249.0 349.3,250.8 334.0,255.7 338.7,285.0 354.7,285.0 349.3,319.2 333.6,350.1 320.6,340.6 334.0,314.3" fill="none" stroke="#10b981" stroke-width="1.6" opacity="0.92"/>
+<circle cx="320.8" cy="285.0" r="2.3" fill="#38bdf8"/>
+<circle cx="309.7" cy="285.0" r="2.3" fill="#38bdf8"/>
+<circle cx="317.1" cy="261.3" r="2.3" fill="#38bdf8"/>
+<circle cx="306.5" cy="264.7" r="2.3" fill="#38bdf8"/>
+<circle cx="306.2" cy="239.8" r="2.3" fill="#38bdf8"/>
+<circle cx="297.1" cy="246.4" r="2.3" fill="#38bdf8"/>
+<circle cx="289.2" cy="222.8" r="2.3" fill="#38bdf8"/>
+<circle cx="282.6" cy="231.9" r="2.3" fill="#38bdf8"/>
+<circle cx="267.7" cy="211.9" r="2.3" fill="#38bdf8"/>
+<circle cx="264.3" cy="222.5" r="2.3" fill="#38bdf8"/>
+<circle cx="244.0" cy="208.2" r="2.3" fill="#38bdf8"/>
+<circle cx="244.0" cy="219.3" r="2.3" fill="#38bdf8"/>
+<circle cx="220.3" cy="211.9" r="2.3" fill="#38bdf8"/>
+<circle cx="223.7" cy="222.5" r="2.3" fill="#38bdf8"/>
+<circle cx="198.8" cy="222.8" r="2.3" fill="#38bdf8"/>
+<circle cx="205.4" cy="231.9" r="2.3" fill="#38bdf8"/>
+<circle cx="181.8" cy="239.8" r="2.3" fill="#38bdf8"/>
+<circle cx="190.9" cy="246.4" r="2.3" fill="#38bdf8"/>
+<circle cx="170.9" cy="261.3" r="2.3" fill="#38bdf8"/>
+<circle cx="181.5" cy="264.7" r="2.3" fill="#38bdf8"/>
+<circle cx="167.2" cy="285.0" r="2.3" fill="#38bdf8"/>
+<circle cx="178.3" cy="285.0" r="2.3" fill="#38bdf8"/>
+<circle cx="170.9" cy="308.7" r="2.3" fill="#38bdf8"/>
+<circle cx="181.5" cy="305.3" r="2.3" fill="#38bdf8"/>
+<circle cx="181.8" cy="330.2" r="2.3" fill="#38bdf8"/>
+<circle cx="190.9" cy="323.6" r="2.3" fill="#38bdf8"/>
+<circle cx="198.8" cy="347.2" r="2.3" fill="#38bdf8"/>
+<circle cx="205.4" cy="338.1" r="2.3" fill="#38bdf8"/>
+<circle cx="220.3" cy="358.1" r="2.3" fill="#38bdf8"/>
+<circle cx="223.7" cy="347.5" r="2.3" fill="#38bdf8"/>
+<circle cx="244.0" cy="361.8" r="2.3" fill="#38bdf8"/>
+<circle cx="244.0" cy="350.7" r="2.3" fill="#38bdf8"/>
+<circle cx="267.7" cy="358.1" r="2.3" fill="#38bdf8"/>
+<circle cx="264.3" cy="347.5" r="2.3" fill="#38bdf8"/>
+<circle cx="289.2" cy="347.2" r="2.3" fill="#38bdf8"/>
+<circle cx="282.6" cy="338.1" r="2.3" fill="#38bdf8"/>
+<circle cx="306.2" cy="330.2" r="2.3" fill="#38bdf8"/>
+<circle cx="297.1" cy="323.6" r="2.3" fill="#38bdf8"/>
+<circle cx="317.1" cy="308.7" r="2.3" fill="#38bdf8"/>
+<circle cx="306.5" cy="305.3" r="2.3" fill="#38bdf8"/>
+<circle cx="336.2" cy="285.0" r="2.3" fill="#a78bfa"/>
+<circle cx="322.9" cy="285.0" r="2.3" fill="#a78bfa"/>
+<circle cx="331.7" cy="256.5" r="2.3" fill="#a78bfa"/>
+<circle cx="319.0" cy="260.6" r="2.3" fill="#a78bfa"/>
+<circle cx="318.6" cy="230.8" r="2.3" fill="#a78bfa"/>
+<circle cx="307.8" cy="238.7" r="2.3" fill="#a78bfa"/>
+<circle cx="298.2" cy="210.4" r="2.3" fill="#a78bfa"/>
+<circle cx="290.3" cy="221.2" r="2.3" fill="#a78bfa"/>
+<circle cx="272.5" cy="197.3" r="2.3" fill="#a78bfa"/>
+<circle cx="268.4" cy="210.0" r="2.3" fill="#a78bfa"/>
+<circle cx="244.0" cy="192.8" r="2.3" fill="#a78bfa"/>
+<circle cx="244.0" cy="206.1" r="2.3" fill="#a78bfa"/>
+<circle cx="215.5" cy="197.3" r="2.3" fill="#a78bfa"/>
+<circle cx="219.6" cy="210.0" r="2.3" fill="#a78bfa"/>
+<circle cx="189.8" cy="210.4" r="2.3" fill="#a78bfa"/>
+<circle cx="197.7" cy="221.2" r="2.3" fill="#a78bfa"/>
+<circle cx="169.4" cy="230.8" r="2.3" fill="#a78bfa"/>
+<circle cx="180.2" cy="238.7" r="2.3" fill="#a78bfa"/>
+<circle cx="156.3" cy="256.5" r="2.3" fill="#a78bfa"/>
+<circle cx="169.0" cy="260.6" r="2.3" fill="#a78bfa"/>
+<circle cx="151.8" cy="285.0" r="2.3" fill="#a78bfa"/>
+<circle cx="165.1" cy="285.0" r="2.3" fill="#a78bfa"/>
+<circle cx="156.3" cy="313.5" r="2.3" fill="#a78bfa"/>
+<circle cx="169.0" cy="309.4" r="2.3" fill="#a78bfa"/>
+<circle cx="169.4" cy="339.2" r="2.3" fill="#a78bfa"/>
+<circle cx="180.2" cy="331.3" r="2.3" fill="#a78bfa"/>
+<circle cx="189.8" cy="359.6" r="2.3" fill="#a78bfa"/>
+<circle cx="197.7" cy="348.8" r="2.3" fill="#a78bfa"/>
+<circle cx="215.5" cy="372.7" r="2.3" fill="#a78bfa"/>
+<circle cx="219.6" cy="360.0" r="2.3" fill="#a78bfa"/>
+<circle cx="244.0" cy="377.2" r="2.3" fill="#a78bfa"/>
+<circle cx="244.0" cy="363.9" r="2.3" fill="#a78bfa"/>
+<circle cx="272.5" cy="372.7" r="2.3" fill="#a78bfa"/>
+<circle cx="268.4" cy="360.0" r="2.3" fill="#a78bfa"/>
+<circle cx="298.2" cy="359.6" r="2.3" fill="#a78bfa"/>
+<circle cx="290.3" cy="348.8" r="2.3" fill="#a78bfa"/>
+<circle cx="318.6" cy="339.2" r="2.3" fill="#a78bfa"/>
+<circle cx="307.8" cy="331.3" r="2.3" fill="#a78bfa"/>
+<circle cx="331.7" cy="313.5" r="2.3" fill="#a78bfa"/>
+<circle cx="319.0" cy="309.4" r="2.3" fill="#a78bfa"/>
+<circle cx="354.7" cy="285.0" r="2.3" fill="#34d399"/>
+<circle cx="338.7" cy="285.0" r="2.3" fill="#34d399"/>
+<circle cx="349.3" cy="250.8" r="2.3" fill="#34d399"/>
+<circle cx="334.0" cy="255.7" r="2.3" fill="#34d399"/>
+<circle cx="333.6" cy="219.9" r="2.3" fill="#34d399"/>
+<circle cx="320.6" cy="229.4" r="2.3" fill="#34d399"/>
+<circle cx="309.1" cy="195.4" r="2.3" fill="#34d399"/>
+<circle cx="299.6" cy="208.4" r="2.3" fill="#34d399"/>
+<circle cx="278.2" cy="179.7" r="2.3" fill="#34d399"/>
+<circle cx="273.3" cy="195.0" r="2.3" fill="#34d399"/>
+<circle cx="244.0" cy="174.3" r="2.3" fill="#34d399"/>
+<circle cx="244.0" cy="190.3" r="2.3" fill="#34d399"/>
+<circle cx="209.8" cy="179.7" r="2.3" fill="#34d399"/>
+<circle cx="214.7" cy="195.0" r="2.3" fill="#34d399"/>
+<circle cx="178.9" cy="195.4" r="2.3" fill="#34d399"/>
+<circle cx="188.4" cy="208.4" r="2.3" fill="#34d399"/>
+<circle cx="154.4" cy="219.9" r="2.3" fill="#34d399"/>
+<circle cx="167.4" cy="229.4" r="2.3" fill="#34d399"/>
+<circle cx="138.7" cy="250.8" r="2.3" fill="#34d399"/>
+<circle cx="154.0" cy="255.7" r="2.3" fill="#34d399"/>
+<circle cx="133.3" cy="285.0" r="2.3" fill="#34d399"/>
+<circle cx="149.3" cy="285.0" r="2.3" fill="#34d399"/>
+<circle cx="138.7" cy="319.2" r="2.3" fill="#34d399"/>
+<circle cx="154.0" cy="314.3" r="2.3" fill="#34d399"/>
+<circle cx="154.4" cy="350.1" r="2.3" fill="#34d399"/>
+<circle cx="167.4" cy="340.6" r="2.3" fill="#34d399"/>
+<circle cx="178.9" cy="374.6" r="2.3" fill="#34d399"/>
+<circle cx="188.4" cy="361.6" r="2.3" fill="#34d399"/>
+<circle cx="209.8" cy="390.3" r="2.3" fill="#34d399"/>
+<circle cx="214.7" cy="375.0" r="2.3" fill="#34d399"/>
+<circle cx="244.0" cy="395.7" r="2.3" fill="#34d399"/>
+<circle cx="244.0" cy="379.7" r="2.3" fill="#34d399"/>
+<circle cx="278.2" cy="390.3" r="2.3" fill="#34d399"/>
+<circle cx="273.3" cy="375.0" r="2.3" fill="#34d399"/>
+<circle cx="309.1" cy="374.6" r="2.3" fill="#34d399"/>
+<circle cx="299.6" cy="361.6" r="2.3" fill="#34d399"/>
+<circle cx="333.6" cy="350.1" r="2.3" fill="#34d399"/>
+<circle cx="320.6" cy="340.6" r="2.3" fill="#34d399"/>
+<circle cx="349.3" cy="319.2" r="2.3" fill="#34d399"/>
+<circle cx="334.0" cy="314.3" r="2.3" fill="#34d399"/>
+<circle cx="329.1" cy="249.0" r="4.6" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+<circle cx="232.6" cy="193.5" r="4.6" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+<circle cx="153.8" cy="265.7" r="4.6" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+<circle cx="215.2" cy="373.7" r="4.6" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+<circle cx="304.5" cy="354.8" r="4.6" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+<rect x="484" y="72" width="452" height="404" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="502" y="96" font-size="13.5" font-weight="700" fill="#38bdf8">B. Derivated Riemannian Warp Across Coupled 3-SAT (M = 150..4,947)</text>
+<text x="502" y="114" font-size="11" fill="#94a3b8">100% pure single-truth-value parity on every variable; +1.00 exact UNSAT barrier</text>
+<text x="502" y="148" font-size="12" font-weight="600" fill="#e2e8f0">3-Var 6-Clause Coupled SAT (M=150)</text>
+<text x="502" y="164" font-size="10.5" fill="#94a3b8">Pure Parity: 100% | Clauses: 6/6 | Tour Gap: -0.684% | 16.87 ms</text>
+<rect x="502" y="172" width="260" height="12" rx="4" fill="#1e293b"/>
+<rect x="502" y="172" width="260" height="12" rx="4" fill="#10b981"/>
+<text x="772" y="182" font-size="11" font-weight="700" fill="#10b981">6/6 (100.0%)</text>
+<text x="502" y="212" font-size="12" font-weight="600" fill="#e2e8f0">3-Var 8-Clause UNSAT Control (M=200)</text>
+<text x="502" y="228" font-size="10.5" fill="#94a3b8">Pure Parity: 100% | Clauses: 7/8 | Tour Gap: -0.128% | 16.58 ms</text>
+<rect x="502" y="236" width="260" height="12" rx="4" fill="#1e293b"/>
+<rect x="502" y="236" width="228" height="12" rx="4" fill="#f59e0b"/>
+<text x="772" y="246" font-size="11" font-weight="700" fill="#f59e0b">7/8 (87.5%)</text>
+<text x="502" y="276" font-size="12" font-weight="600" fill="#e2e8f0">5-Var 21-Clause Critical SAT (α=4.20) (M=861)</text>
+<text x="502" y="292" font-size="10.5" fill="#94a3b8">Pure Parity: 100% | Clauses: 20/21 | Tour Gap: +0.35% | 88.83 ms</text>
+<rect x="502" y="300" width="260" height="12" rx="4" fill="#1e293b"/>
+<rect x="502" y="300" width="248" height="12" rx="4" fill="#38bdf8"/>
+<text x="772" y="310" font-size="11" font-weight="700" fill="#38bdf8">20/21 (95.2%)</text>
+<text x="502" y="340" font-size="12" font-weight="600" fill="#e2e8f0">8-Var 34-Clause Critical SAT (α=4.25) (M=2210)</text>
+<text x="502" y="356" font-size="10.5" fill="#94a3b8">Pure Parity: 100% | Clauses: 32/34 | Tour Gap: +0.119% | 315.81 ms</text>
+<rect x="502" y="364" width="260" height="12" rx="4" fill="#1e293b"/>
+<rect x="502" y="364" width="245" height="12" rx="4" fill="#38bdf8"/>
+<text x="772" y="374" font-size="11" font-weight="700" fill="#38bdf8">32/34 (94.1%)</text>
+<text x="502" y="404" font-size="12" font-weight="600" fill="#e2e8f0">12-Var 51-Clause Critical SAT (α=4.25) (M=4947)</text>
+<text x="502" y="420" font-size="10.5" fill="#94a3b8">Pure Parity: 100% | Clauses: 51/51 | Tour Gap: +0.005% | 883.24 ms</text>
+<rect x="502" y="428" width="260" height="12" rx="4" fill="#1e293b"/>
+<rect x="502" y="428" width="260" height="12" rx="4" fill="#10b981"/>
+<text x="772" y="438" font-size="11" font-weight="700" fill="#10b981">51/51 (100.0%)</text>
+</svg>

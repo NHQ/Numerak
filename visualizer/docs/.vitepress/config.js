@@ -141,7 +141,15 @@ export default defineConfig({
             { text: 'Phase 9: 3-Gear Golden Triangles (M=8..89)', link: '/studies/knights_tour_phase9_three_gear_golden_triangle_study' },
             { text: 'Phase 10: glog GD & Max-TSP (M=8..89)', link: '/studies/knights_tour_phase10_glog_gradient_descent_study' },
             { text: 'Phase 11: Min/Max Polarity & Inverted Tri', link: '/studies/knights_tour_phase11_inverted_triangle_minmax_study' },
-            { text: 'Phase 12: Focal Co-Shrinking & 610-City Ops', link: '/studies/knights_tour_phase12_focal_conjoint_scaling_study' }
+            { text: 'Phase 12: Focal Co-Shrinking & 610-City Ops', link: '/studies/knights_tour_phase12_focal_conjoint_scaling_study' },
+            { text: 'Phase 13: Two Parallel Circles & 3-SAT Gadgets', link: '/studies/knights_tour_phase13_spherical_ribbon_gadget_study' },
+            { text: 'Phase 14: Derivated Conformal + Per-Square Warp', link: '/studies/knights_tour_phase14_derivated_warp_study' },
+            { text: 'Phase 15: 3-XOR Min↔Max & Golden Pyramids', link: '/studies/knights_tour_phase15_minmax_xor_golden_pyramid_study' },
+            { text: 'Phase 16: 3-DOF Spherical-Apex Golden Cones', link: '/studies/knights_tour_phase16_golden_cone_spherical_apex_study' },
+            { text: 'Phase 17: Linear & Sublinear Level-4 Proofs', link: '/studies/knights_tour_phase17_linear_sublinear_blossom_proof_study' },
+            { text: 'Phase 18: Overhanging Spiraloids & T² Tendrils', link: '/studies/knights_tour_phase18_spiraloid_toroidal_morphogen_study' },
+            { text: 'Phase 19: 3D Botanical Spheroid & Bumblebee', link: '/studies/knights_tour_phase19_spheroid_botanical_bumblebee_study' },
+            { text: 'Phase 20: Signed Manifold Tori & Butterfly Rings', link: '/studies/knights_tour_phase20_signed_manifold_torus_butterfly_rings_study' }
           ]
         },
         {

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 580" width="1060" height="580" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1060" height="580" fill="#0b1020" rx="12"/>
+<text x="26" y="33" font-size="15.2" font-weight="700" fill="#f8fafc">Phase 18: Intersecting-Sphere Overhanging Spiraloid Cones &amp; Toroidal Botanical Offshoots (T² × T²)</text>
+<text x="26" y="53" font-size="11.3" fill="#94a3b8">Cotangent Shelf-Pinch Law ρ(t) = H(t)·cot(γ(t)), Vertically Overhanging Neighbor Squares, Dangling Toroidal Tendrils, &amp; Multi-Node Petal Comb Proofs</text>
+<rect x="20" y="70" width="440" height="238" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="93" font-size="12.8" font-weight="700" fill="#34d399">A. Intersecting Spheres, Spiraloid Pinch &amp; Toroidal Tendril</text>
+<text x="34" y="110" font-size="10.2" fill="#94a3b8">Fat ρ = H·cot(γ) → stiff stele | Slender pinched → overhangs neighbor square</text>
+<polygon points="65,272 155,272 175,248 85,248" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<text x="115" y="288" font-size="9.5" fill="#94a3b8" text-anchor="middle">City A Square (Slender)</text>
+<polygon points="185,272 275,272 295,248 205,248" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<text x="238" y="288" font-size="9.5" fill="#94a3b8" text-anchor="middle">City B Square (Overhung!)</text>
+<polygon points="315,272 405,272 425,248 335,248" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>
+<text x="368" y="288" font-size="9.5" fill="#94a3b8" text-anchor="middle">City C (Fat Cotangent)</text>
+<circle cx="132" cy="202" r="72" fill="none" stroke="#38bdf8" stroke-dasharray="4 3" opacity="0.55"/>
+<circle cx="236" cy="204" r="68" fill="none" stroke="#a78bfa" stroke-dasharray="4 3" opacity="0.55"/>
+<path d="M 96,260 L 146,260 L 142,232 L 158,204 L 184,178 L 216,158 L 234,150 L 210,166 L 176,188 L 144,212 L 116,236 Z" fill="#065f46" opacity="0.72" stroke="#34d399" stroke-width="1.5"/>
+<line x1="116" y1="236" x2="142" y2="232" stroke="#6ee7b7" stroke-width="1.2"/>
+<line x1="144" y1="212" x2="158" y2="204" stroke="#6ee7b7" stroke-width="1.2"/>
+<line x1="176" y1="188" x2="184" y2="178" stroke="#6ee7b7" stroke-width="1.2"/>
+<line x1="234" y1="150" x2="234" y2="260" stroke="#f59e0b" stroke-dasharray="2 2" stroke-width="1.2"/>
+<circle cx="234" cy="150" r="4" fill="#f59e0b"/>
+<ellipse cx="250" cy="164" rx="18" ry="8" fill="none" stroke="#fbbf24" stroke-width="2"/>
+<path d="M 234,150 Q 262,152 256,182" fill="none" stroke="#34d399" stroke-width="1.6"/>
+<text x="242" y="138" font-size="9.2" font-weight="700" fill="#fde68a" text-anchor="middle">T² Tendril Overhang</text>
+<polygon points="325,260 412,260 388,224 392,216 374,186 368,186 350,216 354,224" fill="#312e81" opacity="0.75" stroke="#818cf8" stroke-width="1.4"/>
+<text x="370" y="174" font-size="9.0" fill="#c4b5fd" text-anchor="middle">Stiff (Small θ_max)</text>
+<rect x="476" y="70" width="564" height="238" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="490" y="93" font-size="12.8" font-weight="700" fill="#38bdf8">B. Level 3: Blind 2D Crossovers &amp; Dense Clouds (Equal 30-Pass Budget)</text>
+<text x="490" y="110" font-size="10.2" fill="#94a3b8">Overhanging spiraloids + T² tendrils: 7/8 Held-Karp optima, 98.6% crossover &amp; dense M=64/144 win</text>
+<text x="490" y="138" font-size="10.5" font-weight="600" fill="#cbd5e1">Flat 2D Baseline (30-Pass)</text>
+<text x="490" y="154" font-size="10.0" fill="#94a3b8">Wire: 89.6% | HK-18: 4/8 (+1.511%) | M=64: 5.0077 | M=144: 5.3924</text>
+<text x="490" y="181" font-size="10.5" font-weight="600" fill="#cbd5e1">Phase 15 Rigid 4-Sided Golden Pyramid (30-Pass)</text>
+<text x="490" y="197" font-size="10.0" fill="#94a3b8">Wire: 95.2% | HK-18: 5/8 (+0.467%) | M=64: 4.9777 | M=144: 5.3623</text>
+<text x="490" y="224" font-size="10.5" font-weight="600" fill="#cbd5e1">Phase 16 3-DOF Non-Intersecting Cone (30-Pass)</text>
+<text x="490" y="240" font-size="10.0" fill="#94a3b8">Wire: 100% | HK-18: 6/8 (+0.168%) | M=64: 5.0016 | M=144: 5.3771</text>
+<text x="490" y="267" font-size="10.5" font-weight="700" fill="#f8fafc">Phase 18 Overhanging Spiraloid + Toroidal Tendril</text>
+<text x="490" y="283" font-size="10.0" fill="#6ee7b7">Wire: 98.6% | HK-18: 7/8 (+0.417%) | M=64: 4.9777 | M=144: 5.3653</text>
+<rect x="20" y="322" width="1020" height="238" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="346" font-size="13" font-weight="700" fill="#f59e0b">C. Level 4: Adversarial 2-Connected 3-Tooth &amp; 5-Tooth Blossoms via Multi-Node Overhanging Petal Comb Cuts</text>
+<text x="34" y="363" font-size="10.4" fill="#94a3b8">Exact General-Tooth Comb Law x(δ(H)) + Σ_{j=1}^k x(δ(T_j)) ≥ 3k + 1 for multi-city toroidal tendril petals T_j straddling intersecting sphere handles H</text>
+<text x="34" y="394" font-size="10.8" font-weight="600" fill="#f8fafc">2-Connected 3-Tooth Blossom Trap (M=18, HK Exact)</text>
+<text x="465" y="394" font-size="10.3" fill="#94a3b8">Prev: 0.4410% (P17) | Cuts: sub=14, comb=8 | Primal=HK: true</text>
+<text x="805" y="394" font-size="10.8" font-weight="700" fill="#fde68a">Floor 4.40159 ≤ 4.41873 (Gap 0.3879%)</text>
+<text x="34" y="435" font-size="10.8" font-weight="600" fill="#f8fafc">5-Fold Pentagonal 5-Tooth Blossom Trap (M=20, HK Exact)</text>
+<text x="465" y="435" font-size="10.3" fill="#94a3b8">Prev: NEW (5-Tooth) | Cuts: sub=0, comb=0 | Primal=HK: false</text>
+<text x="805" y="435" font-size="10.8" font-weight="700" fill="#10b981">Floor 4.71699 ≤ 4.71699 (Gap 0%)</text>
+<text x="34" y="476" font-size="10.8" font-weight="600" fill="#f8fafc">Two Parallel Circles Odd-Ring (M=90, K=41)</text>
+<text x="465" y="476" font-size="10.3" fill="#94a3b8">Prev: 0.0356% (P17) | Cuts: sub=48, comb=0 | Primal=HK: false</text>
+<text x="805" y="476" font-size="10.8" font-weight="700" fill="#fde68a">Floor 5.7201 ≤ 5.72127 (Gap 0.0206%)</text>
+<text x="34" y="517" font-size="10.8" font-weight="600" fill="#f8fafc">Double Frustrated UNSAT Parity Conflict (M=44)</text>
+<text x="465" y="517" font-size="10.3" fill="#94a3b8">Prev: 0.0000% (P17) | Cuts: sub=33, comb=3</text>
+<text x="805" y="517" font-size="10.8" font-weight="700" fill="#10b981">Floor 6.3987 ≤ 6.3987 (Gap 0.0001%)</text>
+</svg>

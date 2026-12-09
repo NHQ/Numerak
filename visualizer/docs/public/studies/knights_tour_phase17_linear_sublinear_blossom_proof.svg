@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="1040" height="580" font-family="system-ui, -apple-system, sans-serif">
+<rect width="1040" height="580" fill="#0b1020" rx="12"/>
+<text x="26" y="34" font-size="15.5" font-weight="700" fill="#f8fafc">Phase 17: Sublinear Whitepaper Optimizations Applied to Level-4 Global Optimality Proofs</text>
+<text x="26" y="54" font-size="11.5" fill="#94a3b8">Quadratic M^2.034 → Linear M^1.026 Full Proof Floor, Sublinear M^0.024 Incremental Re-Certification, &amp; Focal 3-Tooth Blossom Comb Cuts</text>
+<rect x="20" y="72" width="500" height="486" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="34" y="96" font-size="13" font-weight="700" fill="#34d399">A. Opt 2: Focal Quotient Subtour + 3-Tooth Blossom Comb Cuts</text>
+<text x="34" y="113" font-size="10.5" fill="#94a3b8">x(δ(H)) + Σ x(δ(T_j)) ≥ 3k + 1 slices 2-connected fractional parity blossoms</text>
+<text x="34" y="142" font-size="10.6" font-weight="600" fill="#f8fafc">Two Parallel Circles SAT (M=36)</text>
+<text x="34" y="158" font-size="10.0" fill="#94a3b8">Sparse Edges: 630/630 | Subtour Cuts: 0 | Blossom Comb Cuts: 0</text>
+<text x="34" y="174" font-size="10.4" font-weight="700" fill="#10b981">Floor 5.7543 ≤ Tour 5.7543 | P16: 0.0000% → Phase 17 ProofGap: 0%</text>
+<text x="34" y="210" font-size="10.6" font-weight="600" fill="#f8fafc">Two Parallel Circles Odd-Ring (M=90, P16: 0.0006%)</text>
+<text x="34" y="226" font-size="10.0" fill="#94a3b8">Sparse Edges: 4005/4005 | Subtour Cuts: 21 | Blossom Comb Cuts: 0</text>
+<text x="34" y="242" font-size="10.4" font-weight="700" fill="#38bdf8">Floor 5.71924 ≤ Tour 5.72127 | P16: 0.0006% → Phase 17 ProofGap: 0.0356%</text>
+<text x="34" y="278" font-size="10.6" font-weight="600" fill="#f8fafc">Two Parallel Circles SAT (M=180, 12 Odd Ports)</text>
+<text x="34" y="294" font-size="10.0" fill="#94a3b8">Sparse Edges: 2242/16110 | Subtour Cuts: 0 | Blossom Comb Cuts: 0</text>
+<text x="34" y="310" font-size="10.4" font-weight="700" fill="#10b981">Floor 5.66273 ≤ Tour 5.66273 | P16: NEW → Phase 17 ProofGap: 0%</text>
+<text x="34" y="346" font-size="10.6" font-weight="600" fill="#f8fafc">Frustrated UNSAT Parity Conflict (M=20)</text>
+<text x="34" y="362" font-size="10.0" fill="#94a3b8">Sparse Edges: 190/190 | Subtour Cuts: 17 | Blossom Comb Cuts: 7</text>
+<text x="34" y="378" font-size="10.4" font-weight="700" fill="#10b981">Floor 6.51028 ≤ Tour 6.51028 | P16: 0.0000% → Phase 17 ProofGap: 0%</text>
+<text x="34" y="414" font-size="10.6" font-weight="600" fill="#f8fafc">Double Frustrated UNSAT Parity Conflict (M=44)</text>
+<text x="34" y="430" font-size="10.0" fill="#94a3b8">Sparse Edges: 946/946 | Subtour Cuts: 13 | Blossom Comb Cuts: 4</text>
+<text x="34" y="446" font-size="10.4" font-weight="700" fill="#10b981">Floor 6.3987 ≤ Tour 6.3987 | P16: NEW → Phase 17 ProofGap: 0%</text>
+<text x="34" y="482" font-size="10.6" font-weight="600" fill="#f8fafc">2-Connected 3-Tooth Blossom Trap (M=18, HK=4.41873)</text>
+<text x="34" y="498" font-size="10.0" fill="#94a3b8">Sparse Edges: 153/153 | Subtour Cuts: 12 | Blossom Comb Cuts: 20</text>
+<text x="34" y="514" font-size="10.4" font-weight="700" fill="#38bdf8">Floor 4.39925 ≤ Tour 4.41873 | P16: 0.5794% (no-comb) → Phase 17 ProofGap: 0.441%</text>
+<rect x="536" y="72" width="484" height="486" rx="10" fill="#111827" stroke="#1e293b"/>
+<text x="550" y="96" font-size="13" font-weight="700" fill="#38bdf8">B. Opt 1 &amp; 3: Level-4 Scaling (M = 36 .. 1,144, 31.8× Span)</text>
+<text x="550" y="113" font-size="10.5" fill="#94a3b8">Full Proof Ops ~ M^1.026 | Lattice Cones ~ M^0.355 | Incremental ~ M^0.024</text>
+<text x="550" y="142" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 36 (Sparse 277 vs Complete 630 edges)</text>
+<text x="550" y="158" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 0.239M ops (3.36 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="173" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 297 | Incremental Recertify: 120 ops (12 edges)</text>
+<text x="550" y="208" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 72 (Sparse 518 vs Complete 2556 edges)</text>
+<text x="550" y="224" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 0.443M ops (9.13 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="239" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 531 | Incremental Recertify: 138 ops (14 edges)</text>
+<text x="550" y="274" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 136 (Sparse 953 vs Complete 9180 edges)</text>
+<text x="550" y="290" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 0.864M ops (17.99 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="305" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 735 | Incremental Recertify: 138 ops (14 edges)</text>
+<text x="550" y="340" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 264 (Sparse 1885 vs Complete 34716 edges)</text>
+<text x="550" y="356" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 1.658M ops (41.43 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="371" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 887 | Incremental Recertify: 120 ops (12 edges)</text>
+<text x="550" y="406" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 520 (Sparse 3640 vs Complete 134940 edges)</text>
+<text x="550" y="422" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 3.183M ops (68.23 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="437" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 1017 | Incremental Recertify: 138 ops (14 edges)</text>
+<text x="550" y="472" font-size="10.6" font-weight="600" fill="#e2e8f0">M = 1144 (Sparse 8002 vs Complete 653796 edges)</text>
+<text x="550" y="488" font-size="10.1" fill="#6ee7b7">Full Linear Floor: 8.581M ops (190.64 ms) | Circle ProofGap: 0%</text>
+<text x="550" y="503" font-size="10.0" fill="#fde68a">Sublinear Lattice Cones: 1069 | Incremental Recertify: 138 ops (14 edges)</text>
+</svg>
