@@ -169,7 +169,8 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/theory/index' },
             { text: 'Golden Floating Point (Gloat / iEEEEE)', link: '/theory/golden_gloat_ieeeee_whitepaper' },
-            { text: 'General Ordinal Integer Logarithms', link: '/theory/golden_ordinal_integer_logarithms_whitepaper' }
+            { text: 'General Ordinal Integer Logarithms', link: '/theory/golden_ordinal_integer_logarithms_whitepaper' },
+            { text: 'Conjoint Focal Gear Linear & Sublinear Proofs', link: '/theory/conjoint_focal_gear_linear_scaling_whitepaper' }
           ]
         }
       ],
