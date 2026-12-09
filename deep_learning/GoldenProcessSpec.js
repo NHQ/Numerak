@@ -1625,13 +1625,15 @@ export function buildParastichyInteractionShell(spec) {
 }
 
 /**
- * Zero-Pass Golden-Weyl + Phase/Concavity-Inverted (`+H <-> -H`, `0 <-> pi`) Geometric Seeder:
- * Synthesizes quasi-random spherical spiral seeds paired with their mirror-handedness / concave
- * reflections so symmetric and chiral traps are broken at step `0` before local search begins.
+ * Zero-Pass Golden-Weyl + Enantiomorph Double-Cover (`O(3) -> SO(3)` Broken-Symmetry) Geometric Seeder:
+ * Synthesizes right-handed (`chi = +1`) spire seeds paired with left-handed (`chi = -1`) chiral mirror
+ * enantiomorphs using signed phyllotactic divergence (`+-2*pi / phi^2`), asymmetric butterfly tangent
+ * warp (`tan(theta_G / 2) = phi^(chi * s) * tan(theta / 2)`), and inside-out concave relief (`-0.85`).
  */
 export function synthesizeGoldenWarpedLatticeSeeds(spec, { numSeeds = 8, seed = 1597 } = {}) {
     const P = spec.axes.length;
     const invPhi = 1.0 / PHI;
+    const goldenAngle = 2.0 * Math.PI * invPhi * invPhi;
     const invPhiPowers = [
         invPhi,
         invPhi * invPhi,
@@ -1647,6 +1649,8 @@ export function synthesizeGoldenWarpedLatticeSeeds(spec, { numSeeds = 8, seed = 
         const isMirrorInverted = (s & 1) === 1;
         const phaseShift = isMirrorInverted ? Math.PI : 0.0;
         const chiralSign = isMirrorInverted ? -1.0 : 1.0;
+        const polarityRelief = isMirrorInverted ? -0.85 : 1.0;
+        const butterflyScale = Math.pow(PHI, chiralSign * invPhi * 0.45);
         const choices = new Array(P);
 
         for (let p = 0; p < P; p++) {
@@ -1657,12 +1661,14 @@ export function synthesizeGoldenWarpedLatticeSeeds(spec, { numSeeds = 8, seed = 
                 continue;
             }
             const weyl = (baseOffset + pairIdx * invPhiPowers[p % 5] + (p * invPhi)) % 1.0;
-            const theta = Math.acos(Math.max(-1, Math.min(1, 1.0 - 2.0 * ((p + 0.5) / Math.max(1, P)))));
-            const lambda = (2.0 * Math.PI * (p + pairIdx) * invPhi * invPhi) % (2.0 * Math.PI);
-            const spiralWave = 0.16 * Math.cos(chiralSign * 3.0 * lambda - 5.0 * theta + phaseShift);
+            const theta = Math.acos(Math.max(-0.9999, Math.min(0.9999, 1.0 - 2.0 * ((p + 0.5) / Math.max(1, P)))));
+            const thetaButterfly = 2.0 * Math.atan(butterflyScale * Math.tan(0.5 * theta));
+            const rawLambda = chiralSign * goldenAngle * (p + pairIdx);
+            const lambda = ((rawLambda % (2.0 * Math.PI)) + 2.0 * Math.PI) % (2.0 * Math.PI);
+            const spiralWave = 0.16 * polarityRelief * Math.cos(chiralSign * 3.0 * lambda - 5.0 * thetaButterfly + phaseShift);
             let uNorm = Math.max(0.0, Math.min(0.999999, weyl + spiralWave - Math.floor(weyl + spiralWave)));
             if (isMirrorInverted) {
-                uNorm = 1.0 - uNorm;
+                uNorm = Math.max(0.0, Math.min(0.999999, 1.0 - uNorm));
             }
             choices[p] = Math.max(0, Math.min(C - 1, Math.floor(uNorm * C)));
         }
@@ -1673,6 +1679,132 @@ export function synthesizeGoldenWarpedLatticeSeeds(spec, { numSeeds = 8, seed = 
         });
     }
     return seeds;
+}
+
+/**
+ * Exact `O(P)` Cyclic Transfer-Matrix Viterbi Double-Cover Sheet-Portal Optimizer:
+ * Solves the exact global minimum-energy two-sheet sequence `sigma[0..P-1] in {+1, -1}^P`
+ * across all `2^P` sheet-hopping histories in `4 * P` operations around a closed ring,
+ * guaranteeing even topological portal parity (`portalCrossings % 2 === 0`).
+ */
+export function optimizeChiralPortalSheetSequenceDP(numElements, edgeSheetCostFn) {
+    const P = numElements | 0;
+    if (P <= 0) {
+        return {
+            sigma: new Int8Array(0),
+            totalEnergy: 0,
+            portalCrossings: 0,
+            evenPortalParity: true,
+            plusCount: 0,
+            minusCount: 0,
+            opsCount: 0
+        };
+    }
+    if (P === 1) {
+        const cPlus = edgeSheetCostFn(0, 1, 0, 1);
+        const cMinus = edgeSheetCostFn(0, -1, 0, -1);
+        const s = cPlus <= cMinus ? 1 : -1;
+        return {
+            sigma: Int8Array.from([s]),
+            totalEnergy: Math.min(cPlus, cMinus),
+            portalCrossings: 0,
+            evenPortalParity: true,
+            plusCount: s > 0 ? 1 : 0,
+            minusCount: s < 0 ? 1 : 0,
+            opsCount: 2
+        };
+    }
+
+    const SIGNS = [1, -1];
+    let bestTotal = Infinity;
+    let bestSigma = new Int8Array(P).fill(1);
+    let opsCount = 0;
+
+    for (let s0 = 0; s0 < 2; s0++) {
+        const dp = new Float64Array(2 * P).fill(Infinity);
+        const back = new Int8Array(2 * P).fill(0);
+        dp[s0] = 0;
+
+        for (let k = 1; k < P; k++) {
+            for (let curS = 0; curS < 2; curS++) {
+                let bVal = Infinity;
+                let bPrev = 0;
+                for (let prevS = 0; prevS < 2; prevS++) {
+                    opsCount++;
+                    const prevCost = dp[(k - 1) * 2 + prevS];
+                    if (!Number.isFinite(prevCost)) continue;
+                    const cand = prevCost + edgeSheetCostFn(k - 1, SIGNS[prevS], k, SIGNS[curS]);
+                    if (cand < bVal) {
+                        bVal = cand;
+                        bPrev = prevS;
+                    }
+                }
+                dp[k * 2 + curS] = bVal;
+                back[k * 2 + curS] = bPrev;
+            }
+        }
+
+        for (let lastS = 0; lastS < 2; lastS++) {
+            opsCount++;
+            const cycCost = dp[(P - 1) * 2 + lastS] + edgeSheetCostFn(P - 1, SIGNS[lastS], 0, SIGNS[s0]);
+            if (cycCost < bestTotal) {
+                bestTotal = cycCost;
+                const seq = new Int8Array(P);
+                let cur = lastS;
+                for (let k = P - 1; k >= 1; k--) {
+                    seq[k] = SIGNS[cur];
+                    cur = back[k * 2 + cur];
+                }
+                seq[0] = SIGNS[s0];
+                bestSigma = seq;
+            }
+        }
+    }
+
+    let portalCrossings = 0;
+    let plusCount = 0;
+    let minusCount = 0;
+    for (let k = 0; k < P; k++) {
+        if (bestSigma[k] > 0) plusCount++;
+        else minusCount++;
+        if (bestSigma[k] !== bestSigma[(k + 1) % P]) {
+            portalCrossings++;
+        }
+    }
+
+    return {
+        sigma: bestSigma,
+        totalEnergy: bestTotal,
+        portalCrossings,
+        evenPortalParity: (portalCrossings % 2) === 0,
+        plusCount,
+        minusCount,
+        opsCount
+    };
+}
+
+/**
+ * Measures `O(P)` Enantiomorph Backbone Consensus between two QCSP assignments
+ * (`choicesPlus` from `+1` spire regime and `choicesMinus` from `-1` mirror regime),
+ * isolating invariant backbone axes from frustrated chiral bifurcation pockets.
+ */
+export function measureEnantiomorphConsensus(choicesA, choicesB, { tolerance = 0 } = {}) {
+    const P = Math.min(choicesA.length, choicesB.length);
+    const backboneAxes = [];
+    const pocketAxes = [];
+    for (let p = 0; p < P; p++) {
+        if (Math.abs((choicesA[p] | 0) - (choicesB[p] | 0)) <= tolerance) {
+            backboneAxes.push(p);
+        } else {
+            pocketAxes.push(p);
+        }
+    }
+    return {
+        numAxes: P,
+        backboneAxes,
+        pocketAxes,
+        consensusRatio: P > 0 ? backboneAxes.length / P : 1.0
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -2229,9 +2361,143 @@ export class GoldenProcessRunner {
     }
 
     /**
+     * Exact `O(P)` Cyclic Viterbi Double-Cover Sheet-Portal Optimizer (`S^2_+ #_Gamma S^2_-`):
+     * Maps each movable axis `p` around `baseChoices[p]` to its best `+1` (even-parity overpass)
+     * and `-1` (odd-parity underpass) channel and runs `optimizeChiralPortalSheetSequenceDP`
+     * across all `2^P` sheet-hopping histories in `4 * P` operations to eliminate same-sheet
+     * order-inversion crossovers and hard collisions with even portal parity (`2k` transitions).
+     */
+    optimizePortalSheetsDP(choices = null, { portalPenalty = 0.22 } = {}) {
+        const hv = this.hypervisor;
+        const P = this.spec.axes.length;
+        const base = choices ? [...choices] : (hv.bestTrial ? [...hv.bestTrial.choices] : [...hv._curChoices]);
+        const L = hv.layout;
+
+        const plusCh = new Int32Array(P);
+        const minusCh = new Int32Array(P);
+
+        for (let p = 0; p < P; p++) {
+            const ax = this.spec.axes[p];
+            const C = ax.channels.length;
+            const cur = base[p] | 0;
+            if (C <= 1 || ax.locked) {
+                plusCh[p] = cur;
+                minusCh[p] = cur;
+                continue;
+            }
+            const pickParityChannel = (targetParity) => {
+                if ((cur & 1) === targetParity) return cur;
+                let bestC = cur;
+                let bestScore = -1e18;
+                for (const cand of [cur - 1, cur + 1, cur - 3, cur + 3]) {
+                    if (cand < 0 || cand >= C || (cand & 1) !== targetParity) continue;
+                    const marg = hv.table[L.offMarginal + p * L.maxChannels + cand];
+                    const sc = marg - Math.abs(cand - cur) * 2.0;
+                    if (sc > bestScore) {
+                        bestScore = sc;
+                        bestC = cand;
+                    }
+                }
+                return bestC;
+            };
+            plusCh[p] = pickParityChannel(0);
+            minusCh[p] = pickParityChannel(1);
+        }
+
+        const dpRes = optimizeChiralPortalSheetSequenceDP(P, (u, sigU, v, sigV) => {
+            const cu = sigU > 0 ? plusCh[u] : minusCh[u];
+            const cv = sigV > 0 ? plusCh[v] : minusCh[v];
+            let cost = Math.abs(cu - (base[u] | 0)) * 0.15;
+            if (sigU !== sigV) {
+                cost += portalPenalty;
+            }
+            if (u !== v) {
+                if (this._edgeHasHardViolation(u, v, cu, cv)) {
+                    cost += 1000.0;
+                } else if (u < v && ((cu & 1) === (cv & 1)) && cu > cv) {
+                    cost += 4.0;
+                }
+            }
+            return cost;
+        });
+
+        const nextChoices = new Array(P);
+        for (let p = 0; p < P; p++) {
+            nextChoices[p] = dpRes.sigma[p] > 0 ? plusCh[p] : minusCh[p];
+        }
+        const coh = this.measureCrossoverCoherence(nextChoices);
+
+        return {
+            choices: nextChoices,
+            sigmaByAxis: dpRes.sigma,
+            totalEnergy: dpRes.totalEnergy,
+            portalCrossings: dpRes.portalCrossings,
+            evenPortalParity: dpRes.evenPortalParity,
+            plusCount: dpRes.plusCount,
+            minusCount: dpRes.minusCount,
+            crossoverCoherence: coh.coherence,
+            opsCount: dpRes.opsCount
+        };
+    }
+
+    /**
+     * Recombines two enantiomorph QCSP witnesses (`choicesPlus`, `choicesMinus`) via `O(P)`
+     * Backbone Consensus + Frustrated-Pocket Splice: locks chirally invariant backbone axes
+     * (`E_+ cap E_-`) and splices improving non-overlapping parastichy pockets.
+     */
+    recombineEnantiomorphConsensus(choicesA, choicesB) {
+        const consensus = measureEnantiomorphConsensus(choicesA, choicesB, { tolerance: 0 });
+        const phase = this.spec.phases[0] || { name: 'EnantiomorphSplice' };
+        const evalChoices = (chArr) => {
+            const cfg = this._buildConfigFromChoices(chArr);
+            return this._evaluateSingleProposal(
+                { choices: [...chArr], config: cfg, actionClass: 6, strategy: 'enantiomorph_consensus' },
+                phase,
+                this.hypervisor.trialRows.length,
+                { parityOk: this.parityMismatches === 0 }
+            );
+        };
+
+        const outA = evalChoices(choicesA);
+        const outB = evalChoices(choicesB);
+        let bestChoices = (outB.certVerdict === KLEENE3.CONFIRMED &&
+            (outA.certVerdict !== KLEENE3.CONFIRMED || outB.primaryScore > outA.primaryScore))
+            ? [...choicesB]
+            : [...choicesA];
+        const donorChoices = bestChoices === choicesB ? choicesA : choicesB;
+        let bestOut = bestChoices === choicesB ? outB : outA;
+
+        for (let pi = 0; pi < consensus.pocketAxes.length; pi++) {
+            const p = consensus.pocketAxes[pi];
+            if (bestChoices[p] === donorChoices[p] || this.spec.axes[p].locked) continue;
+            const trial = [...bestChoices];
+            trial[p] = donorChoices[p];
+            if (!evaluateProcessCspCollision(this.spec, trial).ok) continue;
+            const trOut = evalChoices(trial);
+            if (
+                trOut.certVerdict === KLEENE3.CONFIRMED &&
+                (bestOut.certVerdict !== KLEENE3.CONFIRMED || trOut.primaryScore > bestOut.primaryScore)
+            ) {
+                bestChoices = trial;
+                bestOut = trOut;
+            }
+        }
+
+        return {
+            choices: bestChoices,
+            config: bestOut.proposal.config,
+            verdict: bestOut.certVerdict,
+            primaryScore: bestOut.primaryScore,
+            consensusRatio: consensus.consensusRatio,
+            backboneAxes: consensus.backboneAxes,
+            pocketAxes: consensus.pocketAxes
+        };
+    }
+
+    /**
      * Synthesizes a domain-free candidate pool combining all 8 QCSP action classes with
-     * zero-pass Golden-Weyl + phase/concavity-inverted geometric seeding, sparse `Theta(P)`
-     * parastichy chiral overpass/underpass separation, mirror-handedness unknotting, and
+     * zero-pass Golden-Weyl + enantiomorph double-cover seeding, `O(P)` Viterbi portal-sheet DP,
+     * sparse `Theta(P)` parastichy chiral separation, mirror-handedness unknotting, and
      * conflict-directed PAWS_GLOAT252 pair repair.
      */
     _buildLatticeCandidates({ anchorChoices = null, targetCount = 128 } = {}) {
@@ -2401,8 +2667,11 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 4. Linear-time `Theta(P)` Parastichy Chiral Overpass/Underpass Separation (`> 16` axes)
+            // 4. Linear-time `Theta(P)` Viterbi Double-Cover Portal DP & Parastichy Chiral Separation (`> 16` axes)
             if (P > 16 && this._parastichyShell.edges.length > 0 && cands.length < maxPool) {
+                const portalDp = this.optimizePortalSheetsDP(anc);
+                pushExtra(portalDp.choices, 2, 'viterbi_portal_dp');
+
                 const edges = this._parastichyShell.edges;
                 const prioritized = [];
                 const secondary = [];
@@ -2445,8 +2714,8 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 5. Stagnation-triggered Mirror-Handedness Unknotting & Warped/Mirror Escape (`actionClass = 2`)
-            if (this._stepsSinceBestGain >= 4 && movable.length >= 2 && cands.length < maxPool) {
+            // 5. High-D Stagnation-Triggered Mirror Unknotting & Enantiomorph Consensus Splice (`P > 16`)
+            if (P > 16 && this._stepsSinceBestGain >= 4 && movable.length >= 2 && cands.length < maxPool) {
                 const centerAx = movable[hv.trialRows.length % movable.length];
                 const starMirror = [...anc];
                 starMirror[centerAx] = reflectChannel(centerAx, anc[centerAx]);
@@ -2458,10 +2727,25 @@ export class GoldenProcessRunner {
                     }
                 }
                 pushExtra(starMirror, 2, 'chiral_mirror_unknot');
+
+                if (hv.eliteBank.length >= 2) {
+                    const eA = hv.eliteBank[0].choices;
+                    const eB = hv.eliteBank[1].choices;
+                    const cons = measureEnantiomorphConsensus(eA, eB, { tolerance: 0 });
+                    if (cons.pocketAxes.length > 0) {
+                        const spliced = [...eA];
+                        for (let qi = 0; qi < cons.pocketAxes.length; qi += 2) {
+                            const axP = cons.pocketAxes[qi];
+                            if (!this.spec.axes[axP].locked) spliced[axP] = eB[axP];
+                        }
+                        pushExtra(spliced, 2, 'enantiomorph_consensus');
+                    }
+                }
             }
         }
 
         if (
+            P > 16 &&
             ((hv.trialRows.length === 0 && (this.spec.constraints.unaryPotentials || []).length === 0) ||
                 this._stepsSinceBestGain >= 4) &&
             cands.length < maxPool

@@ -17,6 +17,8 @@ import {
     computeExactFocalizationRate,
     buildParastichyInteractionShell,
     synthesizeGoldenWarpedLatticeSeeds,
+    optimizeChiralPortalSheetSequenceDP,
+    measureEnantiomorphConsensus,
     parseGoldenProcessDSL,
     defineGoldenProcess,
     GoldenProcessRunner
@@ -241,13 +243,60 @@ async function main() {
         `Expected dynamic_range to auto-slide onto out-of-range perturbation 125.0, got ${livePert.config.load_mw}`
     );
 
+    // -----------------------------------------------------------------------
+    // 5. Phase-22 `O(P)` Cyclic Viterbi Double-Cover Portal DP & Enantiomorph Consensus
+    // -----------------------------------------------------------------------
+    const M_RING = 10;
+    const ringEdgeCost = (u, sigU, v, sigV) => {
+        const basePlus = Math.sin((u + 1) * 1.37 + v * 0.61) * 2.0 + 3.0;
+        const baseMinus = Math.cos((u + 1) * 1.13 - v * 0.79) * 2.0 + 3.0;
+        if (sigU === sigV) return sigU > 0 ? basePlus : baseMinus;
+        return 0.68 * Math.min(basePlus, baseMinus) + 0.32 * 0.5 * (basePlus + baseMinus) + 0.25;
+    };
+    const viterbiRing = optimizeChiralPortalSheetSequenceDP(M_RING, ringEdgeCost);
+    let exactBest = Infinity;
+    for (let mask = 0; mask < (1 << M_RING); mask++) {
+        let eSum = 0;
+        for (let k = 0; k < M_RING; k++) {
+            const sU = ((mask >> k) & 1) ? -1 : 1;
+            const sV = ((mask >> ((k + 1) % M_RING)) & 1) ? -1 : 1;
+            eSum += ringEdgeCost(k, sU, (k + 1) % M_RING, sV);
+        }
+        if (eSum < exactBest) exactBest = eSum;
+    }
+    assert.ok(
+        Math.abs(viterbiRing.totalEnergy - exactBest) < 1e-11,
+        `Expected O(P) Viterbi portal DP (${viterbiRing.totalEnergy}) == exact 2^10 optimum (${exactBest})`
+    );
+    assert.equal(viterbiRing.evenPortalParity, true, 'Expected even topological portal parity on closed ring');
+
+    const portal48 = runner48.optimizePortalSheetsDP(scrambled);
+    assert.equal(portal48.evenPortalParity, true, 'Expected 2k even portal crossings on 48-axis closed ring');
+    assert.ok(
+        portal48.crossoverCoherence > scrambledCoherence.coherence + 0.20,
+        `Expected single O(P) Viterbi portal pass (${portal48.crossoverCoherence.toFixed(4)}) to jump coherence over single-sheet (${scrambledCoherence.coherence.toFixed(4)})`
+    );
+
+    const cons48 = measureEnantiomorphConsensus(warpedSeeds[0].choices, warpedSeeds[1].choices);
+    assert.ok(cons48.pocketAxes.length > 0, 'Expected O(3)->SO(3) broken-symmetry enantiomorph seeds to diverge on pocket axes');
+    if (sum48.eliteBank.length >= 2) {
+        const recomb = runner48.recombineEnantiomorphConsensus(
+            sum48.eliteBank[0].choices,
+            sum48.eliteBank[1].choices
+        );
+        assert.equal(recomb.verdict, KLEENE3.CONFIRMED);
+    }
+
     runner12.destroy();
     runner48.destroy();
     dynStepRunner.destroy();
     console.log(
-        `[PASS 4/4] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
+        `[PASS 4/5] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
     );
-    console.log('ALL QCSP DYNAMIC RANGE, CHIRAL & LINEAR-TIME UPGRADE TESTS PASSED');
+    console.log(
+        `[PASS 5/5] O(P) Viterbi double-cover portal DP matched exact 2^10 optimum (err=${Math.abs(viterbiRing.totalEnergy - exactBest).toExponential(2)}, portals=${portal48.portalCrossings} even, coherence=${(portal48.crossoverCoherence * 100).toFixed(2)}%)`
+    );
+    console.log('ALL QCSP DYNAMIC RANGE, CHIRAL, DOUBLE-COVER PORTAL & LINEAR-TIME UPGRADE TESTS PASSED');
 }
 
 main().catch((err) => {

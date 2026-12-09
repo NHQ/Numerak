@@ -796,6 +796,105 @@ body {
   }
 }
 
+/* Benchmarks Section (Selectable by Problem Space or by Baseline Language) */
+.nmk-bench-card {
+  background-color: var(--nmk-bg-panel);
+  border: 1px solid var(--nmk-border);
+  border-radius: 3px;
+  min-inline-size: 0;
+}
+
+.nmk-bench-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  padding-block: 0.55rem;
+  padding-inline: 0.85rem;
+  background-color: var(--nmk-bg-elevated);
+  border-block-end: 1px solid var(--nmk-border);
+}
+
+.nmk-pivot-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.nmk-pivot-label {
+  font-family: var(--nmk-mono);
+  font-size: 0.73rem;
+  color: var(--nmk-ink-muted);
+  margin-inline-end: 0.25rem;
+}
+
+.nmk-pivot-btn {
+  appearance: none;
+  cursor: pointer;
+  font-family: var(--nmk-mono);
+  font-size: 0.74rem;
+  padding-block: 0.22rem;
+  padding-inline: 0.62rem;
+  border-radius: 2px;
+  border: 1px solid var(--nmk-border-strong);
+  background-color: var(--nmk-bg-panel);
+  color: var(--nmk-ink-secondary);
+}
+
+.nmk-pivot-btn:hover,
+.nmk-pivot-btn:focus-visible {
+  border-color: var(--nmk-periwinkle);
+  color: var(--nmk-ink);
+  outline: none;
+}
+
+.nmk-pivot-btn[data-active="true"] {
+  border-color: var(--nmk-periwinkle-rule);
+  background-color: var(--nmk-periwinkle-wash);
+  color: var(--nmk-periwinkle-bright);
+  font-weight: 600;
+}
+
+.nmk-bench-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.nmk-bench-note {
+  margin: 0;
+  padding-block: 0.52rem;
+  padding-inline: 0.85rem;
+  font-size: 0.77rem;
+  color: var(--nmk-ink-secondary);
+  border-block-end: 1px solid var(--nmk-border);
+  background-color: rgba(11, 20, 36, 0.55);
+}
+
+.nmk-bench-scale {
+  display: block;
+  font-family: var(--nmk-mono);
+  font-size: 0.71rem;
+  font-weight: 400;
+  color: var(--nmk-ink-muted);
+  margin-block-start: 0.12rem;
+}
+
+.nmk-bench-method {
+  font-family: var(--nmk-mono);
+  font-size: 0.73rem;
+  color: var(--nmk-periwinkle);
+  white-space: nowrap;
+}
+
+.nmk-bench-adv {
+  font-family: var(--nmk-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--nmk-periwinkle-bright);
+}
+
 .nmk-footer {
   margin-block-start: 1.5rem;
   padding-block-start: 0.75rem;

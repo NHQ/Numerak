@@ -1,5 +1,8 @@
 import React, { useRef, useState } from 'react'
 import {
+  BENCHMARK_LANGUAGE_SPACES,
+  BENCHMARK_PROBLEM_SPACES,
+  BENCHMARK_TRACKS,
   HOST_LANGUAGES,
   MCP_CONFIG_SNIPPET,
   MCP_TOOLS_SUMMARY,
@@ -69,15 +72,35 @@ function handleRovingTabKey(event, items, currentId, onSelect, refsMap) {
 export default function App() {
   const [activeLang, setActiveLang] = useState('python')
   const [activeMethod, setActiveMethod] = useState('solve')
+  const [benchPivot, setBenchPivot] = useState('problem')
+  const [activeProblemSpace, setActiveProblemSpace] = useState('all')
+  const [activeBenchLang, setActiveBenchLang] = useState('fortran2018')
 
   const langTabRefs = useRef({})
   const methodTabRefs = useRef({})
+  const benchTabRefs = useRef({})
   const examplesRef = useRef(null)
 
   const langObj =
     HOST_LANGUAGES.find((l) => l.id === activeLang) || HOST_LANGUAGES[0]
   const methodEx = METHOD_EXAMPLES[activeMethod] || METHOD_EXAMPLES.solve
   const callSnippet = methodEx.calls[langObj.id] || methodEx.calls.python
+
+  const benchAxes =
+    benchPivot === 'problem' ? BENCHMARK_PROBLEM_SPACES : BENCHMARK_LANGUAGE_SPACES
+  const activeBenchId =
+    benchPivot === 'problem' ? activeProblemSpace : activeBenchLang
+  const setActiveBenchId =
+    benchPivot === 'problem' ? setActiveProblemSpace : setActiveBenchLang
+  const activeBenchAxis =
+    benchAxes.find((b) => b.id === activeBenchId) || benchAxes[0]
+
+  const visibleBenchmarks = BENCHMARK_TRACKS.filter((row) => {
+    if (benchPivot === 'problem') {
+      return activeProblemSpace === 'all' || row.problemSpace === activeProblemSpace
+    }
+    return row.languages.includes(activeBenchLang)
+  })
 
   const handleCardJump = (methodId) => {
     setActiveMethod(methodId)
@@ -110,6 +133,7 @@ export default function App() {
             </div>
             <nav className="nmk-nav" aria-label="Section navigation">
               <a href="#workloads">Workloads</a>
+              <a href="#benchmarks">Benchmarks</a>
               <a href="#methods">SDK Methods</a>
               <a href="#examples">Examples</a>
               <a href="#mcp">MCP Agents</a>
@@ -120,8 +144,8 @@ export default function App() {
         <PeriwinkleDivider />
 
         <main>
-          {/* 1. Numerak Lead & Numerical Unification Matrix */}
-          <section className="nmk-hero-grid" aria-label="Numerak overview">
+          {/* 1. Lead & Numerical Unification Matrix */}
+          <section className="nmk-hero-grid" aria-label="System overview">
             <div className="nmk-panel">
               <div>
                 <h1 className="nmk-headline">
@@ -155,7 +179,7 @@ export default function App() {
                 <div className="nmk-pillar">
                   <div className="nmk-pillar-title">Adaptive DynamicRange</div>
                   <p className="nmk-pillar-text">
-                    Offload isolated blocks with domains that auto-slide outward and focalize inward on GPU.
+                    Offload isolated blocks with domains that auto-slide outward and zoom inward on GPU.
                   </p>
                 </div>
               </div>
@@ -257,7 +281,132 @@ export default function App() {
 
           <PeriwinkleDivider spaced />
 
-          {/* 3. Overview of the Six SDK Methods & How They Are Modulated */}
+          {/* 3. Benchmarks — Choose by Problem Space or by Baseline Language */}
+          <section id="benchmarks" aria-labelledby="benchmarks-heading">
+            <div className="nmk-section-head">
+              <h2 className="nmk-section-title" id="benchmarks-heading">
+                Verified Benchmarks
+              </h2>
+              <p className="nmk-section-sub">
+                Measured 4.3-minute (257.8s) industrial gauntlet against native -O3 -mcpu=native
+                IEEE-754 real64 baselines. Filter by problem space or by language stack.
+              </p>
+            </div>
+
+            <div className="nmk-bench-card">
+              <div className="nmk-bench-toolbar">
+                <div className="nmk-pivot-group" role="group" aria-label="Benchmark view pivot">
+                  <span className="nmk-pivot-label">View by:</span>
+                  <button
+                    type="button"
+                    className="nmk-pivot-btn"
+                    data-active={benchPivot === 'problem' ? 'true' : 'false'}
+                    onClick={() => setBenchPivot('problem')}
+                  >
+                    Problem Space
+                  </button>
+                  <button
+                    type="button"
+                    className="nmk-pivot-btn"
+                    data-active={benchPivot === 'language' ? 'true' : 'false'}
+                    onClick={() => setBenchPivot('language')}
+                  >
+                    Language &amp; Baseline
+                  </button>
+                </div>
+
+                <div className="nmk-bench-summary">
+                  <span className="nmk-chip nmk-chip-accent">10 / 10 Tracks Won</span>
+                  <span className="nmk-chip">Peak Speedup: 8,445x+</span>
+                  <span className="nmk-chip">Conservation Drift: 0</span>
+                </div>
+              </div>
+
+              <div
+                className="nmk-tablist"
+                role="tablist"
+                aria-label="Benchmark filter categories"
+              >
+                {benchAxes.map((ax) => {
+                  const selected = ax.id === activeBenchAxis.id
+                  return (
+                    <button
+                      key={ax.id}
+                      ref={(el) => {
+                        benchTabRefs.current[ax.id] = el
+                      }}
+                      id={`bench-tab-${ax.id}`}
+                      type="button"
+                      role="tab"
+                      className="nmk-tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setActiveBenchId(ax.id)}
+                      onKeyDown={(e) =>
+                        handleRovingTabKey(
+                          e,
+                          benchAxes,
+                          activeBenchAxis.id,
+                          setActiveBenchId,
+                          benchTabRefs
+                        )
+                      }
+                    >
+                      {ax.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <p className="nmk-bench-note">{activeBenchAxis.note}</p>
+
+              <div
+                tabIndex={0}
+                role="region"
+                aria-labelledby={`bench-tab-${activeBenchAxis.id}`}
+                className="nmk-table-region"
+                style={{ border: 'none', borderRadius: 0 }}
+              >
+                <table className="nmk-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Workload &amp; Scale</th>
+                      <th scope="col">Method</th>
+                      <th scope="col">Compiled Baseline (-O3 real64)</th>
+                      <th scope="col">Unified GPU Runtime</th>
+                      <th scope="col">Measured Advantage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleBenchmarks.map((row) => (
+                      <tr key={row.id}>
+                        <th scope="row">
+                          {row.workload}
+                          <span className="nmk-bench-scale">{row.scale}</span>
+                        </th>
+                        <td data-label="Method">
+                          <span className="nmk-bench-method">{row.method}</span>
+                        </td>
+                        <td data-label="Compiled Baseline (-O3 real64)" className="nmk-cell-partial">
+                          {row.baseline}
+                        </td>
+                        <td data-label="Unified GPU Runtime" className="nmk-cell-yes">
+                          {row.runtime}
+                        </td>
+                        <td data-label="Measured Advantage">
+                          <span className="nmk-bench-adv">{row.advantage}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <PeriwinkleDivider spaced />
+
+          {/* 4. Overview of the Six SDK Methods & How They Are Modulated */}
           <section id="methods" aria-labelledby="methods-heading">
             <div className="nmk-section-head">
               <h2 className="nmk-section-title" id="methods-heading">
@@ -295,7 +444,7 @@ export default function App() {
 
           <PeriwinkleDivider spaced />
 
-          {/* 4. Bidirectional Code Examples */}
+          {/* 5. Bidirectional Code Examples */}
           <section id="examples" ref={examplesRef} aria-labelledby="examples-heading">
             <div className="nmk-section-head">
               <h2 className="nmk-section-title" id="examples-heading">
@@ -366,7 +515,7 @@ export default function App() {
                 <div
                   className="nmk-tablist"
                   role="tablist"
-                  aria-label="Numerak SDK method"
+                  aria-label="SDK method"
                 >
                   {SIX_METHODS.map((m) => {
                     const selected = m.id === activeMethod
@@ -433,7 +582,7 @@ export default function App() {
 
           <PeriwinkleDivider spaced />
 
-          {/* 5. MCP Agent Integration */}
+          {/* 6. MCP Agent Integration */}
           <section id="mcp" aria-labelledby="mcp-heading">
             <div className="nmk-section-head">
               <h2 className="nmk-section-title" id="mcp-heading">
@@ -452,7 +601,7 @@ export default function App() {
                     Deterministic Cloud GPU Tools Instead of Hallucinated Math
                   </h3>
                   <p className="nmk-lead" style={{ marginBlockEnd: '0.6rem' }}>
-                    Connect any MCP-capable agent directly to the Numerak cloud GPU endpoint.
+                    Connect any MCP-capable agent directly to the cloud GPU endpoint.
                     Agents submit extracted code blocks or Process and Game DSL specs to
                     <strong> numerak_compile</strong>, <strong>numerak_solve</strong>,
                     <strong> numerak_verify</strong>, <strong>numerak_optimize</strong>,
