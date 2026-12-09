@@ -139,7 +139,9 @@ export default defineConfig({
             { text: 'Phase 7: Spinning Outer Gear (β≠0)', link: '/studies/knights_tour_phase7_spinning_outer_study' },
             { text: 'Phase 8: φ-Scaling, Shear & Quantum Harmonics', link: '/studies/knights_tour_phase8_phi_scale_shear_study' },
             { text: 'Phase 9: 3-Gear Golden Triangles (M=8..89)', link: '/studies/knights_tour_phase9_three_gear_golden_triangle_study' },
-            { text: 'Phase 10: glog GD & Max-TSP (M=8..89)', link: '/studies/knights_tour_phase10_glog_gradient_descent_study' }
+            { text: 'Phase 10: glog GD & Max-TSP (M=8..89)', link: '/studies/knights_tour_phase10_glog_gradient_descent_study' },
+            { text: 'Phase 11: Min/Max Polarity & Inverted Tri', link: '/studies/knights_tour_phase11_inverted_triangle_minmax_study' },
+            { text: 'Phase 12: Focal Co-Shrinking & 610-City Ops', link: '/studies/knights_tour_phase12_focal_conjoint_scaling_study' }
           ]
         },
         {

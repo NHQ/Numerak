@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1380 560" width="1380" height="560">
+<defs><style>text{font-family:Inter,system-ui,-apple-system,sans-serif;fill:#e2e8f0;}</style></defs>
+<rect width="1380" height="560" rx="14" fill="#070d1a"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#f8fafc">Phase 12: Asymmetric Co-Shrinking (Gear φ⁻¹ vs. Grid (N−2)/N) &amp; Conjoint Focal Scaling (M = 13..610)</text>
+<text x="28" y="54" font-size="12" fill="#94a3b8">Co-shrinking grid eliminates small-R blowup; Focal N/(N−2) + Conjoint Dual-Device scales up to 610 cities cleanly</text>
+<rect x="20" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="36" y="96" font-size="13.5" font-weight="700" fill="#38bdf8">A. Small-R Error Fix: Fixed Grid vs. Co-Shrunk Grid</text>
+<text x="36" y="114" font-size="11" fill="#94a3b8">Arc / EucMin ratio as outer gear shrinks R = 1.44 → 0.21 (φ⁻ˢ)</text>
+<line x1="75" y1="450" x2="425" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="75" y1="165" x2="75" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="75.0,446.9 162.5,420.7 250.0,330.6 337.5,195.4 425.0,180.0" fill="none" stroke="#f43f5e" stroke-width="2.4"/>
+<polyline points="75.0,446.9 162.5,434.9 250.0,431.7 337.5,333.3 425.0,222.7" fill="none" stroke="#fbbf24" stroke-width="2.2"/>
+<polyline points="75.0,446.9 162.5,447.0 250.0,447.0 337.5,446.7 425.0,447.0" fill="none" stroke="#22d3ee" stroke-width="2.6"/>
+<circle cx="75.0" cy="446.9" r="3.4" fill="#f43f5e"/>
+<circle cx="75.0" cy="446.9" r="3.4" fill="#fbbf24"/>
+<circle cx="75.0" cy="446.9" r="3.8" fill="#22d3ee"/>
+<text x="75.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">R=1.44</text>
+<circle cx="162.5" cy="420.7" r="3.4" fill="#f43f5e"/>
+<circle cx="162.5" cy="434.9" r="3.4" fill="#fbbf24"/>
+<circle cx="162.5" cy="447.0" r="3.8" fill="#22d3ee"/>
+<text x="162.5" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">R=0.89</text>
+<circle cx="250.0" cy="330.6" r="3.4" fill="#f43f5e"/>
+<circle cx="250.0" cy="431.7" r="3.4" fill="#fbbf24"/>
+<circle cx="250.0" cy="447.0" r="3.8" fill="#22d3ee"/>
+<text x="250.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">R=0.55</text>
+<circle cx="337.5" cy="195.4" r="3.4" fill="#f43f5e"/>
+<circle cx="337.5" cy="333.3" r="3.4" fill="#fbbf24"/>
+<circle cx="337.5" cy="446.7" r="3.8" fill="#22d3ee"/>
+<text x="337.5" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">R=0.34</text>
+<circle cx="425.0" cy="180.0" r="3.4" fill="#f43f5e"/>
+<circle cx="425.0" cy="222.7" r="3.4" fill="#fbbf24"/>
+<circle cx="425.0" cy="447.0" r="3.8" fill="#22d3ee"/>
+<text x="425.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">R=0.21</text>
+<text x="86" y="150" font-size="10.2" fill="#f43f5e">— Fixed Unshrunk Grid (5.446× at R=0.21)</text>
+<text x="86" y="167" font-size="10.2" fill="#fbbf24">— Asymmetric ((N−2)/N)^s Grid (4.735×)</text>
+<text x="86" y="184" font-size="10.2" fill="#22d3ee">— Tight Focal Co-Shrunk Grid (1×)</text>
+<text x="36" y="518" font-size="10.5" fill="#94a3b8">Co-shrinking grid holds gear arc at ~1× even when R shrinks 6.85×.</text>
+<rect x="475" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="493" y="96" font-size="13.5" font-weight="700" fill="#34d399">B. Estimated Total Ops: Conjoint Focal vs. Brute-Force M²</text>
+<text x="493" y="114" font-size="11" fill="#94a3b8">Empirical Ops ~ M^1.07 (vs O(M²) brute force; 109.33× fewer ops at M=610)</text>
+<line x1="525" y1="450" x2="880" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="525" y1="165" x2="525" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="525.0,295.3 569.4,292.0 613.8,273.5 658.1,255.5 702.5,241.5 746.9,229.0 791.3,212.6 835.6,196.9 880.0,180.0" fill="none" stroke="#f43f5e" stroke-width="2.0" stroke-dasharray="5 3"/>
+<polyline points="525.0,308.6 569.4,318.0 613.8,306.1 658.1,294.8 702.5,286.8 746.9,283.5 791.3,274.1 835.6,265.2 880.0,256.1" fill="none" stroke="#34d399" stroke-width="2.6"/>
+<polyline points="525.0,450.0 569.4,430.1 613.8,411.2 658.1,392.0 702.5,377.0 746.9,361.2 791.3,349.3 835.6,330.2 880.0,315.6" fill="none" stroke="#fbbf24" stroke-width="2.0"/>
+<circle cx="525.0" cy="295.3" r="3.0" fill="#f43f5e"/>
+<circle cx="525.0" cy="308.6" r="3.8" fill="#34d399"/>
+<circle cx="525.0" cy="450.0" r="3.0" fill="#fbbf24"/>
+<text x="525.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">13</text>
+<circle cx="569.4" cy="292.0" r="3.0" fill="#f43f5e"/>
+<circle cx="569.4" cy="318.0" r="3.8" fill="#34d399"/>
+<circle cx="569.4" cy="430.1" r="3.0" fill="#fbbf24"/>
+<text x="569.4" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">21</text>
+<circle cx="613.8" cy="273.5" r="3.0" fill="#f43f5e"/>
+<circle cx="613.8" cy="306.1" r="3.8" fill="#34d399"/>
+<circle cx="613.8" cy="411.2" r="3.0" fill="#fbbf24"/>
+<text x="613.8" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">34</text>
+<circle cx="658.1" cy="255.5" r="3.0" fill="#f43f5e"/>
+<circle cx="658.1" cy="294.8" r="3.8" fill="#34d399"/>
+<circle cx="658.1" cy="392.0" r="3.0" fill="#fbbf24"/>
+<text x="658.1" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">55</text>
+<circle cx="702.5" cy="241.5" r="3.0" fill="#f43f5e"/>
+<circle cx="702.5" cy="286.8" r="3.8" fill="#34d399"/>
+<circle cx="702.5" cy="377.0" r="3.0" fill="#fbbf24"/>
+<text x="702.5" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">89</text>
+<circle cx="746.9" cy="229.0" r="3.0" fill="#f43f5e"/>
+<circle cx="746.9" cy="283.5" r="3.8" fill="#34d399"/>
+<circle cx="746.9" cy="361.2" r="3.0" fill="#fbbf24"/>
+<text x="746.9" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">144</text>
+<circle cx="791.3" cy="212.6" r="3.0" fill="#f43f5e"/>
+<circle cx="791.3" cy="274.1" r="3.8" fill="#34d399"/>
+<circle cx="791.3" cy="349.3" r="3.0" fill="#fbbf24"/>
+<text x="791.3" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">233</text>
+<circle cx="835.6" cy="196.9" r="3.0" fill="#f43f5e"/>
+<circle cx="835.6" cy="265.2" r="3.8" fill="#34d399"/>
+<circle cx="835.6" cy="330.2" r="3.0" fill="#fbbf24"/>
+<text x="835.6" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">377</text>
+<circle cx="880.0" cy="180.0" r="3.0" fill="#f43f5e"/>
+<circle cx="880.0" cy="256.1" r="3.8" fill="#34d399"/>
+<circle cx="880.0" cy="315.6" r="3.0" fill="#fbbf24"/>
+<text x="880.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">610</text>
+<text x="536" y="150" font-size="10.2" fill="#f43f5e">-- Brute-Force M² Ops (58.70B at M=610)</text>
+<text x="536" y="167" font-size="10.2" fill="#34d399">— Conjoint Focal Ops (537.0M at M=610)</text>
+<text x="536" y="184" font-size="10.2" fill="#fbbf24">— Euclidean Min-TSP Ops (13.71M at M=610)</text>
+<text x="493" y="518" font-size="10.5" fill="#94a3b8">At M=610, focalizing cuts gear Newton ops by 109.33× (399.47 ms).</text>
+<rect x="930" y="72" width="430" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="948" y="96" font-size="13.5" font-weight="700" fill="#fbbf24">C. Convergence Fidelity &amp; Wall Time (M = 13..610)</text>
+<text x="948" y="114" font-size="11" fill="#94a3b8">WallMs ~ M^1.08 · Arc/EucMin stays 1.00×–2.40×</text>
+<line x1="980" y1="450" x2="1325" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="980" y1="165" x2="980" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="980.0,447.0 1023.1,450.0 1066.3,449.8 1109.4,448.8 1152.5,448.2 1195.6,449.1 1238.8,448.3 1281.9,449.2 1325.0,449.3" fill="none" stroke="#22d3ee" stroke-width="2.5"/>
+<polyline points="980.0,357.0 1023.1,449.6 1066.3,448.3 1109.4,438.5 1152.5,428.4 1195.6,436.7 1238.8,421.5 1281.9,431.7 1325.0,180.0" fill="none" stroke="#a78bfa" stroke-width="2.0" stroke-dasharray="4 3"/>
+<circle cx="980.0" cy="447.0" r="3.6" fill="#22d3ee"/>
+<circle cx="980.0" cy="357.0" r="3.2" fill="#a78bfa"/>
+<text x="980.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">13</text>
+<circle cx="1023.1" cy="450.0" r="3.6" fill="#22d3ee"/>
+<circle cx="1023.1" cy="449.6" r="3.2" fill="#a78bfa"/>
+<text x="1023.1" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">21</text>
+<circle cx="1066.3" cy="449.8" r="3.6" fill="#22d3ee"/>
+<circle cx="1066.3" cy="448.3" r="3.2" fill="#a78bfa"/>
+<text x="1066.3" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">34</text>
+<circle cx="1109.4" cy="448.8" r="3.6" fill="#22d3ee"/>
+<circle cx="1109.4" cy="438.5" r="3.2" fill="#a78bfa"/>
+<text x="1109.4" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">55</text>
+<circle cx="1152.5" cy="448.2" r="3.6" fill="#22d3ee"/>
+<circle cx="1152.5" cy="428.4" r="3.2" fill="#a78bfa"/>
+<text x="1152.5" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">89</text>
+<circle cx="1195.6" cy="449.1" r="3.6" fill="#22d3ee"/>
+<circle cx="1195.6" cy="436.7" r="3.2" fill="#a78bfa"/>
+<text x="1195.6" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">144</text>
+<circle cx="1238.8" cy="448.3" r="3.6" fill="#22d3ee"/>
+<circle cx="1238.8" cy="421.5" r="3.2" fill="#a78bfa"/>
+<text x="1238.8" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">233</text>
+<circle cx="1281.9" cy="449.2" r="3.6" fill="#22d3ee"/>
+<circle cx="1281.9" cy="431.7" r="3.2" fill="#a78bfa"/>
+<text x="1281.9" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">377</text>
+<circle cx="1325.0" cy="449.3" r="3.6" fill="#22d3ee"/>
+<circle cx="1325.0" cy="180.0" r="3.2" fill="#a78bfa"/>
+<text x="1325.0" y="468" text-anchor="middle" font-size="9.5" fill="#94a3b8">610</text>
+<text x="992" y="150" font-size="10.2" fill="#22d3ee">— Chord Norm % on [Min..Max] (0.35% at M=610)</text>
+<text x="992" y="167" font-size="10.2" fill="#a78bfa">-- Excess Curved Arc % over EucMin (140.3% at M=610)</text>
+<text x="948" y="518" font-size="10.5" fill="#94a3b8">All 9 scales (M=13..610) converged in <=399.47 ms (0 timeouts).</text>
+</svg>

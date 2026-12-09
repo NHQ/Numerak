@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1380 560" width="1380" height="560">
+<defs><style>text{font-family:Inter,system-ui,-apple-system,sans-serif;fill:#e2e8f0;}</style><clipPath id="clipA"><rect x="28" y="126" width="419" height="356" rx="6"/></clipPath></defs>
+<rect width="1380" height="560" rx="14" fill="#070d1a"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#f8fafc">Phase 11: Polarity Test — Small-Outer/Large-Inverted-Triangle (Min) vs. Big-Outer/Small-Triangle (Max)</text>
+<text x="28" y="54" font-size="12" fill="#94a3b8">Testing how outer gear size R, co- vs. counter-rotation, and inverted (1:φ) inner triangles span [0% Min-TSP .. 100% Max-TSP]</text>
+<rect x="20" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="36" y="96" font-size="13.5" font-weight="700" fill="#38bdf8">A. M=13 Small-Outer R=0.89 + Inverted Large Triangle</text>
+<text x="36" y="114" font-size="11" fill="#94a3b8">Arc/EucMin=1× · Chord Norm=0% (vs Phase 9 2.84×)</text>
+<g clip-path="url(#clipA)">
+<ellipse cx="237" cy="304" rx="91.0" ry="72.8" fill="none" stroke="#334155" stroke-width="1.4" stroke-dasharray="4 3"/>
+<path d="M218.0,303.4 L216.9,294.8 L216.0,286.2 L215.3,277.7 L214.7,269.2 L214.3,260.7 L214.2,252.3 L214.2,243.9 L214.3,235.6 L214.7,227.3 L215.2,219.1 L216.0,210.9 L216.8,202.8" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M216.8,202.8 L218.0,203.2 L219.2,203.6 L220.4,204.0 L221.6,204.4 L222.8,204.9 L224.0,205.3 L225.2,205.7 L226.3,206.1 L227.5,206.5 L228.7,206.9 L229.9,207.3 L231.1,207.8" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M231.1,207.8 L234.7,207.8 L238.4,207.8 L242.0,207.9 L245.7,208.0 L249.3,208.1 L253.0,208.2 L256.6,208.3 L260.2,208.5 L263.9,208.7 L267.5,208.9 L271.2,209.1 L274.8,209.4" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M274.8,209.4 L274.8,216.7 L274.7,224.1 L274.5,231.5 L274.2,238.9 L273.8,246.2 L273.3,253.6 L272.7,261.0 L271.9,268.3 L271.1,275.7 L270.2,283.0 L269.2,290.3 L268.0,297.6" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M268.0,297.6 L274.4,300.7 L280.6,304.0 L286.8,307.3 L292.9,310.6 L299.0,314.1 L304.9,317.7 L310.8,321.4 L316.5,325.1 L322.2,328.9 L327.8,332.8 L333.3,336.8 L338.6,340.8" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M338.6,340.8 L330.9,348.1 L323.1,355.1 L315.1,362.0 L307.0,368.8 L298.8,375.3 L290.5,381.7 L282.1,387.9 L273.6,393.9 L265.1,399.7 L256.4,405.3 L247.6,410.7 L238.8,415.9" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M238.8,415.9 L234.3,414.1 L229.8,412.3 L225.3,410.4 L220.8,408.5 L216.4,406.5 L211.9,404.5 L207.5,402.5 L203.0,400.4 L198.6,398.3 L194.2,396.2 L189.9,394.0 L185.5,391.8" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M185.5,391.8 L184.0,391.9 L182.6,392.1 L181.1,392.2 L179.6,392.3 L178.1,392.5 L176.7,392.6 L175.2,392.7 L173.7,392.8 L172.2,392.9 L170.8,393.0 L169.3,393.1 L167.8,393.2" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M167.8,393.2 L166.7,394.8 L165.7,396.4 L164.6,398.1 L163.5,399.6 L162.4,401.2 L161.3,402.8 L160.2,404.3 L159.2,405.8 L158.1,407.3 L157.0,408.8 L155.9,410.3 L154.9,411.7" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M154.9,411.7 L152.6,411.8 L150.3,411.9 L148.0,412.0 L145.8,412.0 L143.5,412.0 L141.3,412.0 L139.0,412.0 L136.8,412.0 L134.5,412.0 L132.3,411.9 L130.1,411.8 L127.8,411.7" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M127.8,411.7 L127.3,407.1 L126.7,402.4 L126.2,397.7 L125.7,393.0 L125.2,388.3 L124.8,383.6 L124.4,379.0 L124.1,374.3 L123.8,369.6 L123.5,364.9 L123.3,360.2 L123.1,355.6" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M123.1,355.6 L124.1,349.9 L125.2,344.2 L126.4,338.6 L127.8,332.9 L129.2,327.2 L130.7,321.5 L132.4,315.7 L134.1,310.0 L136.0,304.3 L137.9,298.6 L140.0,292.9 L142.1,287.2" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M142.1,287.2 L148.5,288.0 L154.9,288.8 L161.3,289.8 L167.6,290.9 L174.0,292.1 L180.4,293.4 L186.7,294.8 L193.0,296.3 L199.3,297.9 L205.6,299.6 L211.8,301.5 L218.0,303.4" fill="none" stroke="#22d3ee" stroke-width="2.1" opacity="0.92"/>
+<path d="M218.0,303.4 L216.8,202.8 L231.1,207.8 L274.8,209.4 L268.0,297.6 L338.6,340.8 L238.8,415.9 L185.5,391.8 L167.8,393.2 L154.9,411.7 L127.8,411.7 L123.1,355.6 L142.1,287.2 Z" fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.85"/>
+<circle cx="218.0" cy="303.4" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="142.1" cy="287.2" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="231.1" cy="207.8" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="123.1" cy="355.6" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="238.8" cy="415.9" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="185.5" cy="391.8" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="127.8" cy="411.7" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="154.9" cy="411.7" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="338.6" cy="340.8" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="268.0" cy="297.6" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="167.8" cy="393.2" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="216.8" cy="202.8" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+<circle cx="274.8" cy="209.4" r="3.6" fill="#f43f5e" stroke="#0b1528" stroke-width="1"/>
+</g>
+<text x="36" y="502" font-size="10.5" fill="#fbbf24">-- Dashed Yellow: True Euclidean Min-TSP (4.766)</text>
+<text x="36" y="520" font-size="10.5" fill="#22d3ee">— Cyan: R=0.89 Co-Rot + Large Inv Tri (Arc=4.773, Chord=4.766)</text>
+<rect x="475" y="72" width="435" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="493" y="96" font-size="13.5" font-weight="700" fill="#34d399">B. M=13 Polarity Sweep: [0% Shortest → 100% Longest]</text>
+<text x="493" y="114" font-size="11" fill="#94a3b8">Normalized chord position across outer gear radius R &amp; triangle polarity</text>
+<text x="488" y="157" font-size="9.2" fill="#cbd5e1">Big R9.87 [min]</text>
+<rect x="640" y="147" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="147" width="192.9" height="12" rx="3" fill="#fbbf24"/>
+<text x="886" y="157" font-size="9.5" fill="#fbbf24">80.39%</text>
+<text x="488" y="190" font-size="9.2" fill="#cbd5e1">Big R9.87 [MAX]</text>
+<rect x="640" y="180" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="180" width="67.8" height="12" rx="3" fill="#f43f5e"/>
+<text x="886" y="190" font-size="9.5" fill="#f43f5e">28.25%</text>
+<text x="488" y="223" font-size="9.2" fill="#cbd5e1">Huge R15.97 [min]</text>
+<rect x="640" y="213" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="213" width="61.9" height="12" rx="3" fill="#fbbf24"/>
+<text x="886" y="223" font-size="9.5" fill="#fbbf24">25.79%</text>
+<text x="488" y="256" font-size="9.2" fill="#cbd5e1">Huge R15.97 [MAX]</text>
+<rect x="640" y="246" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="246" width="212.6" height="12" rx="3" fill="#f43f5e"/>
+<text x="886" y="256" font-size="9.5" fill="#f43f5e">88.59%</text>
+<text x="488" y="289" font-size="9.2" fill="#cbd5e1">Mid R1.55 [min]</text>
+<rect x="640" y="279" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="279" width="4.0" height="12" rx="3" fill="#fbbf24"/>
+<text x="886" y="289" font-size="9.5" fill="#fbbf24">0%</text>
+<text x="488" y="322" font-size="9.2" fill="#cbd5e1">SmInv R0.89_CoRot [min]</text>
+<rect x="640" y="312" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="312" width="4.0" height="12" rx="3" fill="#22d3ee"/>
+<text x="886" y="322" font-size="9.5" fill="#22d3ee">0%</text>
+<text x="488" y="355" font-size="9.2" fill="#cbd5e1">SmInv R0.89_SlowCo [min]</text>
+<rect x="640" y="345" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="345" width="4.0" height="12" rx="3" fill="#22d3ee"/>
+<text x="886" y="355" font-size="9.5" fill="#22d3ee">0%</text>
+<text x="488" y="388" font-size="9.2" fill="#cbd5e1">TnInv R0.55_CoRot [min]</text>
+<rect x="640" y="378" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="378" width="20.6" height="12" rx="3" fill="#22d3ee"/>
+<text x="886" y="388" font-size="9.5" fill="#22d3ee">8.57%</text>
+<text x="488" y="421" font-size="9.2" fill="#cbd5e1">TnInv R0.55_Counter [min]</text>
+<rect x="640" y="411" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="411" width="29.4" height="12" rx="3" fill="#22d3ee"/>
+<text x="886" y="421" font-size="9.5" fill="#22d3ee">12.27%</text>
+<text x="488" y="454" font-size="9.2" fill="#cbd5e1">McInv R0.34_CoRot [min]</text>
+<rect x="640" y="444" width="240" height="12" rx="3" fill="#17253f"/>
+<rect x="640" y="444" width="29.4" height="12" rx="3" fill="#22d3ee"/>
+<text x="886" y="454" font-size="9.5" fill="#22d3ee">12.27%</text>
+<text x="493" y="520" font-size="10.5" fill="#94a3b8">Small-outer + large inv triangle hits 0.00%; Huge-outer + MAX hits 88.59%.</text>
+<rect x="930" y="72" width="430" height="462" rx="10" fill="#0b1528" stroke="#1e293b"/>
+<text x="948" y="96" font-size="13.5" font-weight="700" fill="#fbbf24">C. Scaling M = 8..55: Inverted-Min vs. Big-Outer-Max</text>
+<text x="948" y="114" font-size="11" fill="#94a3b8">Chord position on [0% Min-TSP .. 100% Max-TSP] &amp; arc stretch ratio</text>
+<line x1="980" y1="450" x2="1325" y2="450" stroke="#475569" stroke-width="1.2"/>
+<line x1="980" y1="165" x2="980" y2="450" stroke="#475569" stroke-width="1.2"/>
+<polyline points="980.0,185.5 1066.3,206.4 1152.5,198.1 1238.8,218.5 1325.0,205.4" fill="none" stroke="#f43f5e" stroke-width="2.4"/>
+<polyline points="980.0,450.0 1066.3,450.0 1152.5,448.7 1238.8,440.6 1325.0,445.7" fill="none" stroke="#22d3ee" stroke-width="2.6"/>
+<circle cx="980.0" cy="185.5" r="3.6" fill="#f43f5e"/>
+<circle cx="980.0" cy="450.0" r="3.8" fill="#22d3ee"/>
+<text x="980.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=8</text>
+<circle cx="1066.3" cy="206.4" r="3.6" fill="#f43f5e"/>
+<circle cx="1066.3" cy="450.0" r="3.8" fill="#22d3ee"/>
+<text x="1066.3" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=13</text>
+<circle cx="1152.5" cy="198.1" r="3.6" fill="#f43f5e"/>
+<circle cx="1152.5" cy="448.7" r="3.8" fill="#22d3ee"/>
+<text x="1152.5" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=21</text>
+<circle cx="1238.8" cy="218.5" r="3.6" fill="#f43f5e"/>
+<circle cx="1238.8" cy="440.6" r="3.8" fill="#22d3ee"/>
+<text x="1238.8" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=34</text>
+<circle cx="1325.0" cy="205.4" r="3.6" fill="#f43f5e"/>
+<circle cx="1325.0" cy="445.7" r="3.8" fill="#22d3ee"/>
+<text x="1325.0" y="468" text-anchor="middle" font-size="10" fill="#94a3b8">M=55</text>
+<text x="992" y="150" font-size="10.5" fill="#f43f5e">— Huge-Outer R=15.97 + Small Tri MAX (88.95% at M=55)</text>
+<text x="992" y="168" font-size="10.5" fill="#22d3ee">— Small-Outer R=0.89 + Large Inv Tri (1.58% at M=55)</text>
+<text x="948" y="520" font-size="10.5" fill="#94a3b8">At M=55, Small-Outer+InvTri reaches 1.094× EucMin vs. 8.33× (1-gear).</text>
+</svg>
