@@ -16,7 +16,7 @@ export class NumerakEngineV2 {
     }
 
     _hashGraph(graph, batch_size) {
-        let str = `BATCH:${batch_size}|`;
+        let str = `BATCH:${batch_size}|L:${this.compiler.options.limbCount}|FP:${this.compiler.options.fpBits}|MB:${this.compiler.options.maxBins}|`;
         const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);
         for (const node of nodes) {
             const cfOp = getControlFlowOpName(node);
@@ -59,14 +59,35 @@ export class NumerakEngineV2 {
             if (data === undefined || data === null) continue;
 
             let dataBuffer;
-            if (ArrayBuffer.isView(data)) {
+            if (data instanceof Uint32Array) {
                 dataBuffer = data;
+            } else if (ArrayBuffer.isView(data)) {
+                dataBuffer = new Uint32Array(data.buffer, data.byteOffset, Math.floor(data.byteLength / 4));
             } else if (Array.isArray(data)) {
                 dataBuffer = new Uint32Array(data);
             } else if (typeof data === 'object') {
                 dataBuffer = new Uint32Array(Object.values(data));
             } else {
                 dataBuffer = data;
+            }
+
+            // If precision auto-upscaled limbCount after a caller pre-packed a narrower Uint32Array
+            // (e.g. 8 limbs/element -> 16 limbs/element), zero-extend each element into limbCount limbs!
+            const slotSize = heap_info.size || 1;
+            const totalElements = slotSize * batch_size;
+            const expectedWords = totalElements * limbCount;
+            if (
+                dataBuffer instanceof Uint32Array &&
+                dataBuffer.length > 0 &&
+                dataBuffer.length < expectedWords &&
+                dataBuffer.length % totalElements === 0
+            ) {
+                const srcLimbs = dataBuffer.length / totalElements;
+                const widened = new Uint32Array(expectedWords);
+                for (let el = 0; el < totalElements; el++) {
+                    widened.set(dataBuffer.subarray(el * srcLimbs, (el + 1) * srcLimbs), el * limbCount);
+                }
+                dataBuffer = widened;
             }
 
             if (batch_size === 1) {
@@ -123,7 +144,9 @@ export class NumerakEngineV2 {
             const cacheKey = this._hashGraph(nodesList, batch_size);
             
             const getProcessName = n => typeof n.process === 'string' ? n.process : n.process.constructor.name;
-            const used_opcodes = [...new Set(nodesList.filter(n => !isControlFlowNode(n)).map(getProcessName))].sort().join(',');
+            const used_opcodes =
+                `${this.compiler.options.limbCount}_${this.compiler.options.fpBits}_${this.compiler.options.maxBins}:` +
+                [...new Set(nodesList.filter(n => !isControlFlowNode(n)).map(getProcessName))].sort().join(',');
             
             let pipelineCache = this.megakernelPipelines.get(used_opcodes);
             if (!pipelineCache) {
@@ -325,20 +348,27 @@ export class NumerakEngineV2 {
             const full_heap_array = await this.runtime.readback(result_buffer, Uint32Array);
             
             const limbCount = this.compiler.options.limbCount;
+            const fpBits = this.compiler.options.fpBits;
             const TOTAL_HEAP_PER_JOB = totalHeapPerJob;
             const finalSize = final_output_var ? (final_output_var.size || 1) : 1;
             for (let i = 0; i < batch_size; i++) {
                 if (final_output_var) {
                     const elementOffset = i * TOTAL_HEAP_PER_JOB + final_output_var.heap_index * limbCount;
                     const single_result = full_heap_array.slice(elementOffset, elementOffset + finalSize * limbCount);
+                    single_result.limbCount = limbCount;
+                    single_result.fpBits = fpBits;
                     results.push({ 
                         [final_output_var.external_id]: single_result,
                         results: single_result,
+                        limbCount,
+                        fpBits,
                         wgsl: cached.wgsl
                     });
                 } else {
                     results.push({
                         results: new Uint32Array(0),
+                        limbCount,
+                        fpBits,
                         wgsl: cached.wgsl
                     });
                 }
@@ -346,6 +376,8 @@ export class NumerakEngineV2 {
             results.fullHeap = full_heap_array;
             results.heapMap = heap_map;
             results.instructions = compiled.instructions;
+            results.limbCount = limbCount;
+            results.fpBits = fpBits;
             
             this.emit(job_id, null, results);
 

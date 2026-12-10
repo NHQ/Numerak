@@ -12,7 +12,7 @@ fn mwn_fp_exp2(a_ptr: u32, out_ptr: u32, scratch_ptr: u32, thread_idx: u32) {
     let int_val_word = FP_BITS / 32u;
     let int_val_bit = FP_BITS % 32u;
     var integer_part = HEAP[a_ptr + int_val_word] >> int_val_bit;
-    if (int_val_word < LIMB_COUNT - 1u) {
+    if (int_val_bit > 0u && int_val_word < LIMB_COUNT - 1u) {
         integer_part = integer_part | (HEAP[a_ptr + int_val_word+1u] << (32u - int_val_bit));
     }
 

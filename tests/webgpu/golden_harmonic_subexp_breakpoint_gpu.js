@@ -72,12 +72,14 @@ async function main() {
         `[PASS ${String(sample.actualBits).padStart(3)}-bit (${String(digits).padStart(2)}d)] ` +
           `Time=${(res.elapsedMs / 1000).toFixed(3).padStart(6)}s | ` +
           `k=${String(res.ksMultiplier).padStart(3)} | ` +
+          `GTower=${res.holesPerWave}xq^${res.towerOrder} (${res.polysPerWave}wg, Holes=${String(res.macroHolesFired).padStart(3)}) | ` +
           `FB=${String(res.factorBaseSize).padStart(5)} | ` +
-          `Polys=${String(res.polynomialsSieved).padStart(5)} | ` +
-          `LeastSlots=${(res.slotsSieved / 1e6).toFixed(1).padStart(6)}M | ` +
+          `Slack=${res.initialSlackOctaves.toFixed(2)}->${res.finalSlackOctaves.toFixed(2)} | ` +
           `Rels=${String(res.fullRelations).padStart(5)}/${res.factorBaseSize} (1LP=${res.lpMatches})`
       );
-      console.log(`                     C = ${sample.C} = ${res.p} * ${res.q}`);
+      console.log(
+        `                     Overlapped(${res.workerThreads}w)=${res.timingBreakdownMs.setupMs}ms(prep)/${res.timingBreakdownMs.gpuMs}ms(gpu)/${res.timingBreakdownMs.verifyMs}ms(ver) | C = ${sample.C} = ${res.p} * ${res.q}`
+      );
 
       summary.push({
         bits: sample.actualBits,
@@ -85,6 +87,8 @@ async function main() {
         solved: true,
         elapsedSec: res.elapsedMs / 1000,
         ksMultiplier: res.ksMultiplier,
+        towerOrder: res.towerOrder,
+        macroHoles: res.macroHolesFired,
         fbSize: res.factorBaseSize,
         polys: res.polynomialsSieved,
         slotsM: res.slotsSieved / 1e6,
