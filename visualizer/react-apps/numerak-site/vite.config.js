@@ -12,8 +12,12 @@ export default defineConfig({
     alias: {
       webgpu: shimPath,
       'node:fs/promises': shimPath,
+      'node:fs': shimPath,
       'node:url': shimPath,
       'node:path': shimPath,
+      'node:crypto': shimPath,
+      'node:os': shimPath,
+      'node:child_process': shimPath,
     },
   },
   server: {

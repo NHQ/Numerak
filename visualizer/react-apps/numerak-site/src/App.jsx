@@ -1,13 +1,15 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   BENCHMARK_LANGUAGE_SPACES,
   BENCHMARK_PROBLEM_SPACES,
   BENCHMARK_TRACKS,
+  COMPUTATIONAL_BOTTLENECKS,
   HOST_LANGUAGES,
   MCP_CONFIG_SNIPPET,
   MCP_TOOLS_SUMMARY,
   METHOD_EXAMPLES,
   SIX_METHODS,
+  STACK_FAILURE_MODES,
   UNIFICATION_ROWS,
   WORKLOAD_DOMAINS,
 } from './examplesData.js'
@@ -69,12 +71,74 @@ function handleRovingTabKey(event, items, currentId, onSelect, refsMap) {
   }
 }
 
-export default function App() {
+function resolvePageFromLocation(fallback = 'overview') {
+  if (typeof window === 'undefined') return fallback
+  const path = window.location.pathname || ''
+  const hash = window.location.hash || ''
+  if (path.includes('failure-modes') || hash === '#stack-failures' || hash === '#failure-modes') {
+    return 'failures'
+  }
+  if (path.includes('bottlenecks') || hash === '#bottlenecks') {
+    return 'bottlenecks'
+  }
+  return fallback
+}
+
+function buildPageHref(pageId) {
+  const inBackendDocs =
+    typeof window !== 'undefined' && (window.location.pathname || '').startsWith('/backend')
+  if (inBackendDocs) {
+    if (pageId === 'failures') return '/backend/failure-modes'
+    if (pageId === 'bottlenecks') return '/backend/bottlenecks'
+    return '/backend/'
+  }
+  if (pageId === 'failures') return '#stack-failures'
+  if (pageId === 'bottlenecks') return '#bottlenecks'
+  return '#overview'
+}
+
+export default function App({ initialPage = 'overview' }) {
+  const [activePage, setActivePage] = useState(() => resolvePageFromLocation(initialPage))
   const [activeLang, setActiveLang] = useState('python')
   const [activeMethod, setActiveMethod] = useState('solve')
   const [benchPivot, setBenchPivot] = useState('problem')
   const [activeProblemSpace, setActiveProblemSpace] = useState('all')
   const [activeBenchLang, setActiveBenchLang] = useState('fortran2018')
+
+  useEffect(() => {
+    setActivePage(resolvePageFromLocation(initialPage))
+  }, [initialPage])
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      setActivePage(resolvePageFromLocation(initialPage))
+    }
+    window.addEventListener('popstate', syncFromUrl)
+    window.addEventListener('hashchange', syncFromUrl)
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl)
+      window.removeEventListener('hashchange', syncFromUrl)
+    }
+  }, [initialPage])
+
+  const navigateToPage = (event, pageId) => {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return
+    }
+    event.preventDefault()
+    const href = buildPageHref(pageId)
+    setActivePage(pageId)
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState(null, '', href)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }
 
   const langTabRefs = useRef({})
   const methodTabRefs = useRef({})
@@ -122,28 +186,154 @@ export default function App() {
           </div>
 
           <div className="nmk-topbar-right">
-            <div className="nmk-lang-strip" aria-label="Supported language frontends">
-              <span className="nmk-chip">Python</span>
-              <span className="nmk-chip">Fortran 2018</span>
-              <span className="nmk-chip">Rust</span>
-              <span className="nmk-chip">C / C++</span>
-              <span className="nmk-chip">TypeScript</span>
-              <span className="nmk-chip">SystemVerilog</span>
-              <span className="nmk-chip nmk-chip-accent">Process DSL</span>
-            </div>
-            <nav className="nmk-nav" aria-label="Section navigation">
-              <a href="#workloads">Workloads</a>
-              <a href="#benchmarks">Benchmarks</a>
-              <a href="#methods">SDK Methods</a>
-              <a href="#examples">Examples</a>
-              <a href="#mcp">MCP Agents</a>
+            <nav className="nmk-page-nav" aria-label="Primary pages">
+              <a
+                href={buildPageHref('overview')}
+                className="nmk-page-btn"
+                aria-current={activePage === 'overview' ? 'page' : undefined}
+                onClick={(e) => navigateToPage(e, 'overview')}
+              >
+                Overview
+              </a>
+              <a
+                href={buildPageHref('failures')}
+                className="nmk-page-btn"
+                aria-current={activePage === 'failures' ? 'page' : undefined}
+                onClick={(e) => navigateToPage(e, 'failures')}
+              >
+                Stack Failure Modes
+              </a>
+              <a
+                href={buildPageHref('bottlenecks')}
+                className="nmk-page-btn"
+                aria-current={activePage === 'bottlenecks' ? 'page' : undefined}
+                onClick={(e) => navigateToPage(e, 'bottlenecks')}
+              >
+                5% Bottlenecks
+              </a>
             </nav>
+
+            {activePage === 'overview' && (
+              <nav className="nmk-nav" aria-label="Section navigation">
+                <a href="#workloads">Workloads</a>
+                <a href="#benchmarks">Benchmarks</a>
+                <a href="#methods">SDK Methods</a>
+                <a href="#examples">Examples</a>
+                <a href="#mcp">MCP Agents</a>
+              </nav>
+            )}
           </div>
         </header>
 
         <PeriwinkleDivider />
 
         <main>
+          {activePage === 'failures' ? (
+            <section id="failure-modes" aria-labelledby="failure-modes-heading">
+              <div className="nmk-section-head">
+                <h1 className="nmk-section-title" id="failure-modes-heading">
+                  Failure Modes Across Disconnected Stacks vs. Unified GPU Resolution
+                </h1>
+                <p className="nmk-section-sub">
+                  22 structural failure modes across compiled numerics, EDA routers, provers,
+                  optimizers, control loops, and agent pipelines resolved inside one numerical system.
+                </p>
+              </div>
+
+              <div
+                tabIndex={0}
+                role="region"
+                aria-labelledby="nmk-failures-caption"
+                className="nmk-table-region"
+              >
+                <table className="nmk-table nmk-tall-table">
+                  <caption id="nmk-failures-caption">
+                    Structural Stack Failure Modes, Unified Numerical Mechanism, and Measured Outcomes
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Stack &amp; Layer</th>
+                      <th scope="col">Failure Mode in Production</th>
+                      <th scope="col">How the Unified System Resolves It</th>
+                      <th scope="col">What We Achieve</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {STACK_FAILURE_MODES.map((row) => (
+                      <tr key={row.stack}>
+                        <th scope="row">
+                          {row.stack}
+                          <span className="nmk-row-role">{row.layer}</span>
+                        </th>
+                        <td data-label="Failure Mode" className="nmk-failure-cell">
+                          {row.failureMode}
+                        </td>
+                        <td data-label="How Unified Resolves It" className="nmk-unified-cell">
+                          {row.howUnified}
+                        </td>
+                        <td data-label="What We Achieve" className="nmk-achieved-cell">
+                          {row.achieved}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : activePage === 'bottlenecks' ? (
+            <section id="bottlenecks" aria-labelledby="bottlenecks-heading">
+              <div className="nmk-section-head">
+                <h1 className="nmk-section-title" id="bottlenecks-heading">
+                  The 5% Computational Bottlenecks — Offload the Hot Kernel, Keep 95% Untouched
+                </h1>
+                <p className="nmk-section-sub">
+                  22 inner-loop bottlenecks where 5% of source code consumes 90%+ of wall-clock
+                  compute, how that isolated block is offloaded, and the measured resolution.
+                </p>
+              </div>
+
+              <div
+                tabIndex={0}
+                role="region"
+                aria-labelledby="nmk-bottlenecks-caption"
+                className="nmk-table-region"
+              >
+                <table className="nmk-table nmk-tall-table">
+                  <caption id="nmk-bottlenecks-caption">
+                    Inner-Loop 5% Computational Bottlenecks, Targeted Cloud GPU Offload, and Wall-Clock Resolution
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Workload &amp; 95/5 Split</th>
+                      <th scope="col">The 5% Consuming Wall-Clock</th>
+                      <th scope="col">How We Offload &amp; Resolve Just That 5%</th>
+                      <th scope="col">Measured Resolution</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {COMPUTATIONAL_BOTTLENECKS.map((row) => (
+                      <tr key={row.workload}>
+                        <th scope="row">
+                          {row.workload}
+                          <span className="nmk-row-role">{row.hostSplit}</span>
+                        </th>
+                        <td data-label="The 5% Bottleneck" className="nmk-failure-cell">
+                          {row.bottleneck}
+                        </td>
+                        <td data-label="Targeted 5% Offload" className="nmk-unified-cell">
+                          {row.offload}
+                        </td>
+                        <td data-label="Measured Resolution" className="nmk-achieved-cell">
+                          {row.resolution}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : (
+            <>
           {/* 1. Lead & Numerical Unification Matrix */}
           <section className="nmk-hero-grid" aria-label="System overview">
             <div className="nmk-panel">
@@ -249,6 +439,22 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+              <div className="nmk-table-footbar">
+                <a
+                  href={buildPageHref('failures')}
+                  className="nmk-table-footlink"
+                  onClick={(e) => navigateToPage(e, 'failures')}
+                >
+                  Stack failure modes &rarr;
+                </a>
+                <a
+                  href={buildPageHref('bottlenecks')}
+                  className="nmk-table-footlink"
+                  onClick={(e) => navigateToPage(e, 'bottlenecks')}
+                >
+                  The 5% bottlenecks &rarr;
+                </a>
+              </div>
             </div>
           </section>
 
@@ -644,6 +850,8 @@ export default function App() {
               </div>
             </div>
           </section>
+            </>
+          )}
         </main>
 
         <footer className="nmk-footer">
