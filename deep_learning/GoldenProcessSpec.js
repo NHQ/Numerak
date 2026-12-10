@@ -81,8 +81,27 @@ export {
 };
 
 import { POSITIVE_CAPABILITIES, KLEENE3 } from './GoldenCapabilities.js';
+import {
+    DSL_OP,
+    DSL_VERDICT_CODE,
+    canCompileSpecToGpuBytecode,
+    compileSpecToGpuBytecode,
+    evaluateDslBytecodeBatchCPU,
+    adaptDynamicRangeWindowsCPU,
+    GoldenDslBytecodeWebGPU
+} from './GoldenDslBytecodeWebGPU.js';
 
-export { POSITIVE_CAPABILITIES, KLEENE3 };
+export {
+    POSITIVE_CAPABILITIES,
+    KLEENE3,
+    DSL_OP,
+    DSL_VERDICT_CODE,
+    canCompileSpecToGpuBytecode,
+    compileSpecToGpuBytecode,
+    evaluateDslBytecodeBatchCPU,
+    adaptDynamicRangeWindowsCPU,
+    GoldenDslBytecodeWebGPU
+};
 
 export const GOLDEN_PROCESS_SPEC_FORMAT = 'numerak-golden-process-spec-v2';
 export const GOLDEN_PROCESS_SPEC_V3_FORMAT = 'numerak-golden-process-spec-v3';
@@ -1049,16 +1068,19 @@ export function parseGoldenProcessDSL(dslSource, bindings = {}) {
             terminalLossExpr = compileExpression(m[1]);
             continue;
         }
-        m = line.match(/^verify\s+([A-Za-z0-9_]+)(?:\(([^)]*)\))?$/);
+        m = line.match(/^verify\s+(non\s+crossing|[A-Za-z0-9_]+)(?:\(([^)]*)\))?$/);
         if (m) {
-            const vKind = m[1];
+            const rawKind = m[1].replace(/\s+/g, '_');
+            const vKind = rawKind === 'crossover_coherence' ? 'non_crossing' : rawKind;
             const rawArgs = m[2] ? m[2].split(',').map((s) => s.trim()).filter(Boolean) : [];
             const opts = {};
             const pos = [];
             for (const tok of rawArgs) {
                 if (tok.includes('=')) {
                     const [k, v] = tok.split('=').map((s) => s.trim());
-                    opts[k] = Number.isFinite(Number(v)) ? Number(v) : v.replace(/^['"]|['"]$/g, '');
+                    if (v === 'true') opts[k] = true;
+                    else if (v === 'false') opts[k] = false;
+                    else opts[k] = Number.isFinite(Number(v)) ? Number(v) : v.replace(/^['"]|['"]$/g, '');
                 } else {
                     const nv = Number(tok);
                     pos.push(Number.isFinite(nv) ? nv : tok.replace(/^['"]|['"]$/g, ''));
@@ -1427,6 +1449,10 @@ export function defineGoldenProcess(rawSpec) {
         phases,
         conflictDirected: rawSpec.conflictDirected !== false && (peerEdges.length > 0 || forbidPairs.length > 0),
         hasDynamicRanges: axes.some((a) => Boolean(a.dynamicRange)),
+        hasNonCrossing: Boolean(
+            solverConfig.nonCrossing === true ||
+            verifiers.some((v) => v.kind === 'non_crossing' || v.kind === 'crossover_coherence')
+        ),
         hasExternalCallbacks: Boolean(
             userEvaluate ||
             typeof rawSpec.nicheSignature === 'function' ||
@@ -2102,6 +2128,82 @@ export function evaluateProcessCspCollision(spec, choices) {
     };
 }
 
+export function evaluateProcessCrossoverCoherence(spec, choices, shell = null) {
+    if (!spec._cachedParastichyShell) {
+        spec._cachedParastichyShell = shell || buildParastichyInteractionShell(spec);
+    }
+    const pShell = shell || spec._cachedParastichyShell;
+    const edges = pShell.edges;
+    if (edges.length === 0) {
+        return {
+            coherence: 1.0,
+            nonCrossingEdges: 0,
+            crossingEdges: 0,
+            sameSheetCrossovers: 0,
+            hardCollisions: 0,
+            totalShellEdges: 0,
+            opsCount: 1
+        };
+    }
+
+    if (!spec._cachedPeerEdgeSet) {
+        spec._cachedPeerEdgeSet = new Set(
+            (spec.constraints?.peerEdges || []).map(([a, b]) => `${Math.min(a, b)}:${Math.max(a, b)}`)
+        );
+        spec._cachedForbidByEdge = new Map();
+        for (const fp of (spec.constraints?.forbidPairs || [])) {
+            const key = `${fp.a1}:${fp.a2}`;
+            if (!spec._cachedForbidByEdge.has(key)) spec._cachedForbidByEdge.set(key, []);
+            spec._cachedForbidByEdge.get(key).push(fp);
+        }
+    }
+
+    let nonCrossingEdges = 0;
+    let crossingEdges = 0;
+    let sameSheetCrossovers = 0;
+    let hardCollisions = 0;
+
+    for (let ei = 0; ei < edges.length; ei++) {
+        const e = edges[ei];
+        const cu = choices[e.u] | 0;
+        const cv = choices[e.v] | 0;
+        const key = `${e.u}:${e.v}`;
+        let isHard = spec._cachedPeerEdgeSet.has(key) && cu === cv;
+        if (!isHard) {
+            const fps = spec._cachedForbidByEdge.get(key);
+            if (fps) {
+                for (let i = 0; i < fps.length; i++) {
+                    if (fps[i].c1 === cu && fps[i].c2 === cv) {
+                        isHard = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (isHard) {
+            hardCollisions++;
+            crossingEdges++;
+            continue;
+        }
+        if (((cu & 1) === (cv & 1)) && cu > cv) {
+            sameSheetCrossovers++;
+            crossingEdges++;
+        } else {
+            nonCrossingEdges++;
+        }
+    }
+
+    return {
+        coherence: nonCrossingEdges / edges.length,
+        nonCrossingEdges,
+        crossingEdges,
+        sameSheetCrossovers,
+        hardCollisions,
+        totalShellEdges: edges.length,
+        opsCount: edges.length
+    };
+}
+
 function evalExprViolationDistance(node, env) {
     if (!node) return 0;
     if (node.kind === 'bin') {
@@ -2211,7 +2313,7 @@ export function evaluateVerificationOracle(spec, choices, config, rawEval, { par
         else obligations.push({ tag: `COLLAR_${col.name}`, status: KLEENE3.CONFIRMED });
     }
 
-    // 3. Structural Solver & Stability Verifiers (`csp_collision`, `gpu_cpu_parity`, `attractor_stability`)
+    // 3. Structural Solver & Stability Verifiers (`csp_collision`, `gpu_cpu_parity`, `non_crossing`, `attractor_stability`)
     for (const v of spec.verifiers) {
         if (v.kind === 'csp_collision') {
             const csp = evaluateProcessCspCollision(spec, choices);
@@ -2220,6 +2322,27 @@ export function evaluateVerificationOracle(spec, choices, config, rawEval, { par
         } else if (v.kind === 'gpu_cpu_parity') {
             if (!parityOk) refute('VO1_GPU_CPU_PARITY');
             else obligations.push({ tag: 'VO1_GPU_CPU_PARITY', status: KLEENE3.CONFIRMED });
+        } else if (v.kind === 'non_crossing' || v.kind === 'crossover_coherence') {
+            const coh = evaluateProcessCrossoverCoherence(spec, choices);
+            const maxCrossings = Number.isFinite(Number(v.opts?.maxCrossings))
+                ? Number(v.opts.maxCrossings)
+                : (v.opts?.minCoherence !== undefined || v.args[0] !== undefined ? Infinity : 0);
+            const minCoherence = Number.isFinite(Number(v.opts?.minCoherence ?? v.args[0]))
+                ? Number(v.opts?.minCoherence ?? v.args[0])
+                : 1.0;
+            const pen = Number(v.opts?.penalty ?? 6);
+            const strict = v.opts?.strict === true || v.opts?.strict === 'true';
+            if (coh.hardCollisions > 0) {
+                refute('VO8_NON_CROSSING_HARD_COLLISION');
+            } else if (coh.sameSheetCrossovers > maxCrossings || coh.coherence + 1e-12 < minCoherence) {
+                if (strict) {
+                    refute('VO8_NON_CROSSING');
+                } else {
+                    downgradeToInconclusive('VO8_NON_CROSSING', pen + coh.sameSheetCrossovers * 1.5);
+                }
+            } else {
+                obligations.push({ tag: 'VO8_NON_CROSSING', status: KLEENE3.CONFIRMED });
+            }
         } else if (v.kind === 'attractor_stability' && typeof spec.evaluate === 'function') {
             const maxDrop = Number(v.opts?.maxDrop ?? v.args[0] ?? 28.0);
             const pen = Number(v.opts?.penalty ?? 10);
@@ -2449,6 +2572,8 @@ export class GoldenProcessRunner {
         this._cachedIncumbentConfig = null;
 
         this._imprintStaticPotentials();
+        this.dslGpuEngine = null;
+        this.dslParityChecks = 0;
         this.parityChecks = 0;
         this.parityMismatches = 0;
         this.phaseHistory = [];
@@ -2539,9 +2664,17 @@ export class GoldenProcessRunner {
         if (!device) return;
         this.device = device;
         await this.hypervisor.attachDevice(device);
+        if (!this.dslGpuEngine && canCompileSpecToGpuBytecode(this.spec).supported) {
+            this.dslGpuEngine = new GoldenDslBytecodeWebGPU(device, this.spec, this._parastichyShell);
+            this.dslGpuEngine.initPipelines();
+        }
     }
 
     destroy() {
+        if (this.dslGpuEngine) {
+            this.dslGpuEngine.destroy();
+            this.dslGpuEngine = null;
+        }
         this.hypervisor.destroy();
     }
 
@@ -2768,6 +2901,115 @@ export class GoldenProcessRunner {
     }
 
     /**
+     * Exact `O(P)` Two-Sheet Monotone Non-Crossing Projection (Dilworth 2-Chain Decomposition):
+     * Projects any witness `choices` onto two monotonically non-decreasing overpass (`even`) and
+     * underpass (`odd`) sheets while respecting hard `forbid_equal` / `forbid_pair` exclusions
+     * across earlier neighbors, eliminating planar sheet crossovers in linear time.
+     */
+    projectTwoSheetNonCrossing(choices = null, { reverseScan = false } = {}) {
+        const hv = this.hypervisor;
+        const P = this.spec.axes.length;
+        const base = choices ? [...choices] : (hv.bestTrial ? [...hv.bestTrial.choices] : [...hv._curChoices]);
+        const out = [...base];
+
+        if (!reverseScan) {
+            let evenFloor = 0;
+            let oddFloor = 1;
+            for (let p = 0; p < P; p++) {
+                const ax = this.spec.axes[p];
+                const C = ax.channels.length;
+                if (C <= 1 || ax.locked) continue;
+                const target = base[p] | 0;
+                const nbrs = this._parastichyShell.adj[p] || [];
+
+                const findSheetCandidate = (parity, floorVal) => {
+                    const start = Math.max(floorVal, (target & 1) === parity ? target : (target - 1 >= floorVal ? target - 1 : target + 1));
+                    let cand = (start & 1) === parity ? start : start + 1;
+                    if (cand < floorVal) cand = floorVal;
+                    while (cand < C) {
+                        let ok = true;
+                        for (let ni = 0; ni < nbrs.length; ni++) {
+                            const v = nbrs[ni];
+                            if (v < p && this._edgeHasHardViolation(v, p, out[v], cand)) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) return cand;
+                        cand += 2;
+                    }
+                    // Clamp to top legal parity channel if saturated
+                    let top = ((C - 1) & 1) === parity ? (C - 1) : (C - 2);
+                    while (top >= floorVal) {
+                        let ok = true;
+                        for (let ni = 0; ni < nbrs.length; ni++) {
+                            const v = nbrs[ni];
+                            if (v < p && this._edgeHasHardViolation(v, p, out[v], top)) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) return top;
+                        top -= 2;
+                    }
+                    return -1;
+                };
+
+                const cEven = findSheetCandidate(0, evenFloor);
+                const cOdd = findSheetCandidate(1, oddFloor);
+                if (cEven >= 0 && (cOdd < 0 || Math.abs(cEven - target) <= Math.abs(cOdd - target))) {
+                    out[p] = cEven;
+                    evenFloor = cEven;
+                } else if (cOdd >= 0) {
+                    out[p] = cOdd;
+                    oddFloor = cOdd;
+                }
+            }
+        } else {
+            let evenCeil = 1 << 20;
+            let oddCeil = 1 << 20;
+            for (let p = P - 1; p >= 0; p--) {
+                const ax = this.spec.axes[p];
+                const C = ax.channels.length;
+                if (C <= 1 || ax.locked) continue;
+                const target = base[p] | 0;
+                const nbrs = this._parastichyShell.adj[p] || [];
+                const eLim = Math.min(evenCeil, ((C - 1) & 1) === 0 ? (C - 1) : (C - 2));
+                const oLim = Math.min(oddCeil, ((C - 1) & 1) === 1 ? (C - 1) : (C - 2));
+
+                const findRevCandidate = (parity, ceilVal) => {
+                    let cand = Math.min(ceilVal, (target & 1) === parity ? target : target + 1);
+                    if ((cand & 1) !== parity) cand--;
+                    while (cand >= 0) {
+                        let ok = true;
+                        for (let ni = 0; ni < nbrs.length; ni++) {
+                            const v = nbrs[ni];
+                            if (v > p && this._edgeHasHardViolation(p, v, cand, out[v])) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) return cand;
+                        cand -= 2;
+                    }
+                    return -1;
+                };
+
+                const cEven = findRevCandidate(0, eLim);
+                const cOdd = findRevCandidate(1, oLim);
+                if (cEven >= 0 && (cOdd < 0 || Math.abs(cEven - target) <= Math.abs(cOdd - target))) {
+                    out[p] = cEven;
+                    evenCeil = cEven;
+                } else if (cOdd >= 0) {
+                    out[p] = cOdd;
+                    oddCeil = cOdd;
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
      * Recombines two enantiomorph QCSP witnesses (`choicesPlus`, `choicesMinus`) via `O(P)`
      * Backbone Consensus + Frustrated-Pocket Splice: locks chirally invariant backbone axes
      * (`E_+ cap E_-`) and splices improving non-overlapping parastichy pockets.
@@ -2832,9 +3074,10 @@ export class GoldenProcessRunner {
         const P = this.spec.axes.length;
         const maxPool = hv.solverConfig.maxBatchCandidates | 0;
         const hasConflictAdj = Boolean(this._forbidAdj && this._forbidAdj.pairEdges.length > 0);
+        const useChiralRouting = P > 16 || Boolean(this.spec.hasNonCrossing);
         const structuralReserve = hasConflictAdj
             ? 36
-            : (P > 16 ? Math.min(32, Math.max(18, Math.floor(maxPool * 0.20))) : 0);
+            : (useChiralRouting ? Math.min(32, Math.max(18, Math.floor(maxPool * 0.20))) : 0);
         const genTarget = structuralReserve > 0
             ? Math.min(targetCount, Math.max(32, maxPool - structuralReserve))
             : targetCount;
@@ -2932,11 +3175,11 @@ export class GoldenProcessRunner {
         };
 
         for (const anc of anchors) {
-            // 1. Single-axis legal channel sweep (reserves half of remaining slots on high-D lattices for chiral moves)
-            const singleCap = P > 16
+            // 1. Single-axis legal channel sweep (reserves half of remaining slots on high-D / non-crossing lattices for chiral moves)
+            const singleCap = useChiralRouting
                 ? Math.min(maxPool, cands.length + Math.max(12, Math.floor((maxPool - cands.length) * 0.55)))
                 : maxPool;
-            const singleOrderOffset = P > 16 ? ((hv.trialRows.length * 7) % Math.max(1, movable.length)) : 0;
+            const singleOrderOffset = useChiralRouting ? ((hv.trialRows.length * 7) % Math.max(1, movable.length)) : 0;
             for (let mi = 0; mi < movable.length && cands.length < singleCap; mi++) {
                 const p = movable[(mi + singleOrderOffset) % movable.length];
                 const C = this.spec.axes[p].channels.length;
@@ -2959,47 +3202,17 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 2. General 2-axis dihedral transpositions tau_{i,j} on compact lattices (`<= 16` axes)
-            if (movable.length >= 2 && movable.length <= 16) {
-                for (let i = 0; i < movable.length; i++) {
-                    const p1 = movable[i];
-                    const C1 = this.spec.axes[p1].channels.length;
-                    for (let j = i + 1; j < movable.length; j++) {
-                        const p2 = movable[j];
-                        if (this.spec.axes[p2].channels.length !== C1) continue;
-                        if (anc[p1] === anc[p2]) continue;
-                        const sw = [...anc];
-                        sw[p1] = anc[p2];
-                        sw[p2] = anc[p1];
-                        pushExtra(sw, 2, 'local_multi');
-                    }
-                }
-            }
-
-            // 3. Coupled 2-axis co-rotations on compact lattices (`<= 10` axes)
-            if (movable.length >= 2 && movable.length <= 10) {
-                for (let i = 0; i < movable.length; i++) {
-                    const p1 = movable[i];
-                    for (let j = i + 1; j < movable.length; j++) {
-                        const p2 = movable[j];
-                        for (const d1 of [-1, 1]) {
-                            for (const d2 of [-1, 1]) {
-                                const nxt = [...anc];
-                                nxt[p1] = anc[p1] + d1;
-                                nxt[p2] = anc[p2] + d2;
-                                pushExtra(nxt, 2, 'local_multi');
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Linear-time `Theta(P)` Viterbi Double-Cover Portal DP, Concave Relief & Parastichy Chiral Separation (`> 16` axes)
-            if (P > 16 && this._parastichyShell.edges.length > 0 && cands.length < maxPool) {
+            // 2. Linear-time `Theta(P)` Viterbi Double-Cover Portal DP, Two-Sheet Non-Crossing & Concave Relief
+            if (useChiralRouting && this._parastichyShell.edges.length > 0 && cands.length < maxPool) {
                 const portalDp = this.optimizePortalSheetsDP(anc);
                 pushExtra(portalDp.choices, 2, 'viterbi_portal_dp');
 
-                if (hasConflictAdj || this._stepsSinceBestGain >= 3) {
+                if (this.spec.hasNonCrossing) {
+                    pushExtra(this.projectTwoSheetNonCrossing(anc), 2, 'two_sheet_non_crossing');
+                    pushExtra(this.projectTwoSheetNonCrossing(anc, { reverseScan: true }), 2, 'two_sheet_non_crossing_rev');
+                }
+
+                if (hasConflictAdj || this.spec.hasNonCrossing || this._stepsSinceBestGain >= 3) {
                     const relief = this.snapConcaveRelief(anc);
                     pushExtra(relief.choices, 2, 'concave_relief_pocket');
                 }
@@ -3046,8 +3259,43 @@ export class GoldenProcessRunner {
                 }
             }
 
-            // 5. High-D Asymmetric Butterfly Wing Warps, Mirror Unknotting & Enantiomorph Consensus Splice (`P > 16`)
-            if (P > 16 && this._stepsSinceBestGain >= 4 && movable.length >= 2 && cands.length < maxPool) {
+            // 3. General 2-axis dihedral transpositions tau_{i,j} on compact lattices (`<= 16` axes)
+            if (movable.length >= 2 && movable.length <= 16 && cands.length < maxPool) {
+                for (let i = 0; i < movable.length && cands.length < maxPool; i++) {
+                    const p1 = movable[i];
+                    const C1 = this.spec.axes[p1].channels.length;
+                    for (let j = i + 1; j < movable.length && cands.length < maxPool; j++) {
+                        const p2 = movable[j];
+                        if (this.spec.axes[p2].channels.length !== C1) continue;
+                        if (anc[p1] === anc[p2]) continue;
+                        const sw = [...anc];
+                        sw[p1] = anc[p2];
+                        sw[p2] = anc[p1];
+                        pushExtra(sw, 2, 'local_multi');
+                    }
+                }
+            }
+
+            // 4. Coupled 2-axis co-rotations on compact lattices (`<= 10` axes)
+            if (movable.length >= 2 && movable.length <= 10 && cands.length < maxPool) {
+                for (let i = 0; i < movable.length && cands.length < maxPool; i++) {
+                    const p1 = movable[i];
+                    for (let j = i + 1; j < movable.length && cands.length < maxPool; j++) {
+                        const p2 = movable[j];
+                        for (const d1 of [-1, 1]) {
+                            for (const d2 of [-1, 1]) {
+                                const nxt = [...anc];
+                                nxt[p1] = anc[p1] + d1;
+                                nxt[p2] = anc[p2] + d2;
+                                pushExtra(nxt, 2, 'local_multi');
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. High-D / Non-Crossing Asymmetric Butterfly Wing Warps, Mirror Unknotting & Enantiomorph Consensus Splice
+            if (useChiralRouting && this._stepsSinceBestGain >= 4 && movable.length >= 2 && cands.length < maxPool) {
                 const bflyPlus = this.warpAsymmetricButterfly(anc, {
                     chirality: 1.0,
                     asymSkew: 0.42,
@@ -3093,7 +3341,7 @@ export class GoldenProcessRunner {
         }
 
         if (
-            P > 16 &&
+            useChiralRouting &&
             ((hv.trialRows.length === 0 && (this.spec.constraints.unaryPotentials || []).length === 0) ||
                 this._stepsSinceBestGain >= 4) &&
             cands.length < maxPool
@@ -3121,6 +3369,14 @@ export class GoldenProcessRunner {
             metaProfile: meta
         });
         if (batchSize >= 3) {
+            const isStructurallyClean = (chArr) => {
+                if (!evaluateProcessCspCollision(this.spec, chArr).ok) return false;
+                if (this.spec.hasNonCrossing) {
+                    const coh = evaluateProcessCrossoverCoherence(this.spec, chArr, this._parastichyShell);
+                    if (coh.crossingEdges > 0) return false;
+                }
+                return true;
+            };
             const pickedKeys = new Set(proposals.map((pr) => pr.choices.join(',')));
             let bestUnvisitedIdx = -1;
             let bestUnvisitedScore = -2000000000;
@@ -3128,14 +3384,14 @@ export class GoldenProcessRunner {
                 const c = cands[i];
                 const key = c.choices.join(',');
                 if (pickedKeys.has(key) || hv._visitCounts.has(key)) continue;
-                if (!evaluateProcessCspCollision(this.spec, c.choices).ok) continue;
+                if (!isStructurallyClean(c.choices)) continue;
                 if (ev.scores[i] > bestUnvisitedScore) {
                     bestUnvisitedScore = ev.scores[i];
                     bestUnvisitedIdx = i;
                 }
             }
             if (bestUnvisitedIdx >= 0) {
-                const hasConfirmedOk = proposals.some((pr) => evaluateProcessCspCollision(this.spec, pr.choices).ok);
+                const hasConfirmedOk = proposals.some((pr) => isStructurallyClean(pr.choices));
                 const hasUnvisitedLocal = proposals.some((pr) => !hv._visitCounts.has(pr.choices.join(',')));
                 if (!hasConfirmedOk || !hasUnvisitedLocal) {
                     proposals[proposals.length - 1] = hv._buildProposalFromCandidate(
@@ -3435,11 +3691,269 @@ export class GoldenProcessRunner {
             if (hv.gpuSolver) {
                 hv.gpuSolver.markTableDirty();
             }
+            if (this.dslGpuEngine) {
+                this.dslGpuEngine.syncAxisChannelsFromHost();
+            }
             const postProbe = this._probeChoicesForRange(refChoices, phase, globalStep);
             if (postProbe.confirmed && (!hv.bestTrial || postProbe.out.primaryScore > hv.bestTrial.primaryScore + 1e-9)) {
                 hv.recordBatchOutcomes([postProbe.out]);
             }
         }
+    }
+
+    _buildOutcomeFromGpuDslResult(proposal, gpuRes, phase, globalStep) {
+        const nicheSig = this.spec.nicheExpr
+            ? String(evalCompiledExpr(
+                this.spec.nicheExpr,
+                buildDslEnvironment(this.spec.axes, proposal.choices, proposal.config, this.spec.letBindings || [], {
+                    step: globalStep,
+                    phase: phase?.name ?? 'MainSearch'
+                })
+            ))
+            : (typeof this.spec.nicheSignature === 'function'
+                ? this.spec.nicheSignature(proposal.config, gpuRes, proposal.choices)
+                : null);
+
+        return {
+            proposal,
+            primaryScore: gpuRes.adjustedScore,
+            rawScore: gpuRes.rawScore,
+            secondaryScore: 0,
+            collapsed: gpuRes.collapsed,
+            certVerdict: gpuRes.verdict,
+            nicheSignature: nicheSig,
+            obligations: [],
+            gpuViolQ20: gpuRes.violQ20,
+            gpuAdjQ20: gpuRes.adjQ20,
+            gpuRawQ20: gpuRes.rawQ20,
+            telemetry: {
+                certVerdict: gpuRes.verdict,
+                gloat16: gpuRes.gloat16,
+                cspConflicts: gpuRes.cspConflicts,
+                sameSheetCrossovers: gpuRes.sameSheetCrossovers,
+                evaluatedOnWebGPU: true
+            }
+        };
+    }
+
+    async _maybeAdaptDynamicRangesGPU(outcomes, phase, globalStep, phaseConfirmedAttractor) {
+        if (!this.spec.hasDynamicRanges) return;
+        if (!this.dslGpuEngine || typeof phase?.evaluateOverride === 'function') {
+            this._maybeAdaptDynamicRanges(outcomes, phase, globalStep, phaseConfirmedAttractor);
+            return;
+        }
+        const hv = this.hypervisor;
+        const adaptEvery = Math.max(1, Number(this.spec.solverConfig?.dynamicAdaptEvery ?? 2) | 0);
+        if (globalStep % adaptEvery !== 0 && !(globalStep === 1 && !hv.bestTrial)) {
+            return;
+        }
+
+        const isOutBetter = (a, b) => {
+            const aConf = a.certVerdict === KLEENE3.CONFIRMED && !a.collapsed;
+            const bConf = b.certVerdict === KLEENE3.CONFIRMED && !b.collapsed;
+            if (aConf !== bConf) return aConf;
+            if (aConf) return a.primaryScore > b.primaryScore + 1e-9;
+            if (a.gpuViolQ20 !== undefined && b.gpuViolQ20 !== undefined && a.gpuViolQ20 !== b.gpuViolQ20) {
+                return a.gpuViolQ20 < b.gpuViolQ20;
+            }
+            return a.rawScore > b.rawScore + 1e-9;
+        };
+
+        let refChoices = hv.bestTrial ? [...hv.bestTrial.choices] : null;
+        if (!refChoices) {
+            let bestUnconf = null;
+            for (let i = 0; i < outcomes.length; i++) {
+                if (!bestUnconf || isOutBetter(outcomes[i], bestUnconf)) {
+                    bestUnconf = outcomes[i];
+                }
+            }
+            refChoices = bestUnconf ? [...bestUnconf.proposal.choices] : [...hv._curChoices];
+        }
+
+        const gpuAdapt = await this.dslGpuEngine.adaptDynamicRangesGPU({
+            refChoices,
+            bestTrialConfig: hv.bestTrial?.config || null,
+            globalStep,
+            parityOk: this.parityMismatches === 0,
+            gpuSolver: hv.gpuSolver,
+            marginalTable: hv.table,
+            offMarginal: hv.layout.offMarginal,
+            verifyParity: this.verifyGpuParityInline
+        });
+
+        if (this.verifyGpuParityInline) {
+            this.parityChecks++;
+            this.dslParityChecks++;
+            if (!gpuAdapt.parityOk) {
+                this.parityMismatches++;
+            }
+        }
+
+        // Record any CONFIRMED improving probe witness using pre-shift axis channel configs
+        for (let pi = 0; pi < gpuAdapt.probeResults.length; pi++) {
+            const prRes = gpuAdapt.probeResults[pi];
+            if (prRes.verdict === KLEENE3.CONFIRMED && !prRes.collapsed) {
+                if (!hv.bestTrial || prRes.adjustedScore > hv.bestTrial.primaryScore + 1e-9) {
+                    const prChoices = [...gpuAdapt.probeCandidates[pi].choices];
+                    const prProposal = {
+                        choices: prChoices,
+                        config: this._buildConfigFromChoices(prChoices),
+                        actionClass: 1,
+                        strategy: 'dynamic_range_probe_gpu',
+                        regime: hv._curRegime,
+                        prevChoices: [...hv._curChoices],
+                        domAxis: 0,
+                        domCh: prChoices[0] | 0
+                    };
+                    const prOut = this._buildOutcomeFromGpuDslResult(prProposal, prRes, phase, globalStep);
+                    hv.recordBatchOutcomes([prOut]);
+                }
+            }
+        }
+
+        if (!gpuAdapt.anyAdapted) return;
+
+        for (let ai = 0; ai < gpuAdapt.adaptations.length; ai++) {
+            const ad = gpuAdapt.adaptations[ai];
+            const p = ad.axisIdx;
+            const ax = this.spec.axes[p];
+            const hvAx = hv.axes[p];
+            const C = ax.channels.length;
+            const prevLo = ax.bounds[0];
+            const prevHi = ax.bounds[1];
+            const oldNumeric = ax.channels.map((c) => c.numeric);
+
+            ax._q20Channels = ad.newChQ20;
+            ax._q20Bounds = [ad.actualLoQ, ad.actualHiQ];
+            for (let c = 0; c < C; c++) {
+                const v = ad.newChNumeric[c];
+                const chObj = {
+                    label: ax.integerSnap ? `${ax.name}:${v}` : `${ax.name}:${v.toFixed(4)}`,
+                    numeric: v,
+                    patch: { [ax.name]: v }
+                };
+                ax.channels[c] = chObj;
+                if (hvAx && hvAx !== ax && Array.isArray(hvAx.channels)) {
+                    hvAx.channels[c] = { ...chObj, patch: { ...chObj.patch } };
+                }
+            }
+            ax.bounds = [ad.actualLo, ad.actualHi];
+            if (hvAx && hvAx !== ax) {
+                hvAx.bounds = [ad.actualLo, ad.actualHi];
+                hvAx._q20Channels = ad.newChQ20;
+                hvAx._q20Bounds = [ad.actualLoQ, ad.actualHiQ];
+            }
+
+            const nearestNewChannel = (val) => {
+                let bestIdx = 0;
+                let bestDist = Infinity;
+                for (let c = 0; c < C; c++) {
+                    const d = Math.abs(ad.newChNumeric[c] - val);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = c;
+                    }
+                }
+                return bestIdx;
+            };
+
+            refChoices[p] = ad.newRefCh;
+            hv._curChoices[p] = nearestNewChannel(oldNumeric[hv._curChoices[p] | 0] ?? ad.centerVal);
+            hv._prevChoices[p] = hv._curChoices[p];
+            if (hv.bestTrial) {
+                const btVal = Number(hv.bestTrial.config?.[ax.name] ?? ad.centerVal);
+                hv.bestTrial.choices[p] = nearestNewChannel(btVal);
+            }
+            if (phaseConfirmedAttractor) {
+                const paVal = Number(phaseConfirmedAttractor.config?.[ax.name] ?? ad.centerVal);
+                phaseConfirmedAttractor.choices[p] = nearestNewChannel(paVal);
+            }
+
+            this.dynamicRangeAdaptations.push({
+                step: globalStep,
+                axis: ax.name,
+                mode: ad.mode,
+                prevBounds: [prevLo, prevHi],
+                nextBounds: [ad.actualLo, ad.actualHi],
+                centerVal: ad.centerVal,
+                nuStar: computeExactFocalizationRate(C).nuStar,
+                executedOnWebGPU: true
+            });
+        }
+
+        hv._visitCounts.clear();
+        this._imprintHardExclusions();
+
+        const postBatch = await this.dslGpuEngine.evaluateCandidatesBatchGPU(
+            [{ choices: refChoices }],
+            { globalStep, parityOk: this.parityMismatches === 0 }
+        );
+        const postRes = postBatch.results[0];
+        if (
+            postRes &&
+            postRes.verdict === KLEENE3.CONFIRMED &&
+            !postRes.collapsed &&
+            (!hv.bestTrial || postRes.adjustedScore > hv.bestTrial.primaryScore + 1e-9)
+        ) {
+            const postProp = {
+                choices: [...refChoices],
+                config: this._buildConfigFromChoices(refChoices),
+                actionClass: 1,
+                strategy: 'dynamic_range_post_probe_gpu',
+                regime: hv._curRegime,
+                prevChoices: [...hv._curChoices],
+                domAxis: 0,
+                domCh: refChoices[0] | 0
+            };
+            hv.recordBatchOutcomes([this._buildOutcomeFromGpuDslResult(postProp, postRes, phase, globalStep)]);
+        }
+    }
+
+    async _recordStepProgressGPU(outcomes, ph, globalStep, phaseConfirmedAttractor) {
+        const hv = this.hypervisor;
+        for (const out of outcomes) {
+            if (
+                out.certVerdict === KLEENE3.CONFIRMED &&
+                !out.collapsed &&
+                (ph.minScore === null || out.primaryScore >= ph.minScore) &&
+                (!phaseConfirmedAttractor || out.primaryScore > phaseConfirmedAttractor.primaryScore)
+            ) {
+                phaseConfirmedAttractor = {
+                    choices: [...out.proposal.choices],
+                    config: { ...out.proposal.config },
+                    primaryScore: out.primaryScore,
+                    rawScore: out.rawScore,
+                    nicheSignature: out.nicheSignature,
+                    step: globalStep
+                };
+            }
+        }
+
+        const curBest = hv.bestTrial ? hv.bestTrial.primaryScore : -Infinity;
+        if (curBest > this._lastBestScore + 1e-12) {
+            this._lastBestScore = curBest;
+            this._stepsSinceBestGain = 0;
+        } else {
+            this._stepsSinceBestGain++;
+        }
+
+        await this._maybeAdaptDynamicRangesGPU(outcomes, ph, globalStep, phaseConfirmedAttractor);
+
+        if (
+            hv.bestTrial &&
+            (ph.minScore === null || hv.bestTrial.primaryScore >= ph.minScore) &&
+            (!phaseConfirmedAttractor || hv.bestTrial.primaryScore > phaseConfirmedAttractor.primaryScore)
+        ) {
+            phaseConfirmedAttractor = {
+                choices: [...hv.bestTrial.choices],
+                config: { ...hv.bestTrial.config },
+                primaryScore: hv.bestTrial.primaryScore,
+                rawScore: hv.bestTrial.rawScore ?? hv.bestTrial.primaryScore,
+                nicheSignature: hv.bestTrial.nicheSignature ?? null,
+                step: globalStep
+            };
+        }
+        return phaseConfirmedAttractor;
     }
 
     _recordStepProgress(outcomes, ph, globalStep, phaseConfirmedAttractor) {
@@ -3650,8 +4164,15 @@ export class GoldenProcessRunner {
                     incrementalOps++;
                 }
                 ax.bounds = [nextCh[0].numeric, nextCh[C - 1].numeric];
-                if (hvAx && hvAx !== ax) hvAx.bounds = [...ax.bounds];
+                delete ax._q20Channels;
+                delete ax._q20Bounds;
+                if (hvAx && hvAx !== ax) {
+                    hvAx.bounds = [...ax.bounds];
+                    delete hvAx._q20Channels;
+                    delete hvAx._q20Bounds;
+                }
                 if (hv.gpuSolver) hv.gpuSolver.markTableDirty();
+                if (this.dslGpuEngine) this.dslGpuEngine.syncAxisChannelsFromHost();
             }
         }
 
@@ -3846,6 +4367,8 @@ export class GoldenProcessRunner {
     async runGPU({ batchSize = 4, targetCount = 128, totalStepsOverride = null } = {}) {
         if (this.device && !this.hypervisor.gpuSolver) {
             await this.initGPU(this.device);
+        } else if (this.device && !this.dslGpuEngine && canCompileSpecToGpuBytecode(this.spec).supported) {
+            await this.initGPU(this.device);
         }
         const phases = totalStepsOverride !== null
             ? [{ ...this.spec.phases[0], steps: totalStepsOverride }]
@@ -3911,18 +4434,109 @@ export class GoldenProcessRunner {
                     }
                 }
 
+                const useGpuDsl = Boolean(this.dslGpuEngine && typeof ph.evaluateOverride !== 'function');
+                let dslBatch = null;
+                const dslResultByKey = new Map();
+
+                if (useGpuDsl) {
+                    dslBatch = await this.dslGpuEngine.evaluateCandidatesBatchGPU(cands, {
+                        globalStep,
+                        parityOk
+                    });
+                    if (this.verifyGpuParityInline) {
+                        const cpuDsl = this.dslGpuEngine.evaluateCandidatesBatchCPU(cands, {
+                            globalStep,
+                            parityOk
+                        });
+                        this.parityChecks++;
+                        this.dslParityChecks++;
+                        for (let w = 0; w < dslBatch.rawWords.length; w++) {
+                            if (dslBatch.rawWords[w] !== cpuDsl.rawWords[w]) {
+                                this.parityMismatches++;
+                                parityOk = false;
+                                break;
+                            }
+                        }
+                    }
+                    for (let i = 0; i < cands.length; i++) {
+                        dslResultByKey.set(cands[i].choices.join(','), dslBatch.results[i]);
+                    }
+                }
+
                 const proposals = this._selectBatchFromEvaluated(cands, ev, batchSize, meta);
-                const outcomes = proposals.map((pr) => this._evaluateSingleProposal(pr, ph, globalStep, { parityOk }));
+
+                // Promote true WebGPU DSL full-pool breakthrough if surrogate ranking missed it
+                if (useGpuDsl && dslBatch && proposals.length >= 2) {
+                    const isBetterGpuRes = (ra, rb) => {
+                        const aConf = ra.verdict === KLEENE3.CONFIRMED && !ra.collapsed;
+                        const bConf = rb.verdict === KLEENE3.CONFIRMED && !rb.collapsed;
+                        if (aConf !== bConf) return aConf;
+                        if (aConf) return ra.adjQ20 > rb.adjQ20;
+                        if (ra.violQ20 !== rb.violQ20) return ra.violQ20 < rb.violQ20;
+                        return ra.rawQ20 > rb.rawQ20;
+                    };
+
+                    const propKeys = new Set(proposals.map((p) => p.choices.join(',')));
+                    let bestPropRes = null;
+                    for (const pr of proposals) {
+                        const r = dslResultByKey.get(pr.choices.join(','));
+                        if (r && (!bestPropRes || isBetterGpuRes(r, bestPropRes))) {
+                            bestPropRes = r;
+                        }
+                    }
+
+                    let bestPoolIdx = -1;
+                    let bestPoolRes = bestPropRes;
+                    for (let i = 0; i < cands.length; i++) {
+                        const key = cands[i].choices.join(',');
+                        if (propKeys.has(key)) continue;
+                        const r = dslBatch.results[i];
+                        const isConf = r.verdict === KLEENE3.CONFIRMED && !r.collapsed;
+                        const unvisitedOrNewRecord = !hv._visitCounts.has(key) ||
+                            (isConf && (!hv.bestTrial || r.adjustedScore > hv.bestTrial.primaryScore + 1e-9));
+                        if (!unvisitedOrNewRecord) continue;
+                        if (!bestPoolRes || isBetterGpuRes(r, bestPoolRes)) {
+                            bestPoolRes = r;
+                            bestPoolIdx = i;
+                        }
+                    }
+
+                    if (bestPoolIdx >= 0) {
+                        proposals[proposals.length - 1] = hv._buildProposalFromCandidate(
+                            cands[bestPoolIdx],
+                            ev,
+                            bestPoolIdx,
+                            { baseConfig: this.spec.baseConfig, metaProfile: meta }
+                        );
+                    }
+                }
+
+                const outcomes = useGpuDsl
+                    ? proposals.map((pr) => {
+                        const gpuRes = dslResultByKey.get(pr.choices.join(','));
+                        return gpuRes
+                            ? this._buildOutcomeFromGpuDslResult(pr, gpuRes, ph, globalStep)
+                            : this._evaluateSingleProposal(pr, ph, globalStep, { parityOk });
+                    })
+                    : proposals.map((pr) => this._evaluateSingleProposal(pr, ph, globalStep, { parityOk }));
+
                 hv.recordBatchOutcomes(outcomes);
                 this._imprintHardExclusions();
                 globalStep++;
 
-                phaseConfirmedAttractor = this._recordStepProgress(
-                    outcomes,
-                    ph,
-                    globalStep,
-                    phaseConfirmedAttractor
-                );
+                phaseConfirmedAttractor = useGpuDsl
+                    ? await this._recordStepProgressGPU(
+                        outcomes,
+                        ph,
+                        globalStep,
+                        phaseConfirmedAttractor
+                    )
+                    : this._recordStepProgress(
+                        outcomes,
+                        ph,
+                        globalStep,
+                        phaseConfirmedAttractor
+                    );
                 anchorChoices = null;
             }
 
@@ -3960,6 +4574,10 @@ export class GoldenProcessRunner {
             numAxes: this.spec.axes.length,
             hasDynamicRanges: this.spec.hasDynamicRanges,
             hasExternalCallbacks: this.spec.hasExternalCallbacks,
+            dslGpuActive: Boolean(this.dslGpuEngine),
+            dslGpuCandidateEvals: this.dslGpuEngine ? this.dslGpuEngine.totalGpuCandidateEvals : 0,
+            dslGpuDynamicAdapts: this.dslGpuEngine ? this.dslGpuEngine.totalGpuDynamicAdapts : 0,
+            dslParityChecks: this.dslParityChecks,
             trialsSeen: this.hypervisor.trialRows.length,
             bestConfirmed: this.hypervisor.bestTrial,
             eliteBank: this.hypervisor.eliteBank,
