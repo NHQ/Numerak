@@ -1,8 +1,8 @@
 {
   "format": "numerak-golden-go-qcsp-v1",
   "version": 2,
-  "createdAt": "2026-12-06T22:20:57.747Z",
-  "checksum": "55e7f78d",
+  "createdAt": "2026-12-10T04:03:48.032Z",
+  "checksum": "b6d2c3ba",
   "architecture": {
     "kind": "tiled_9x9_adversarial_qcsp",
     "tileSize": 9,
@@ -11,28 +11,31 @@
     "shapeTableSize": 65536,
     "phaseTables": 3,
     "diamondTableSize": 524288,
+    "outerRingTableSize": 262144,
     "numNodeFeatures": 32,
-    "totalWeights": 786432,
+    "totalWeights": 1048576,
     "weightTied": true,
     "pureInteger": true,
     "ladderSearchPlies": 14
   },
   "weightStats": {
-    "totalWeights": 786432,
-    "nonZeroWeights": 74303,
-    "sparsityPct": 90.6,
-    "base3x3Active": 8370,
-    "phase3x3Active": 18306,
-    "diamond12Active": 47627,
+    "totalWeights": 1048576,
+    "nonZeroWeights": 81784,
+    "sparsityPct": 92.2,
+    "base3x3Active": 8364,
+    "phase3x3Active": 18465,
+    "diamond12Active": 48161,
+    "outerRing9Active": 6794,
+    "outerRingCapacity": 262144,
     "diamondCapacity": 524288
   },
   "config": {
     "swingWeight": 18,
-    "shapeWeight": 3,
-    "posWeight": 2,
-    "chainWeight": 16,
-    "cornerWeight": 16,
-    "overplayWeight": 16,
+    "shapeWeight": 4,
+    "posWeight": 3,
+    "chainWeight": 20,
+    "cornerWeight": 12,
+    "overplayWeight": 22,
     "valKneeScale": 16,
     "imprintEndgames": 600,
     "imprintBoardSize": 9,
@@ -40,12 +43,13 @@
     "diamondWeight": 12,
     "phaseWeight": 8,
     "tileSize": 9,
-    "ladderWeight": 16
+    "ladderWeight": 16,
+    "outerRingWeight": 4
   },
   "meta": {
     "modelId": "numerak-golden-go-qcsp9-v1",
-    "displayName": "Numerak GPU Tiled 9x9 High-Capacity Golden QCSP9 v2",
-    "generation": 1,
+    "displayName": "Numerak GPU Tiled 9x9 Adversarial Golden QCSP9 v2 (Gen 2)",
+    "generation": 2,
     "supportedBoardSizes": [
       5,
       7,
@@ -119,7 +123,56 @@
         "batchLeaves": 4,
         "adaptiveHalt": true
       }
-    }
+    },
+    "lastTrainHyperparams": {
+      "blendNum": 2,
+      "winWeight": 2,
+      "priorStrength": 20,
+      "eliteBase": 0
+    },
+    "cumulativeQcspGames": {
+      "9x9": 96,
+      "19x19": 64
+    },
+    "lastArenaResult": {
+      "generation": 2,
+      "score": "12-8",
+      "avgMarginPts": 8.8,
+      "byBoard": {
+        "9x9": "5-1 (+10.3 pts) | confirm 3-3 (-6 pts)",
+        "19x19": "2-2 (+24.8 pts) | confirm 2-2 (+12.8 pts)"
+      },
+      "titleHolderGauntlet": null
+    },
+    "promotionHistory": [
+      {
+        "generation": 2,
+        "era": 1,
+        "strategy": "elite_branch",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-10T04:03:48.011Z",
+        "prevChecksum": "55e7f78d",
+        "arenaScore": "12-8",
+        "avgArenaMarginPts": 8.8,
+        "titleHolderGauntlet": null,
+        "activePatterns": 81784,
+        "newPatterns": 7068,
+        "config": {
+          "swingWeight": 18,
+          "shapeWeight": 4,
+          "posWeight": 3,
+          "chainWeight": 20,
+          "cornerWeight": 12,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 12,
+          "phaseWeight": 8,
+          "tileSize": 9,
+          "ladderWeight": 16,
+          "outerRingWeight": 4
+        }
+      }
+    ]
   },
   "checkpointFile": "golden_go_qcsp9_v1.json"
 }
