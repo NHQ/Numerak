@@ -79,6 +79,65 @@ export {
     getBadDemoPathway,
     synthesizeLogicLoopModel
 } from './deep_learning/GoldenCSP.js';
+export {
+    FIB_TABLE,
+    LUCAS_TABLE,
+    GOLDEN_COPRIME_MODULI,
+    GOLDEN_PARABOLA_MODULI,
+    computeGoldenHoleTemperature,
+    solveTrajectoryPinhole,
+    projectGMT,
+    projectLMT,
+    bipartiteDipoleIndices,
+    buildGoldenDerivativeMatrix,
+    punchBipartiteGoldenMatrixHoles,
+    sieveGoldenParabolaHoles,
+    factorViaGoldenDerivativeMatrix
+} from './math/GoldenDerivativeHoleSieve.js';
+export {
+    GLOAT_OCTAVE_BIAS,
+    GLOAT_DEFAULT_RUNGS,
+    NEG_PHI_TABLE,
+    PISANO_REFLECTION_BANK,
+    encodeGloat,
+    decodeGloat,
+    gloatMultiply,
+    gloatDivide,
+    projectBilateralGMT,
+    solveGloatParabolaRoots,
+    evaluateBipartiteDipoleProduct,
+    pinchBidirectionalGMTMatrix,
+    GoldenGloatParabolaSieveWebGPU,
+    MWNGoldenParabolaSieveWebGPU
+} from './math/GoldenGloatHoleSieve.js';
+export {
+    EULER_GAMMA,
+    HARMONIC_TABLE,
+    harmonicNumber,
+    bigIntNatLog,
+    baseHiLog,
+    baseHiExp,
+    encodeBaseHi,
+    decodeBaseHi,
+    harmonicPrimeGloatWeight,
+    isProbablePrimeBig,
+    tonelliShanks32,
+    selectOptimalKSMultiplier,
+    selectHarmonicSieveParams,
+    buildHarmonicFactorBase,
+    GoldenHarmonicLogSieveWebGPU
+} from './math/GoldenHarmonicLogSieve.js';
+export {
+    GOLDEN_COLD_SPOT_MODULI,
+    encodeBigIntResidualGloat,
+    encodeBigIntResidualBaseHi,
+    normalizePinholeObservation,
+    fireMacroColdSpotHoles,
+    slimWithGloatOctaves,
+    convergeWithBaseHi,
+    solveCascadeBranchPinhole,
+    GoldenCascadePinholeWebGPU
+} from './math/GoldenCascadePinholeHunter.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
