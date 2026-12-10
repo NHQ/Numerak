@@ -22,11 +22,17 @@ import {
     GoldenDynamicBoardCSP,
     analyzeGoldenCorrelations
 } from './GoldenDynamicTuner.js';
+import {
+    buildParastichyInteractionShell,
+    warpChoicesAsymmetricButterfly,
+    snapChoicesConcaveNegativeSpaceRelief,
+    optimizeChiralPortalSheetSequenceDP
+} from './GoldenProcessSpec.js';
 
 /**
  * Standard general-purpose DL optimization metaparameter axes (engine-agnostic).
  */
-export function makeStandardOptimAxes({ includeArchitecture = null } = {}) {
+export function makeStandardOptimAxes({ includeArchitecture = null, includeMulModeAxis = false } = {}) {
     const axes = [];
     if (Array.isArray(includeArchitecture) && includeArchitecture.length > 0) {
         axes.push({
@@ -111,6 +117,19 @@ export function makeStandardOptimAxes({ includeArchitecture = null } = {}) {
             ]
         }
     );
+
+    if (includeMulModeAxis) {
+        axes.push({
+            name: 'mulMode',
+            band: 'sampled',
+            label: 'Golden MAC Scaling Mode',
+            featureKey: 'mulMode',
+            channels: [
+                { label: 'GLOAT16 Uniform-252', numeric: 1, patch: { mulMode: 'gloat16_uniform' } },
+                { label: 'Pure-Integer i32 MAC', numeric: 0, patch: { mulMode: 'i32_mac' } }
+            ]
+        });
+    }
 
     return axes;
 }
@@ -304,7 +323,8 @@ export class GoldenDLHypervisor {
         speciesIdx = null,
         baseConfig = {},
         ensureSpeciesDiversity = true,
-        anchorChoices = null
+        anchorChoices = null,
+        chiralRelief = false
     } = {}) {
         const spC = this.axes[0].channels.length;
         const proposals = [];
@@ -346,10 +366,42 @@ export class GoldenDLHypervisor {
                 }
             }
 
-            // Final slot (for k >= 3): Full unconstrained exploration probe across all sampled axes
+            // Final slot (for k >= 3): Unconstrained exploration probe (or opt-in chiral portal relief)
             if (k >= 3 && i === k - 1) {
                 let probeChoices = null;
-                for (let attempt = 0; attempt < 12; attempt++) {
+                let probeStrategy = 'explore_probe';
+                if (chiralRelief && eliteSrc && this.axes.length >= 2) {
+                    const specView = { axes: this.axes, constraints: {} };
+                    const shell = this._parastichyShell || buildParastichyInteractionShell(specView);
+                    this._parastichyShell = shell;
+                    const bfPlus = warpChoicesAsymmetricButterfly(specView, eliteSrc, { chirality: 1.0, unwindU: 0.0 });
+                    const bfMinus = warpChoicesAsymmetricButterfly(specView, eliteSrc, { chirality: -1.0, unwindU: 0.38 });
+                    bfPlus[0] = targetSp;
+                    bfMinus[0] = targetSp;
+                    const relPlus = snapChoicesConcaveNegativeSpaceRelief(specView, bfPlus, { shell, forcePolarity: 1.0 }).choices;
+                    const relMinus = snapChoicesConcaveNegativeSpaceRelief(specView, bfMinus, { shell, forcePolarity: -0.85 }).choices;
+                    relPlus[0] = targetSp;
+                    relMinus[0] = targetSp;
+                    const dp = optimizeChiralPortalSheetSequenceDP(this.axes.length, (u, sigU, v, sigV) => {
+                        const tmp = [...eliteSrc];
+                        tmp[0] = targetSp;
+                        tmp[u] = sigU > 0 ? relPlus[u] : relMinus[u];
+                        tmp[v] = sigV > 0 ? relPlus[v] : relMinus[v];
+                        return this.csp.scoreAssignmentRays(tmp) * 0.05 + (sigU !== sigV ? 0.25 : 0.0);
+                    });
+                    const spliced = this.axes.map((_, p) => (p === 0 ? targetSp : (dp.sigma[p] > 0 ? relPlus[p] : relMinus[p])));
+                    const candidates = [spliced, relMinus, relPlus];
+                    for (const cand of candidates) {
+                        const key = cand.join(',');
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            probeChoices = cand;
+                            probeStrategy = 'chiral_portal_relief';
+                            break;
+                        }
+                    }
+                }
+                for (let attempt = 0; !probeChoices && attempt < 12; attempt++) {
                     const ch = new Array(this.axes.length).fill(0);
                     ch[0] = targetSp;
                     for (let p = 1; p < this.axes.length; p++) {
@@ -369,7 +421,7 @@ export class GoldenDLHypervisor {
                         speciesIdx: probeChoices[0],
                         config: this.materialize(probeChoices, baseConfig),
                         rayPressure: this.csp.scoreAssignmentRays(probeChoices),
-                        strategy: 'explore_probe',
+                        strategy: probeStrategy,
                         metaParams: meta
                     });
                     continue;

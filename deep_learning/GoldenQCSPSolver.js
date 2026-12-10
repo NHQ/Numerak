@@ -54,7 +54,13 @@ import {
 } from './GoldenBooleanLogic.js';
 import {
     QcspSelfTuningController,
-    QCSP_TUNABLE_SOLVER_AXES
+    QCSP_TUNABLE_SOLVER_AXES,
+    buildParastichyInteractionShell,
+    synthesizeGoldenWarpedLatticeSeeds,
+    warpChoicesAsymmetricButterfly,
+    snapChoicesConcaveNegativeSpaceRelief,
+    optimizeChiralPortalSheetSequenceDP,
+    measureEnantiomorphConsensus
 } from './GoldenProcessSpec.js';
 
 export { SUB252_PER_NAT, BETA_2_5_SUB252, buildFibonacciBandBounds };
@@ -1290,7 +1296,7 @@ export class GoldenQCSPSolverWebGPU {
         this._bgl = bgl;
         this._tableBuf = dev.createBuffer({
             size: this.table.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
         });
         dev.queue.writeBuffer(this._tableBuf, 0, this.table);
         this._tableDirty = false;
@@ -1548,6 +1554,7 @@ export class GoldenQCSPHypervisor {
         this._velocity = new Int32Array(this.axes.length);
         this._lastActionClass = QCSP_ACTION_STAY;
         this._curRegime = encodeTrajectoryRegime6(1, 0, 0);
+        this._parastichyShell = buildParastichyInteractionShell({ axes: this.axes, constraints: {} });
 
         // Adaptive reward baseline, scale, TD surprise, and 4-step eligibility trace
         this._scoreEma = null;
@@ -2130,18 +2137,27 @@ export class GoldenQCSPHypervisor {
             pushCand(nxt, QCSP_ACTION_LOCAL_MULTI, p1);
         }
 
-        // 7. QCSP-Table-Guided Multi-Axis Synthesis & Pairwise Gibbs Jumps (Zero Prescribed Rules)
+        // 7. Adaptive Dynamic-Range Focalization + Chiral Butterfly / Concave Relief / Viterbi Portal DP
         const minJumpDist = Math.max(3, Math.min(16, movable.length));
+        const dynRanges = this._computeDynamicAxisRanges(base, movable);
         if (movable.length > 0) {
             const tbl = this.table;
             const regOff = L.offChRegime + (this._curRegime & 63) * L.sizeMarginal;
+            const trend = this._curRegime & 3;
+            const encPair = L.extended ? encodePairKey32 : encodePairKey24;
+            const lookHash = L.extended ? lookupExtendedHashBiasJS : lookupGeneralHashBiasJS;
             const rankedByAxis = new Map();
+            const rankedFocalByAxis = new Map();
             const greedyAll = [...base];
+            const focalGreedy = [...base];
             const nonCurrentBest = [...base];
             const farBest = [...base];
             for (const p of movable) {
                 const C = this.axes[p].channels.length;
+                const dRange = dynRanges.get(p) || { lo: 0, hi: C - 1, channels: null };
+                const allowedSet = dRange.channels ? new Set(dRange.channels) : null;
                 const scored = [];
+                const focalScored = [];
                 for (let c = 0; c < C; c++) {
                     const idx = p * L.maxChannels + c;
                     const cv = this._chVisits[idx] | 0;
@@ -2149,24 +2165,125 @@ export class GoldenQCSPHypervisor {
                     const s = (tbl[L.offMarginal + idx] | 0) * 3
                             + (tbl[regOff + idx] | 0) * 2
                             + (lut >> 1);
-                    scored.push({ c, s });
+                    const item = { c, s };
+                    scored.push(item);
+                    if (allowedSet ? allowedSet.has(c) : (c >= dRange.lo && c <= dRange.hi)) {
+                        focalScored.push(item);
+                    }
                 }
                 scored.sort((a, b) => b.s - a.s);
+                focalScored.sort((a, b) => b.s - a.s);
                 rankedByAxis.set(p, scored);
+                rankedFocalByAxis.set(p, focalScored.length > 0 ? focalScored : scored);
                 greedyAll[p] = scored[0].c;
+                focalGreedy[p] = (focalScored.length > 0 ? focalScored[0] : scored[0]).c;
                 nonCurrentBest[p] = (scored[0].c === base[p] && scored.length > 1) ? scored[1].c : scored[0].c;
                 const farItem = scored.find((it) => this._axisDist(p, it.c, base[p]) >= 2) || scored[scored.length - 1];
                 farBest[p] = farItem.c;
             }
             pushCand(greedyAll, this._l1Dist(greedyAll, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH);
+            pushCand(focalGreedy, this._l1Dist(focalGreedy, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH);
             pushCand(nonCurrentBest, this._l1Dist(nonCurrentBest, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH);
             pushCand(farBest, QCSP_ACTION_DRAMATIC_JUMP);
 
-            // Top-3 per-axis recombinations guided strictly by learned QCSP tables
+            // 7a. Asymmetric Golden Butterfly Warps (dextro +1 & laevo -1) + Signed Concave Negative-Space Relief (-0.85)
+            // Keep discrete network/species/weightBank selector axes pinned to `base` so geometric warps
+            // optimize the ordinal parameter manifold while Step 4 (`QCSP_ACTION_SWITCH_NET`) governs species switches.
+            const pinSwitchAxes = (vec) => {
+                const pinned = this._clampChoices(vec, fixedSpeciesIdx);
+                for (let si = 0; si < switchAxes.length; si++) {
+                    const sp = switchAxes[si];
+                    pinned[sp] = base[sp];
+                }
+                return pinned;
+            };
+            const specView = {
+                axes: this.axes.map((ax, idx) => (switchAxes.includes(idx) ? { ...ax, locked: true } : ax)),
+                constraints: {}
+            };
+            const shell = this._parastichyShell || buildParastichyInteractionShell(specView);
+            this._parastichyShell = shell;
+            const edgeHasLearnedConflict = (u, v, cu, cv) => (
+                lookHash(tbl, encPair(u, cu, v, cv, trend)) <= -14
+            );
+            const bfDextroRaw = pinSwitchAxes(
+                warpChoicesAsymmetricButterfly(specView, base, { chirality: 1.0, unwindU: 0.0 })
+            );
+            const laevoAnchor = this.eliteBank.length > 0 ? this.eliteBank[0].choices : (this._frontierChoices || base);
+            const bfLaevoRaw = pinSwitchAxes(
+                warpChoicesAsymmetricButterfly(specView, laevoAnchor, { chirality: -1.0, unwindU: 0.88 })
+            );
+            const reliefDextro = snapChoicesConcaveNegativeSpaceRelief(specView, bfDextroRaw, {
+                shell,
+                marginalTable: tbl,
+                offMarginal: L.offMarginal,
+                maxChannels: L.maxChannels,
+                forcePolarity: null,
+                edgeHasViolationFn: edgeHasLearnedConflict
+            });
+            const reliefConcave = snapChoicesConcaveNegativeSpaceRelief(specView, bfLaevoRaw, {
+                shell,
+                marginalTable: tbl,
+                offMarginal: L.offMarginal,
+                maxChannels: L.maxChannels,
+                forcePolarity: -0.85,
+                edgeHasViolationFn: edgeHasLearnedConflict
+            });
+            const sheetPlus = pinSwitchAxes(reliefDextro.choices);
+            const sheetMinus = pinSwitchAxes(reliefConcave.choices);
+            pushCand(bfDextroRaw, this._l1Dist(bfDextroRaw, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_LOCAL_MULTI);
+            pushCand(bfLaevoRaw, QCSP_ACTION_REVERSE_DIR);
+            pushCand(sheetPlus, this._l1Dist(sheetPlus, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH);
+            pushCand(sheetMinus, QCSP_ACTION_REVERSE_DIR);
+
+            // 7b. Exact O(P) Cyclic Transfer-Matrix Viterbi Double-Cover Sheet-Portal DP
+            if (P >= 2) {
+                const portalDp = optimizeChiralPortalSheetSequenceDP(P, (u, sigU, v, sigV) => {
+                    const cu = sigU > 0 ? sheetPlus[u] : sheetMinus[u];
+                    const cv = sigV > 0 ? sheetPlus[v] : sheetMinus[v];
+                    const margU = (tbl[L.offMarginal + u * L.maxChannels + cu] | 0) * 2
+                                + (tbl[regOff + u * L.maxChannels + cu] | 0) * 2;
+                    const pairBias = u !== v ? lookHash(tbl, encPair(u, cu, v, cv, trend)) : 0;
+                    const portalCost = sigU !== sigV ? 0.35 : 0.0;
+                    const conflictPenalty = pairBias <= -14 ? 18.0 : 0.0;
+                    const coolTunnel = (sigU < 0 && reliefConcave.heightPolarities[u] < 0) ? -0.25 : 0.0;
+                    return -(margU * 0.12 + pairBias * 0.25) + portalCost + conflictPenalty + coolTunnel;
+                });
+                const viterbiSplice = new Array(P);
+                for (let p = 0; p < P; p++) {
+                    viterbiSplice[p] = portalDp.sigma[p] > 0 ? sheetPlus[p] : sheetMinus[p];
+                }
+                const clampedSplice = pinSwitchAxes(viterbiSplice);
+                pushCand(
+                    clampedSplice,
+                    this._l1Dist(clampedSplice, base) >= minJumpDist ? QCSP_ACTION_DRAMATIC_JUMP : QCSP_ACTION_ELITE_BRANCH
+                );
+            }
+
+            // 7c. Enantiomorph Backbone Consensus Splice (locks invariant backbone, focuses Gibbs on pocket axes)
+            const enantiomorphA = elitePool.length >= 2 ? elitePool[0].choices : greedyAll;
+            const enantiomorphB = elitePool.length >= 2 ? elitePool[1].choices : focalGreedy;
+            const consensus = measureEnantiomorphConsensus(enantiomorphA, enantiomorphB, { tolerance: 0 });
+            const pocketMovable = consensus.pocketAxes.filter((p) => movable.includes(p) && !switchAxes.includes(p));
+            if (pocketMovable.length > 0 && pocketMovable.length < movable.length) {
+                const backboneSeed = pinSwitchAxes(enantiomorphA);
+                for (const p of pocketMovable) {
+                    const fList = rankedFocalByAxis.get(p) || rankedByAxis.get(p);
+                    backboneSeed[p] = fList[this.rng.nextMod(Math.min(2, fList.length))].c;
+                }
+                const pocketGibbs = this._synthesizePairwiseGibbs(backboneSeed, pocketMovable, fixedSpeciesIdx, {
+                    exploreBoost: 1
+                });
+                pushCand(pocketGibbs, QCSP_ACTION_ELITE_BRANCH);
+            }
+
+            // 7d. Dynamic-Range Focalized & Global Top-3 Recombinations Guided by Learned QCSP Tables
             for (let r = 0; r < 6; r++) {
                 const rec = [...base];
+                const useFocal = (r & 1) === 0;
                 for (const p of movable) {
-                    const scList = rankedByAxis.get(p);
+                    if (useFocal && switchAxes.includes(p)) continue;
+                    const scList = useFocal ? rankedFocalByAxis.get(p) : rankedByAxis.get(p);
                     const topK = Math.min(3, scList.length);
                     rec[p] = scList[this.rng.nextMod(topK)].c;
                 }
@@ -2174,16 +2291,30 @@ export class GoldenQCSPHypervisor {
                 pushCand(rec, cls);
             }
 
-            // Tier-3 Pairwise Gibbs Coordinate-Ascent Rollouts (captures coupled multi-axis optima)
+            // 7e. Tier-3 Pairwise Gibbs Coordinate-Ascent Rollouts + O(3)->SO(3) Warped Lattice Seeds
+            const warpedSeeds = synthesizeGoldenWarpedLatticeSeeds(specView, {
+                numSeeds: 2,
+                seed: (this.seed ^ ((this._stepCount + 1) * 2654435761)) >>> 0
+            });
+            for (let ws = 0; ws < warpedSeeds.length; ws++) {
+                pushCand(pinSwitchAxes(warpedSeeds[ws].choices), QCSP_ACTION_DRAMATIC_JUMP);
+            }
             const gibbsSeeds = [
                 farBest,
-                this._frontierChoices || nonCurrentBest
+                this._frontierChoices || nonCurrentBest,
+                focalGreedy,
+                bfLaevoRaw
             ];
             for (let g = 0; g < 6; g++) {
                 const seedVec = g < gibbsSeeds.length
                     ? [...gibbsSeeds[g]]
                     : movable.reduce((acc, p) => {
-                        acc[p] = this.rng.nextMod(this.axes[p].channels.length);
+                        const dRange = dynRanges.get(p);
+                        if (dRange && dRange.channels && dRange.channels.length > 0 && g === 4) {
+                            acc[p] = dRange.channels[this.rng.nextMod(dRange.channels.length)];
+                        } else {
+                            acc[p] = this.rng.nextMod(this.axes[p].channels.length);
+                        }
                         return acc;
                     }, [...base]);
                 const gCand = this._synthesizePairwiseGibbs(seedVec, movable, fixedSpeciesIdx, {
@@ -2194,23 +2325,35 @@ export class GoldenQCSPHypervisor {
             }
         }
 
-        // 8. Wide Global Multi-Axis Jumps (guaranteed far-horizon global basin coverage)
+        // 8. Wide Global & Dynamic-Range Multi-Axis Jumps (far-horizon coverage + basin focalization)
         let attempts = 0;
         const effTarget = Math.max(targetCount, P > 16 ? P * 2 + 24 : targetCount);
         while (cands.length < effTarget && attempts < effTarget * 4 && movable.length > 0) {
             attempts++;
             const jump = [...base];
             const fullGlobal = (attempts & 1) === 0;
+            const focalScoped = (attempts % 4) === 1;
             if (fullGlobal) {
                 for (const p of movable) {
-                    jump[p] = this.rng.nextMod(this.axes[p].channels.length);
+                    const dRange = focalScoped ? dynRanges.get(p) : null;
+                    if (dRange && dRange.channels && dRange.channels.length > 0) {
+                        jump[p] = dRange.channels[this.rng.nextMod(dRange.channels.length)];
+                    } else {
+                        jump[p] = this.rng.nextMod(this.axes[p].channels.length);
+                    }
                 }
             } else {
                 const numFlips = Math.max(Math.ceil(movable.length * 0.6), Math.min(movable.length, 3 + this.rng.nextMod(movable.length)));
                 for (let f = 0; f < numFlips; f++) {
                     const p = movable[this.rng.nextMod(movable.length)];
                     const C = this.axes[p].channels.length;
-                    let nc = this.rng.nextMod(C);
+                    const dRange = focalScoped ? dynRanges.get(p) : null;
+                    let nc;
+                    if (dRange && dRange.channels && dRange.channels.length > 1) {
+                        nc = dRange.channels[this.rng.nextMod(dRange.channels.length)];
+                    } else {
+                        nc = this.rng.nextMod(C);
+                    }
                     if (C >= 3 && nc === base[p]) nc = (nc + 1 + this.rng.nextMod(C - 1)) % C;
                     jump[p] = nc;
                 }
@@ -2221,6 +2364,113 @@ export class GoldenQCSPHypervisor {
         }
 
         return cands;
+    }
+
+    /**
+     * Computes adaptive `dynamic_range` active channel intervals across movable axes:
+     * narrows around live positive-marginal / recent non-refuted consensus spans during smooth
+     * progress and automatically breathes open (`reopen = true`) under stagnation or downward TD surprise.
+     */
+    _computeDynamicAxisRanges(baseChoices = null, movableAxes = null) {
+        const base = Array.isArray(baseChoices) && baseChoices.length === this.axes.length
+            ? baseChoices
+            : this._curChoices;
+        const movable = Array.isArray(movableAxes)
+            ? movableAxes
+            : this.axes.map((_, i) => i).filter((p) => this.axes[p].channels.length > 1 && !this.axes[p].locked);
+        const out = new Map();
+        const L = this.layout;
+        const regOff = L.offChRegime + (this._curRegime & 63) * L.sizeMarginal;
+        const reopen = (this._stagnation >= 3) || (this._surpriseEma >= 15) || (this._negSurpriseEma >= 6);
+
+        // Filter out stale pre-regime-shift anchors whose choices now carry negative live marginal+regime bias
+        const isLiveAnchor = (ch) => {
+            if (!Array.isArray(ch) || ch.length !== this.axes.length) return false;
+            let liveBiasSum = 0;
+            for (let mi = 0; mi < movable.length; mi++) {
+                const p = movable[mi];
+                const idx = p * L.maxChannels + (ch[p] | 0);
+                liveBiasSum += (this.table[L.offMarginal + idx] | 0) + (this.table[regOff + idx] | 0);
+            }
+            return liveBiasSum >= 0;
+        };
+
+        const anchors = [];
+        for (let i = 0; i < Math.min(4, this.eliteBank.length); i++) {
+            const ch = this.eliteBank[i]?.choices;
+            if (isLiveAnchor(ch)) anchors.push(ch);
+        }
+        for (const fl of this.floraBank.values()) {
+            if (anchors.length >= 6) break;
+            if (isLiveAnchor(fl?.choices)) anchors.push(fl.choices);
+        }
+        if (anchors.length < 2 && Array.isArray(this.trialRows) && this.trialRows.length >= 3) {
+            const recentWindow = this.trialRows.slice(-16);
+            const viableRows = recentWindow
+                .filter((r) => !r.collapsed && r.certVerdict !== 'REFUTED' && isLiveAnchor(r.choices) && Number.isFinite(r.primaryScore))
+                .sort((a, b) => b.primaryScore - a.primaryScore)
+                .slice(0, 3);
+            for (const vr of viableRows) anchors.push(vr.choices);
+        }
+
+        for (const p of movable) {
+            const ax = this.axes[p];
+            const C = ax.channels.length;
+            if (reopen || anchors.length === 0 || C <= 2) {
+                const all = Array.from({ length: C }, (_, i) => i);
+                out.set(p, { lo: 0, hi: C - 1, channels: all, narrowed: false, reopen });
+                continue;
+            }
+            let lo = anchors[0][p] | 0;
+            let hi = anchors[0][p] | 0;
+            for (let ai = 1; ai < anchors.length; ai++) {
+                const v = Math.max(0, Math.min(C - 1, anchors[ai][p] | 0));
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+            const radius = Math.max(1, Math.ceil((C - 1) * (anchors.length >= 3 ? 0.25 : 0.38)));
+            if (ax.topology === 'periodic') {
+                const chSet = new Set();
+                const center = anchors[0][p] | 0;
+                for (let d = -radius; d <= radius; d++) {
+                    chSet.add(((center + d) % C + C) % C);
+                    chSet.add((((base[p] | 0) + d) % C + C) % C);
+                }
+                const channels = [...chSet].sort((a, b) => a - b);
+                out.set(p, {
+                    lo: channels[0],
+                    hi: channels[channels.length - 1],
+                    channels,
+                    narrowed: channels.length < C,
+                    reopen: false
+                });
+            } else {
+                const effLo = Math.max(0, lo - radius);
+                const effHi = Math.min(C - 1, hi + radius);
+                const chSet = new Set();
+                for (let c = effLo; c <= effHi; c++) chSet.add(c);
+                // Always retain any channel with positive learned Tier-1 or Tier-2 regime bias
+                for (let c = 0; c < C; c++) {
+                    const idx = p * L.maxChannels + c;
+                    if (((this.table[L.offMarginal + idx] | 0) + (this.table[regOff + idx] | 0)) >= 6) {
+                        chSet.add(c);
+                    }
+                }
+                const channels = [...chSet].sort((a, b) => a - b);
+                out.set(p, {
+                    lo: effLo,
+                    hi: effHi,
+                    channels,
+                    narrowed: channels.length < C,
+                    reopen: false
+                });
+            }
+        }
+        return out;
+    }
+
+    getDynamicAxisRanges(anchorChoices = null) {
+        return this._computeDynamicAxisRanges(anchorChoices);
     }
 
     /**

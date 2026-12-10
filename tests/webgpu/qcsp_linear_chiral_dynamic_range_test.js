@@ -141,6 +141,16 @@ async function main() {
     const dynSummary = await dynRunner.runGPU({ batchSize: 4, targetCount: 96 });
 
     assert.equal(dynSummary.parityMismatches, 0, 'Expected zero GPU/CPU parity mismatches during online dynamic_range rescaling');
+    if (device) {
+        assert.equal(dynSummary.dslGpuActive, true, 'Expected pure-DSL process to compile onto GoldenDslBytecodeWebGPU');
+        assert.ok(dynSummary.dslGpuCandidateEvals > 0, 'Expected full candidate pool evaluated on WebGPU');
+        assert.ok(dynSummary.dslGpuDynamicAdapts > 0, 'Expected dynamic_range window updates executed on WebGPU');
+        assert.ok(dynSummary.dslParityChecks > 0, 'Expected inline GPU/CPU bytecode & dynamic_range parity checks');
+        assert.ok(
+            dynSummary.dynamicRangeAdaptations.every((a) => a.executedOnWebGPU === true),
+            'Expected all dynamic_range adaptations to run on WebGPU'
+        );
+    }
     assert.ok(dynSummary.bestConfirmed !== null, 'Expected CONFIRMED witness far outside initial dynamic_range box');
     const foundX = dynSummary.bestConfirmed.config.x;
     const foundY = dynSummary.bestConfirmed.config.y;
@@ -148,6 +158,7 @@ async function main() {
     assert.ok(Math.abs(foundX - 42.5) <= 0.15, `Expected x focalized near 42.5, got ${foundX}`);
     assert.ok(Math.abs(foundY - (-18.25)) <= 0.15, `Expected y focalized near -18.25, got ${foundY}`);
     assert.equal(foundK, 55, `Expected integer dynamic range k == 55, got ${foundK}`);
+    dynRunner.destroy();
 
     const modesSeen = new Set(dynSummary.dynamicRangeAdaptations.map((a) => a.mode));
     assert.ok(modesSeen.has('expand_high'), 'Expected outward upper-rim expansion on x/k');
@@ -337,19 +348,106 @@ async function main() {
         `Expected concave negative-space relief to clear all ${collidingHard} adjacent collisions, got ${reliefHard}`
     );
 
+    // -----------------------------------------------------------------------
+    // 7. Pure DSL `verify non_crossing` & `verify non crossing` on Compact 10-Wire Twisted Bus
+    // -----------------------------------------------------------------------
+    const nonCrossDsl = parseGoldenProcessDSL(`
+        process CompactTwistedBus {
+            axis w0 linear range(0, 15, 16)
+            axis w1 linear range(0, 15, 16)
+            axis w2 linear range(0, 15, 16)
+            axis w3 linear range(0, 15, 16)
+            axis w4 linear range(0, 15, 16)
+            axis w5 linear range(0, 15, 16)
+            axis w6 linear range(0, 15, 16)
+            axis w7 linear range(0, 15, 16)
+            axis w8 linear range(0, 15, 16)
+            axis w9 linear range(0, 15, 16)
+
+            forbid_equal w0 w1
+            forbid_equal w1 w2
+            forbid_equal w2 w3
+            forbid_equal w3 w4
+            forbid_equal w4 w5
+            forbid_equal w5 w6
+            forbid_equal w6 w7
+            forbid_equal w7 w8
+            forbid_equal w8 w9
+
+            objective 200 - abs(w0 - 14) - abs(w1 - 12) - abs(w2 - 10) - abs(w3 - 9) - abs(w4 - 8) - abs(w5 - 7) - abs(w6 - 5) - abs(w7 - 4) - abs(w8 - 2) - abs(w9 - 1)
+            verify non crossing
+            phase Route10 steps=14 requireConfirmed=true
+        }
+    `);
+    assert.equal(nonCrossDsl.hasNonCrossing, true, 'Expected verify non crossing to set spec.hasNonCrossing = true');
+    const ncRunner = new GoldenProcessRunner(nonCrossDsl, { device, seed: 2584, verifyGpuParityInline: true });
+    const ncSummary = await ncRunner.runGPU({ batchSize: 8, targetCount: 128 });
+    assert.ok(ncSummary.bestConfirmed !== null, 'Expected pure DSL verify non crossing to produce CONFIRMED witness');
+    assert.equal(ncSummary.parityMismatches, 0);
+    const ncCoh = ncRunner.measureCrossoverCoherence(ncSummary.bestConfirmed.choices);
+    assert.equal(ncCoh.crossingEdges, 0, `Expected 0 crossing edges on CONFIRMED verify non crossing witness, got ${ncCoh.crossingEdges}`);
+    assert.equal(ncCoh.coherence, 1.0, `Expected 100% non-crossing coherence, got ${ncCoh.coherence}`);
+
+    // -----------------------------------------------------------------------
+    // 8. Pure-Integer WebGPU DSL Bytecode VM (`qcsp_dsl_bytecode_eval`) & In-Place DynamicRange (`qcsp_adapt_dynamic_range`)
+    // -----------------------------------------------------------------------
+    const fullOpcodeDsl = parseGoldenProcessDSL(`
+        process FullGpuBytecodeTranscendentalSuite {
+            solver { dynamicAdaptEvery: 2, maxBatchCandidates: 128 }
+            axis u linear dynamic_range(0.5, 2.5, 17) minSpan=0.20
+            axis th periodic range(0.0, TWO_PI, 16)
+            axis m linear values(1, 2, 3, 5, 8, 13)
+
+            invariant pos_band: u >= 0.4 and bit_xor(m, ch(m)) >= 0
+            collar smooth_collar penalty=6: golden_sinh(u - 1.0) <= 4.0 and tanh(u) > 0.2
+
+            let g_term = glog(gexp(u * 0.5)) + psig(u - PHI) + sigmag(u - 1.0)
+            let trig_term = cos(th) + sin(th * 0.5) + sqrt(abs(u)) + exp(-abs(u - PHI)) + log(u + 1.0)
+            let disc_term = (bit_and(m, 7) + bit_or(m, 2) - floor(u) + ceil(u * 0.5) + round(u)) * 0.1
+            let cyc_term = cyc_dist(th, GOLDEN_ANGLE, TWO_PI)
+
+            objective 80.0 - 12.0 * ((u - PHI) ^ 2) - 4.0 * cyc_term + g_term + trig_term + disc_term
+            secondary g_term - cyc_term
+            verify gpu_cpu_parity
+            verify attractor_stability(maxDrop=35.0, penalty=8)
+            phase SolveGpuBytecode steps=12 requireConfirmed=true
+        }
+    `);
+    const bcRunner = new GoldenProcessRunner(fullOpcodeDsl, {
+        device,
+        seed: 1597,
+        verifyGpuParityInline: true
+    });
+    const bcSummary = await bcRunner.runGPU({ batchSize: 4, targetCount: 128 });
+    assert.equal(bcSummary.parityMismatches, 0, 'Expected 0-bit GPU/CPU parity mismatches across full transcendental bytecode suite');
+    assert.ok(bcSummary.bestConfirmed !== null, 'Expected CONFIRMED witness on FullGpuBytecodeTranscendentalSuite');
+    if (device) {
+        assert.equal(bcSummary.dslGpuActive, true);
+        assert.ok(bcSummary.dslGpuCandidateEvals >= 12 * 64);
+        assert.ok(bcSummary.dslParityChecks >= 12);
+    }
+
     runner12.destroy();
     runner48.destroy();
     dynStepRunner.destroy();
+    ncRunner.destroy();
+    bcRunner.destroy();
     console.log(
-        `[PASS 4/6] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
+        `[PASS 4/8] Theta(P) certifyOptimalityFloor (ops48/ops12=${certOpsRatio.toFixed(2)}x) & O(1) stepIncrementalPerturbation (ops12=${step12.incrementalOps}, ops48=${step48.incrementalOps}) verified`
     );
     console.log(
-        `[PASS 5/6] O(P) Viterbi double-cover portal DP matched exact 2^10 optimum (err=${Math.abs(viterbiRing.totalEnergy - exactBest).toExponential(2)}, portals=${portal48.portalCrossings} even, coherence=${(portal48.crossoverCoherence * 100).toFixed(2)}%)`
+        `[PASS 5/8] O(P) Viterbi double-cover portal DP matched exact 2^10 optimum (err=${Math.abs(viterbiRing.totalEnergy - exactBest).toExponential(2)}, portals=${portal48.portalCrossings} even, coherence=${(portal48.crossoverCoherence * 100).toFixed(2)}%)`
     );
     console.log(
-        `[PASS 6/6] Asymmetric Golden Butterfly (theta+=${bflyEqPlus.thetaGolden.toFixed(4)}, theta-=${bflyEqMinus.thetaGolden.toFixed(4)}) & Concave Negative-Space Relief (concave=${relief48.concaveCount}/48, collisions ${collidingHard}->${reliefHard}) verified`
+        `[PASS 6/8] Asymmetric Golden Butterfly (theta+=${bflyEqPlus.thetaGolden.toFixed(4)}, theta-=${bflyEqMinus.thetaGolden.toFixed(4)}) & Concave Negative-Space Relief (concave=${relief48.concaveCount}/48, collisions ${collidingHard}->${reliefHard}) verified`
     );
-    console.log('ALL QCSP DYNAMIC RANGE, ASYMMETRIC BUTTERFLY, CONCAVE RELIEF, DOUBLE-COVER PORTAL & LINEAR-TIME TESTS PASSED');
+    console.log(
+        `[PASS 7/8] Pure DSL 'verify non crossing' on 10-wire twisted bus CONFIRMED with 0 crossings (coherence=${(ncCoh.coherence * 100).toFixed(1)}%, score=${ncSummary.bestConfirmed.primaryScore})`
+    );
+    console.log(
+        `[PASS 8/8] WebGPU DSL Bytecode VM & DynamicRange Adapter verified (${bcSummary.dslGpuCandidateEvals} GPU evals, ${dynSummary.dslGpuDynamicAdapts} GPU window adapts, parityMismatches=0)`
+    );
+    console.log('ALL QCSP WEBGPU DSL BYTECODE, DYNAMIC RANGE, VERIFY NON-CROSSING, ASYMMETRIC BUTTERFLY & CONCAVE RELIEF TESTS PASSED');
 }
 
 main().catch((err) => {
