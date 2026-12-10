@@ -77,5 +77,12 @@ describe('GoldenHarmonicLogSieve — Base-H_i ("Hloats") & Sub-Exponential WebGP
     assert.equal(res116.factored, true);
     assert.equal(res116.p, s116.p);
     assert.equal(res116.q, s116.q);
+    assert.ok(res116.towerOrder >= 4, `Expected self-scaled G-Tower order >= 4 at 116-bit, got ${res116.towerOrder}`);
+    assert.ok(res116.macroHolesFired >= 1);
+
+    // 3. Verify hardware calibration & learned band priors persist in exportModelState()
+    const modelState = sieve.exportModelState();
+    assert.ok(modelState.history.length >= 2);
+    assert.ok(modelState.bandPriors.length >= 1);
   });
 });
