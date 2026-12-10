@@ -74,6 +74,10 @@ export const SOLVER_IR_CAPABILITIES = Object.freeze({
     LINGO_SEAL_EXPORT: 'lingo_seal_export',
     FORTRAN_NATIVE_CDCL: 'fortran_native_cdcl',
     FORTRAN_AST_BRIDGE: 'fortran_ast_bridge',
+    PYTHON_AST_BRIDGE: 'python_ast_bridge',
+    RUST_AST_BRIDGE: 'rust_ast_bridge',
+    TYPESCRIPT_AST_BRIDGE: 'typescript_ast_bridge',
+    TYPESCRIPT_TYPE_SOLVER: 'typescript_type_solver',
     KLEENE3_X_HAZARD_DUALRAIL: 'kleene3_x_hazard_dualrail'
 });
 
