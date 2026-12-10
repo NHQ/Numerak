@@ -150,11 +150,37 @@ export class NumerakMathAPI {
         this.builder = new NumerakGraph(options);
         this.computeOverride = computeOverride;
         this.goldenLog2Phi = null;
+        this.goldenInvLog2Phi = null;
         this.goldenC = null;
         this.goldenPhi = null;
         this._goldenDiscriminant = null;
         this.goldenDelta = null;
+        this.goldenLn2 = null;
+        this.goldenLnPhi = null;
+        this.goldenInvLnPhi = null;
+
+        this.builder._onPrecisionRescaled = ({ fpBits }) => {
+            for (const t of [
+                this.goldenLog2Phi,
+                this.goldenInvLog2Phi,
+                this.goldenC,
+                this.goldenPhi,
+                this._goldenDiscriminant,
+                this.goldenLn2,
+                this.goldenLnPhi,
+                this.goldenInvLnPhi
+            ]) {
+                if (t && typeof t === 'object' && 'fractionalBits' in t) {
+                    t.fractionalBits = fpBits;
+                }
+            }
+        };
+
         this.setGoldenContext(options.fpBits || 128);
+    }
+
+    rescalePrecision(spec = {}) {
+        return this.builder.rescalePrecision(spec);
     }
 
     setConstants(precisionOrLog2Phi, cFp = null) {
@@ -172,33 +198,60 @@ export class NumerakMathAPI {
     }
 
     setGoldenContext(precisionOrGLarge = 128, gSmall = null, gC = null) {
-        let fpBits = this.builder.options.fpBits || 128;
+        const prevFpBits = this.builder.options.fpBits || 128;
+        let fpBits = prevFpBits;
         let gLarge = null;
         if (typeof precisionOrGLarge === 'number') {
             fpBits = precisionOrGLarge;
             this.builder.options.fpBits = fpBits;
+            // Ensure limbCount has room for fpBits + 32 bits of integer headroom
+            const minLimbs = Math.ceil((fpBits + 32) / 32);
+            if ((this.builder.options.limbCount || 8) < minLimbs) {
+                this.builder.options.limbCount = Math.ceil(minLimbs / 4) * 4;
+                this.builder.limbs_per_mwn = this.builder.options.limbCount;
+            }
         } else if (typeof precisionOrGLarge === 'bigint') {
             gLarge = precisionOrGLarge;
         }
 
+        const gArgs = { gLarge, gSmall, gC };
+        this.builder.options.goldenArgs = gArgs;
+
         const adapter = new AstrolargeFixedPointAdapter({ precision: fpBits });
         adapter.setGoldenContext(gLarge, gSmall, gC);
 
-        this.goldenLog2Phi = this.fp(adapter.LOG2_PHI_FIXED, { raw: true });
-        this.goldenInvLog2Phi = this.fp(adapter.INV_LOG2_PHI_FIXED, { raw: true });
-        this.goldenC = this.fp(adapter.C_QBITS_OFFSET_FIXED, { raw: true });
-        this.goldenPhi = this.fp(adapter.PHI_FIXED, { raw: true });
-        this._goldenDiscriminant = this.fp(adapter.DELTA_FIXED, { raw: true });
-        this.goldenDelta = this._goldenDiscriminant;
-
-        // Synchronize with builder options for graph orchestration
+        // Synchronize with builder options for graph orchestration BEFORE creating FP constant tensors
         this.builder.options.goldenContext = {
             phi: adapter.PHI_FIXED,
             log2Phi: adapter.LOG2_PHI_FIXED,
             invLog2Phi: adapter.INV_LOG2_PHI_FIXED,
             c: adapter.C_QBITS_OFFSET_FIXED,
-            delta: adapter.DELTA_FIXED
+            delta: adapter.DELTA_FIXED,
+            ln2: adapter.LN2_FIXED,
+            invLn2: adapter.INV_LN2_FIXED,
+            lnPhi: adapter.LN_PHI_FIXED,
+            invLnPhi: adapter.INV_LN_PHI_FIXED
         };
+
+        // If existing constants were already registered at a different fpBits, rescale them in-place!
+        if (fpBits !== prevFpBits) {
+            for (const [id, oldVal] of Object.entries(this.builder.constants)) {
+                const meta = this.builder.constantMeta[id];
+                if (meta && meta.kind !== 'int') {
+                    this.builder.constants[id] = this.builder._recomputeSingleConstant(oldVal, meta, fpBits, adapter);
+                }
+            }
+        }
+
+        this.goldenLog2Phi = this.fp(adapter.LOG2_PHI_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'log2Phi', ...gArgs } });
+        this.goldenInvLog2Phi = this.fp(adapter.INV_LOG2_PHI_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'invLog2Phi', ...gArgs } });
+        this.goldenC = this.fp(adapter.C_QBITS_OFFSET_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'c', ...gArgs } });
+        this.goldenPhi = this.fp(adapter.PHI_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'phi', ...gArgs } });
+        this._goldenDiscriminant = this.fp(adapter.DELTA_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'delta', ...gArgs } });
+        this.goldenDelta = this._goldenDiscriminant;
+        this.goldenLn2 = this.fp(adapter.LN2_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'ln2', ...gArgs } });
+        this.goldenLnPhi = this.fp(adapter.LN_PHI_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'lnPhi', ...gArgs } });
+        this.goldenInvLnPhi = this.fp(adapter.INV_LN_PHI_FIXED, { raw: true, meta: { kind: 'golden', symbol: 'invLnPhi', ...gArgs } });
 
         return this;
     }
@@ -230,6 +283,16 @@ export class NumerakMathAPI {
     get C() {
         this._ensureGoldenConstants();
         return this.goldenC;
+    }
+
+    get ln2() {
+        this._ensureGoldenConstants();
+        return this.goldenLn2;
+    }
+
+    get lnPhi() {
+        this._ensureGoldenConstants();
+        return this.goldenLnPhi;
     }
 
     get zero() {
@@ -310,29 +373,33 @@ export class NumerakMathAPI {
         const isRaw = options.raw === true;
         const fpBits = this.builder.options.fpBits;
 
-        if (data instanceof TensorRef) return new FPTensor(this, data, shape || [1]);
-        if (typeof data === 'string') return new FPTensor(this, this.builder.input(data), shape || [1]);
+        if (data instanceof TensorRef) return new FPTensor(this, data, shape || [1], fpBits);
+        if (typeof data === 'string') return new FPTensor(this, this.builder.input(data), shape || [1], fpBits);
         
         const convertVal = (val) => {
             let valObj = val;
-            if (isRaw) return valObj;
+            if (isRaw) return BigInt(valObj);
             if (typeof valObj === 'bigint') valObj = valObj << BigInt(fpBits);
             else if (typeof valObj === 'number') {
-                const intPart = BigInt(Math.floor(valObj));
-                let fracPart = valObj - Math.floor(valObj);
-                let fracBin = "";
-                for(let i=0; i<fpBits; i++) {
+                const intFloor = Math.floor(valObj);
+                const intPart = BigInt(intFloor);
+                let fracPart = valObj - intFloor;
+                let fracBitsVal = 0n;
+                for (let i = 0; i < fpBits; i++) {
                     fracPart *= 2;
-                    if(fracPart >= 1) { fracBin += "1"; fracPart -= 1; }
-                    else { fracBin += "0"; }
+                    fracBitsVal <<= 1n;
+                    if (fracPart >= 1) {
+                        fracBitsVal |= 1n;
+                        fracPart -= 1;
+                    }
                 }
-                valObj = (intPart << BigInt(fpBits)) | (fracBin ? BigInt('0b' + fracBin) : 0n);
+                valObj = (intPart << BigInt(fpBits)) + fracBitsVal;
             }
             
             if (options.intBits !== undefined && options.fracBits !== undefined) {
                 let maskBits = BigInt(options.intBits + options.fracBits);
                 let mask = (1n << maskBits) - 1n;
-                let pad = BigInt(fpBits - options.fracBits);
+                let pad = BigInt(Math.max(0, fpBits - options.fracBits));
                 valObj = ((valObj >> pad) & mask) << pad;
             }
             return valObj;
@@ -340,15 +407,40 @@ export class NumerakMathAPI {
 
         const extracted = getShapeAndFlatten(data);
         const processedData = extracted.flatData.map(convertVal);
+        let meta = options.meta || null;
+        if (!meta) {
+            if (isRaw) {
+                meta = {
+                    kind: 'fp_raw',
+                    baseFpBits: fpBits,
+                    rawValues: extracted.flatData.length === 1 ? BigInt(extracted.flatData[0]) : extracted.flatData.map(v => BigInt(v))
+                };
+            } else if (
+                options.intBits === undefined &&
+                options.fracBits === undefined &&
+                extracted.flatData.every(v => typeof v === 'bigint')
+            ) {
+                meta = extracted.flatData.length === 1
+                    ? { kind: 'fp_int', intVal: extracted.flatData[0], isExplicitFpConst: true }
+                    : { kind: 'fp_int', intVals: extracted.flatData.slice() };
+            } else {
+                meta = {
+                    kind: 'fp_number',
+                    numbers: extracted.flatData.slice(),
+                    intBits: options.intBits,
+                    fracBits: options.fracBits
+                };
+            }
+        }
         
         let ref;
         if (data instanceof TensorRef) {
             // Apply bounds via ast operations if requested, but not bit masking yet on GPU
             ref = data;
         } else {
-            ref = this.builder.tensor(processedData);
+            ref = this.builder.tensor(processedData, meta);
         }
-        return new FPTensor(this, ref, shape || extracted.shape);
+        return new FPTensor(this, ref, shape || extracted.shape, this.builder.options.fpBits);
     }
     
     int(data, options = {}) {
@@ -372,7 +464,7 @@ export class NumerakMathAPI {
             return v;
         });
 
-        const ref = this.builder.tensor(processedData);
+        const ref = this.builder.tensor(processedData, options.meta || { kind: 'int' });
         return new IntTensor(this, ref, shape || extracted.shape);
     }
 
@@ -430,17 +522,28 @@ export class NumerakMathAPI {
         if (this.computeOverride) {
             return await this.computeOverride(tensorRef, dataInputs, batchSize);
         }
+        if (this.builder.options.autoScalePrecision !== false) {
+            this.builder.autoScaleForExecution(dataInputs, batchSize);
+        }
         const targetId = (tensorRef && typeof tensorRef === 'object' && tensorRef.id) ? tensorRef.id : tensorRef;
         const execGraph = targetId ? this.builder.optimize([targetId], { treeShake: true }) : this.builder;
         return await Numerak.compute(this.runtime, execGraph, dataInputs, batchSize, targetId);
     }
 
     _extractBigInt(buffer, isFP, isPBA = false) {
+        const limbCount =
+            (buffer && buffer.limbCount) ||
+            (Array.isArray(buffer) && buffer[0]?.limbCount) ||
+            this.builder.options.limbCount;
+        const fpBits =
+            (buffer && buffer.fpBits) ||
+            (Array.isArray(buffer) && buffer[0]?.fpBits) ||
+            this.builder.options.fpBits;
         if (isPBA) {
-            return this.decodePBA(buffer);
+            return this.decodePBA(buffer, Math.max(1024, limbCount * 32));
         }
         let val = 0n;
-        let totalBits = BigInt(this.builder.options.limbCount * 32);
+        let totalBits = BigInt(limbCount * 32);
         
         if (typeof buffer === 'bigint') {
             val = buffer;
@@ -451,7 +554,7 @@ export class NumerakMathAPI {
                 arr = buffer[0].results || buffer[0][Object.keys(buffer[0])[0]] || buffer[0];
             }
             if (typeof arr === 'bigint') return arr;
-            let limit = Math.min(arr.length, this.builder.options.limbCount);
+            let limit = Math.min(arr.length, limbCount);
             for (let i = 0; i < limit; i++) {
                 val |= BigInt(arr[i]) << BigInt(i * 32);
             }
@@ -465,7 +568,7 @@ export class NumerakMathAPI {
         }
         
         if (isFP) {
-            val >>= BigInt(this.builder.options.fpBits);
+            val >>= BigInt(fpBits);
         }
         return val;
     }
@@ -571,9 +674,8 @@ export class NumerakMathAPI {
     // --- High-Level Golden Calculus Methods ---
 
     // Encodes a BigInt, number, roots array, or GoldenDorf/Object into packed PBA Uint32Array words
-    encodePBA(val, maxBins = 1024) {
-        const limbCount = Math.ceil(maxBins / 32);
-        const data = new Uint32Array(limbCount);
+    encodePBA(val, maxBins = null) {
+        const baseBins = Math.max(1024, (this.builder.options.limbCount || 8) * 32);
         let roots = [];
         if (Array.isArray(val)) {
             roots = val;
@@ -594,9 +696,19 @@ export class NumerakMathAPI {
         } else if (typeof val === 'bigint' || typeof val === 'number') {
             roots = GoldenDorf.factorIntegerToZeckendorf(BigInt(val));
         }
+        let highestRoot = 0;
+        for (const r of roots) {
+            const ri = Number(r);
+            if (ri > highestRoot) highestRoot = ri;
+        }
+        const effMaxBins = maxBins !== null
+            ? Math.max(maxBins, highestRoot + 1)
+            : Math.max(baseBins, Math.ceil((highestRoot + 33) / 128) * 128);
+        const limbCount = Math.ceil(effMaxBins / 32);
+        const data = new Uint32Array(limbCount);
         for (const r of roots) {
             const rootIdx = Number(r);
-            if (rootIdx >= 0 && rootIdx < maxBins) {
+            if (rootIdx >= 0 && rootIdx < effMaxBins) {
                 const word = Math.floor(rootIdx / 32);
                 const bit = rootIdx % 32;
                 data[word] |= (1 << bit);
@@ -606,7 +718,7 @@ export class NumerakMathAPI {
     }
 
     // Decodes packed PBA Uint32Array words back to an exact BigInt integer
-    decodePBA(buffer, maxBins = 1024) {
+    decodePBA(buffer, maxBins = null) {
         if (typeof buffer === 'bigint') return buffer;
         let arr = buffer;
         if (buffer && buffer.data) arr = buffer.data;
@@ -615,8 +727,11 @@ export class NumerakMathAPI {
         }
         if (!arr || (!Array.isArray(arr) && !(arr instanceof Uint32Array))) return 0n;
         
+        const effMaxBins = maxBins !== null
+            ? Math.max(maxBins, arr.length * 32)
+            : Math.max(1024, (this.builder.options.limbCount || 8) * 32, arr.length * 32);
         let roots = [];
-        const limit = Math.min(arr.length, Math.ceil(maxBins / 32));
+        const limit = Math.min(arr.length, Math.ceil(effMaxBins / 32));
         for (let w = 0; w < limit; w++) {
             const word = arr[w];
             if (word === 0) continue;
@@ -791,7 +906,7 @@ export class NumerakMathAPI {
         // USE GLOG! USE THE ENGINE!
         const glogVal = a_fp.lg();
 
-        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const maxBins = options.maxBins || Math.max(this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 1024);
         const deltaScaled = options.delta_scaled !== undefined ? options.delta_scaled : this.goldenDiscriminant;
 
         const ref = this.builder.goldenMatrixTransform(inputTensor.ref, glogVal.ref, {
@@ -801,7 +916,7 @@ export class NumerakMathAPI {
         });
         const tensor = new IntTensor(this, ref, inputTensor.shape);
         tensor.isGMT = true;
-        tensor.maxBins = maxBins;
+        tensor.maxBins = Math.max(maxBins, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 0);
         return tensor;
     }
 
@@ -817,7 +932,7 @@ export class NumerakMathAPI {
         // USE GLOG! USE THE ENGINE!
         const glogVal = b_fp.lg();
 
-        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const maxBins = options.maxBins || Math.max(this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 1024);
         const deltaScaled = options.delta_scaled !== undefined ? options.delta_scaled : this.goldenDiscriminant;
 
         const ref = this.builder.lucasMatrixTransform(inputTensor.ref, glogVal.ref, {
@@ -827,7 +942,7 @@ export class NumerakMathAPI {
         });
         const tensor = new IntTensor(this, ref, inputTensor.shape);
         tensor.isLucas = true;
-        tensor.maxBins = maxBins;
+        tensor.maxBins = Math.max(maxBins, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 0);
         return tensor;
     }
 
@@ -840,7 +955,7 @@ export class NumerakMathAPI {
     }
 
     bandedLucasMultiply(a, b, options = {}) {
-        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const maxBins = options.maxBins || Math.max(this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 1024);
         const wordsPerBand = options.words_per_band || 1;
 
         let tensorA = a instanceof BaseTensor ? a : this.int(a);
@@ -868,7 +983,7 @@ export class NumerakMathAPI {
         const resTensor = new IntTensor(this, outRef, [1]);
         resTensor.isPBA = false;
         resTensor.isGoldenSpectrum = true;
-        resTensor.maxBins = maxBins;
+        resTensor.maxBins = Math.max(maxBins, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 0);
         resTensor.defaultInputs = { ...(pbaA.defaultInputs || {}), ...(lucasB.defaultInputs || {}) };
         return resTensor;
     }
@@ -890,7 +1005,7 @@ export class NumerakMathAPI {
             return da.goldenMul(db, options.base || 7);
         }
 
-        const maxBins = options.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const maxBins = options.maxBins || Math.max(this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 1024);
         const wordsPerBand = options.words_per_band || 1;
         const ordinalMode = options.ordinal_mode || 0;
 
@@ -916,7 +1031,7 @@ export class NumerakMathAPI {
         const resTensor = new IntTensor(this, outRef, [1]);
         resTensor.isPBA = false;
         resTensor.isGoldenSpectrum = true;
-        resTensor.maxBins = maxBins;
+        resTensor.maxBins = Math.max(maxBins, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 0);
         resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}), ...(tensorB.defaultInputs || {}) };
         return resTensor;
     }
@@ -927,7 +1042,7 @@ export class NumerakMathAPI {
 
     goldenMaterialize(a, options = {}) {
         const tensorA = a instanceof BaseTensor ? a : this.int(a);
-        const maxBins = options.maxBins || tensorA.maxBins || (this.builder.options.limbCount * 32) || 1024;
+        const maxBins = options.maxBins || Math.max(tensorA.maxBins || 0, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 1024);
         const isBitpacked = Boolean((tensorA.isGMT || tensorA.isPBA) && !tensorA.isGoldenSpectrum) || Boolean(options.isBitpacked);
         const inputMode = options.input_mode !== undefined ? Number(options.input_mode) : (isBitpacked ? 1 : 0);
 
@@ -940,7 +1055,7 @@ export class NumerakMathAPI {
         const resTensor = new IntTensor(this, outRef, [1]);
         resTensor.isPBA = false;
         resTensor.isGoldenSpectrum = false;
-        resTensor.maxBins = maxBins;
+        resTensor.maxBins = Math.max(maxBins, this.builder.options.maxBins || 0, (this.builder.options.limbCount * 32) || 0);
         resTensor.defaultInputs = { ...(tensorA.defaultInputs || {}) };
         return resTensor;
     }
@@ -3556,8 +3671,8 @@ export class IntTensor extends BaseTensor {
 
     fp() {
         let shiftVal = 1n << BigInt(this.api.builder.options.fpBits);
-        let shiftTensor = this.api.int(shiftVal);
-        let shiftedRef = this.api.builder.mul(this.ref, shiftTensor.ref, this.size);
+        let shiftRef = this.api.builder.tensor(shiftVal, { kind: 'fp_int', intVal: 1n });
+        let shiftedRef = this.api.builder.mul(this.ref, shiftRef, this.size);
         return new FPTensor(this.api, shiftedRef, this.shape, this.api.builder.options.fpBits);
     }
 
@@ -3712,16 +3827,16 @@ export class FPTensor extends BaseTensor {
     add(other) {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size > 1 && otherTensor.size === 1) {
-            return new FPTensor(this.api, this.api.builder.matrixAddScalar(this.ref, otherTensor.ref, this.size), this.shape);
+            return new FPTensor(this.api, this.api.builder.matrixAddScalar(this.ref, otherTensor.ref, this.size), this.shape, this.api.builder.options.fpBits);
         }
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor add");
-        return new FPTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref, this.size), this.shape);
+        return new FPTensor(this.api, this.api.builder.add(this.ref, otherTensor.ref, this.size), this.shape, this.api.builder.options.fpBits);
     }
 
     sub(other) {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor sub");
-        return new FPTensor(this.api, this.api.builder.subtract(this.ref, otherTensor.ref, this.size), this.shape);
+        return new FPTensor(this.api, this.api.builder.subtract(this.ref, otherTensor.ref, this.size), this.shape, this.api.builder.options.fpBits);
     }
     
     fp() {
@@ -3732,18 +3847,18 @@ export class FPTensor extends BaseTensor {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor mul");
         const ref = this.api.builder.fpMultiply(this.ref, otherTensor.ref, this.size);
-        return new FPTensor(this.api, ref, this.shape, this.fractionalBits);
+        return new FPTensor(this.api, ref, this.shape, this.api.builder.options.fpBits);
     }
     
     square() {
         const ref = this.api.builder.fpSquare(this.ref, this.size);
-        return new FPTensor(this.api, ref, this.shape, this.fractionalBits);
+        return new FPTensor(this.api, ref, this.shape, this.api.builder.options.fpBits);
     }
     
     div(other) {
         let otherTensor = other instanceof BaseTensor ? other : this.api.fp(other);
         if (this.size !== otherTensor.size) throw new Error("Shape mismatch in FPTensor div");
-        return new FPTensor(this.api, this.api.builder.fpDivide(this.ref, otherTensor.ref), this.shape);
+        return new FPTensor(this.api, this.api.builder.fpDivide(this.ref, otherTensor.ref), this.shape, this.api.builder.options.fpBits);
     }
 
     matMul(other) {
@@ -3756,13 +3871,13 @@ export class FPTensor extends BaseTensor {
         const colsB = other.shape[1];
         
         const ref = this.api.builder.matMul(this.ref, other.ref, rowsA, colsA_rowsB, colsB);
-        return new FPTensor(this.api, ref, [rowsA, colsB]);
+        return new FPTensor(this.api, ref, [rowsA, colsB], this.api.builder.options.fpBits);
     }
 
     T() {
         if (this.shape.length !== 2) throw new Error("Transpose requires a 2D tensor");
         const ref = this.api.builder.transpose(this.ref, this.shape[0], this.shape[1]);
-        return new FPTensor(this.api, ref, [this.shape[1], this.shape[0]]);
+        return new FPTensor(this.api, ref, [this.shape[1], this.shape[0]], this.api.builder.options.fpBits);
     }
     
     round() {
@@ -3779,17 +3894,17 @@ export class FPTensor extends BaseTensor {
     
     exp(exponent) {
         let otherTensor = exponent instanceof BaseTensor ? exponent : this.api.fp(exponent);
-        return new FPTensor(this.api, this.api.builder.exp(this.ref, otherTensor.ref), this.shape);
+        return new FPTensor(this.api, this.api.builder.exp(this.ref, otherTensor.ref), this.shape, this.api.builder.options.fpBits);
     }
 
     exp2(ln2Fp) {
         let otherTensor = ln2Fp instanceof BaseTensor ? ln2Fp : this.api.fp(ln2Fp);
-        return new FPTensor(this.api, this.api.builder.fpExp2(this.ref, otherTensor.ref), this.shape);
+        return new FPTensor(this.api, this.api.builder.fpExp2(this.ref, otherTensor.ref), this.shape, this.api.builder.options.fpBits);
     }
 
     log2(invLn2Fp) {
         let otherTensor = invLn2Fp instanceof BaseTensor ? invLn2Fp : this.api.fp(invLn2Fp);
-        return new FPTensor(this.api, this.api.builder.fpLog2(this.ref, otherTensor.ref), this.shape);
+        return new FPTensor(this.api, this.api.builder.fpLog2(this.ref, otherTensor.ref), this.shape, this.api.builder.options.fpBits);
     }
 
     lg() {
@@ -3822,7 +3937,7 @@ export class FPTensor extends BaseTensor {
         const num = BigInt(n);
         const den = BigInt(d);
         const raw = ((num << fpBits) + (den >> 1n)) / den;
-        return this.api.fp(raw, { raw: true });
+        return this.api.fp(raw, { raw: true, meta: { kind: 'fp_ratio', num, den } });
     }
 
     eLog(invLnPhiRatio = DEFAULT_INV_LN_PHI_RATIO) {

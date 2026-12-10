@@ -9,11 +9,11 @@ export class MWNSquareIdentitySProcess extends Process {
     }
 
     getResources(params) {
-        console.log("MWNSquareIdentitySProcess.getResources params:", params);
+        if (params && params.isFP !== undefined) {
+            this.isFP = Boolean(params.isFP);
+        }
         if (params && params.fpBits) {
-            this.isFP = true;
             this.fpBits = params.fpBits;
-            this.limbCount = params.limbCount;
         }
         if (params && params.limbCount) {
             this.limbCount = params.limbCount;
@@ -67,14 +67,18 @@ export class MWNSquareIdentitySProcess extends Process {
                     
                     let c_low = cross_low << 1u;
                     let c_high = (cross_high << 1u) | (cross_low >> 31u);
-                    
-                    let sum0 = acc0 + c_low;
-                    let c0 = select(0u, 1u, sum0 < acc0);
-                    let sum1 = acc1 + c_high + c0;
-                    let c1 = select(0u, 1u, sum1 < acc1);
-                    acc0 = sum0;
-                    acc1 = sum1;
-                    acc2 = acc2 + c1;
+                    {
+                        let cross_top = cross_high >> 31u;
+                        let sum0 = acc0 + c_low;
+                        let c0 = select(0u, 1u, sum0 < acc0);
+                        let s1_a = acc1 + c_high;
+                        let c1_a = select(0u, 1u, s1_a < acc1);
+                        let sum1 = s1_a + c0;
+                        let c1_b = select(0u, 1u, sum1 < s1_a);
+                        acc0 = sum0;
+                        acc1 = sum1;
+                        acc2 = acc2 + c1_a + c1_b + cross_top;
+                    }
                 }
                 
                 // 2. Base term (A[i]^2)
@@ -92,11 +96,13 @@ export class MWNSquareIdentitySProcess extends Process {
                     
                     let sum0 = acc0 + base_low;
                     let c0 = select(0u, 1u, sum0 < acc0);
-                    let sum1 = acc1 + base_high + c0;
-                    let c1 = select(0u, 1u, sum1 < acc1);
+                    let s1_a = acc1 + base_high;
+                    let c1_a = select(0u, 1u, s1_a < acc1);
+                    let sum1 = s1_a + c0;
+                    let c1_b = select(0u, 1u, sum1 < s1_a);
                     acc0 = sum0;
                     acc1 = sum1;
-                    acc2 = acc2 + c1;
+                    acc2 = acc2 + c1_a + c1_b;
                 }
                 
                 // 3. Write and Shift Accumulator

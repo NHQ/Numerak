@@ -39,12 +39,12 @@ export class GraphCompiler {
     }
 
     _generateExp2LUT(fpBits, limbCount) {
-        const ONE = 1n << BigInt(fpBits);
+        const GUARD_BITS = 32n;
+        const workPrec = BigInt(fpBits) + GUARD_BITS;
+        const halfGuard = 1n << (GUARD_BITS - 1n);
         function bigIntSqrtFixed(n_fp) {
-            const S = n_fp << BigInt(fpBits);
-            // n_fp is exactly the square of the root we are looking for.
-            // Since n_fp > 1 (it's fixed-point), it is strictly greater than its square root.
-            // This is the tightest possible upper bound and guarantees monotonic convergence!
+            const S = n_fp << workPrec;
+            // n_fp > 1 in fixed-point, so n_fp is a tight upper bound for monotonic Newton convergence
             let x0 = n_fp;
             let x1 = (x0 + S / x0) >> 1n;
             while (x1 < x0) {
@@ -54,11 +54,11 @@ export class GraphCompiler {
             return x0;
         }
 
-        let R = 2n << BigInt(fpBits);
+        let R = 2n << workPrec;
         const lutArray = new Uint32Array(fpBits * limbCount);
         for (let i = 0; i < fpBits; i++) {
             R = bigIntSqrtFixed(R);
-            let r = R;
+            let r = (R + halfGuard) >> GUARD_BITS;
             for (let j = 0; j < limbCount; j++) {
                 lutArray[(i * limbCount) + j] = Number(r & 0xFFFFFFFFn);
                 r >>= 32n;
