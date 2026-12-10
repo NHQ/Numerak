@@ -18,6 +18,11 @@
 
 import { FIB_I32 } from './GoldenBoltzmann.js';
 import { WGSL_MWN_GOLDEN_ARITH } from '../engine/wgsl_libs/mwn_golden_arith.js';
+import {
+    WGSL_MWN_GLOG_ARITH,
+    glogDivI32PreJS,
+    GLOG_Q12_TWO
+} from '../engine/wgsl_libs/mwn_glog_arith.js';
 
 export const DEFAULT_GNN_CONFIG = {
     hiddenDim: 64,         // Channel width D (fixed 64 to align with @workgroup_size(64))
@@ -39,11 +44,12 @@ export const DEFAULT_GNN_CONFIG = {
     seed: 1597
 };
 
-const PARAMS_WORDS = 36;
+const PARAMS_WORDS = 37;
 const PARAMS_SLOT_BYTES = 256; // WebGPU minUniformBufferOffsetAlignment
 
 const WGSL_GNN_COMMON = /* wgsl */ `
 ${WGSL_MWN_GOLDEN_ARITH}
+${WGSL_MWN_GLOG_ARITH}
 
 var<private> FIB_TBL: array<i32, 35> = array<i32, 35>(
   0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
@@ -251,7 +257,8 @@ struct GnnParams {
   off_h: u32,       // [(HOPS+1) * B * N * D]
   off_dpre: u32,    // [HOPS * B * N * D]
   off_pool: u32,    // [B * 2 * D] (mg + mx or g_mg)
-  off_rest: u32     // packed: pol_logits, val_pred, g_pol, g_val, gh, g_delta
+  off_rest: u32,    // packed: pol_logits, val_pred, g_pol, g_val, gh, g_delta
+  mul_mode: u32     // 0u = i32_mac, 2u = gloat16_uniform (GLOAT16_UNIFORM_252 glog scaling)
 };
 
 @group(0) @binding(0) var<uniform> P: GnnParams;
@@ -261,6 +268,14 @@ struct GnnParams {
 @group(0) @binding(4) var<storage, read_write> w_val: array<i32>;
 @group(0) @binding(5) var<storage, read_write> rem_buf: array<i32>;
 @group(0) @binding(6) var<storage, read_write> act_buf: array<i32>;
+
+fn scale_accum(acc: i32, sh_bits: u32) -> i32 {
+  if (acc == 0) { return 0; }
+  if (P.mul_mode == 2u) {
+    return glog_div_i32_pre(acc, i32(sh_bits) * GLOG_Q12_TWO);
+  }
+  return acc >> sh_bits;
+}
 
 // Topology layout inside topo[]:
 //   0: off_e0_off, 1: off_e0_dst, 2: off_e1_off, 3: off_e1_dst,
@@ -582,10 +597,10 @@ fn gnn_fwd_hop(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
   let b3 = w_val[b_base + d3];
 
   if (valid_a) {
-    let dl0 = (a00 >> 8u) + b0;
-    let dl1 = (a01 >> 8u) + b1;
-    let dl2 = (a02 >> 8u) + b2;
-    let dl3 = (a03 >> 8u) + b3;
+    let dl0 = scale_accum(a00, 8u) + b0;
+    let dl1 = scale_accum(a01, 8u) + b1;
+    let dl2 = scale_accum(a02, 8u) + b2;
+    let dl3 = scale_accum(a03, 8u) + b3;
     act_buf[dpre_idx(hop0, s, u_a, d0)] = dl0;
     act_buf[dpre_idx(hop0, s, u_a, d1)] = dl1;
     act_buf[dpre_idx(hop0, s, u_a, d2)] = dl2;
@@ -596,10 +611,10 @@ fn gnn_fwd_hop(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
     act_buf[h_idx(hop0 + 1u, s, u_a, d3)] = clamp(act_buf[h_idx(hop0, s, u_a, d3)] + clamp(dl3, -256, 256), 0, 512);
   }
   if (valid_b) {
-    let dl0 = (a10 >> 8u) + b0;
-    let dl1 = (a11 >> 8u) + b1;
-    let dl2 = (a12 >> 8u) + b2;
-    let dl3 = (a13 >> 8u) + b3;
+    let dl0 = scale_accum(a10, 8u) + b0;
+    let dl1 = scale_accum(a11, 8u) + b1;
+    let dl2 = scale_accum(a12, 8u) + b2;
+    let dl3 = scale_accum(a13, 8u) + b3;
     act_buf[dpre_idx(hop0, s, u_b, d0)] = dl0;
     act_buf[dpre_idx(hop0, s, u_b, d1)] = dl1;
     act_buf[dpre_idx(hop0, s, u_b, d2)] = dl2;
@@ -645,7 +660,7 @@ fn gnn_head_loss(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     for (var k: u32 = 0u; k < D; k++) {
       acc += wg_wpol[k] * act_buf[hu_base + k];
     }
-    let logit = (acc >> 7u) + b_pol;
+    let logit = scale_accum(acc, 7u) + b_pol;
     wg_pol[u] = logit;
     act_buf[pol_s + u] = logit;
   }
@@ -658,7 +673,7 @@ fn gnn_head_loss(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     workgroupBarrier();
   }
   if (d == 0u) {
-    let pass_l = (wg_red[0] >> 7u) + w_val[P.off_b_pass];
+    let pass_l = scale_accum(wg_red[0], 7u) + w_val[P.off_b_pass];
     wg_pol[P.N] = pass_l;
     act_buf[pol_s + P.N] = pass_l;
   }
@@ -672,7 +687,7 @@ fn gnn_head_loss(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     workgroupBarrier();
   }
   if (d == 0u) {
-    let v_pred = (wg_red[0] >> 7u) + w_val[P.off_b_val];
+    let v_pred = scale_accum(wg_red[0], 7u) + w_val[P.off_b_val];
     act_buf[off_val_pred() + s] = v_pred;
 
     if (P.eval_mode == 0u) {
@@ -1426,6 +1441,7 @@ export class GoldenGraphWebGPUEngine {
         ringU32[off + 33] = L.offDpre;
         ringU32[off + 34] = L.offPool;
         ringU32[off + 35] = L.offRest;
+        ringU32[off + 36] = cfg.mulMode === 'gloat16_uniform' ? 2 : 0;
     }
 
     async trainEpoch(epoch, { totalEpochs = 20 } = {}) {
@@ -1783,6 +1799,7 @@ export class GoldenGraphWebGPUEngine {
                 maxWeightOrd: cfg.maxWeightOrd | 0,
                 polMargin: cfg.polMargin | 0,
                 valWeight: cfg.valWeight | 0,
+                mulMode: cfg.mulMode || 'i32_mac',
                 totalWeights: L.totalWeights,
                 offsets: {
                     offWIn: L.offWIn,
@@ -1831,6 +1848,7 @@ export class GoldenGraphWebGPUEngine {
             maxWeightOrd: arch.maxWeightOrd,
             polMargin: arch.polMargin,
             valWeight: arch.valWeight,
+            mulMode: arch.mulMode || 'i32_mac',
             batchSize: configOverride.batchSize ?? (topology.numNodes > 120 ? 16 : 32),
             maxEvalChunk: configOverride.maxEvalChunk ?? (topology.numNodes > 120 ? 32 : 128),
             ...configOverride
@@ -2001,6 +2019,7 @@ export class GoldenGraphCPUInference {
         this.F_in = parsed.architecture.numNodeFeatures | 0;
         this.weightTied = !!parsed.architecture.weightTied;
         this.numHops = configOverride.numHops ?? parsed.architecture.numHops;
+        this.mulMode = configOverride.mulMode ?? parsed.architecture.mulMode ?? 'i32_mac';
         this.swapTopology(topology, { numHops: this.numHops });
     }
 
@@ -2031,6 +2050,11 @@ export class GoldenGraphCPUInference {
         const w = this.wVal;
         const off = this.offsets;
         const dd = D * D;
+        const useGloat252 = this.mulMode === 'gloat16_uniform';
+        const scaleAcc = (acc, shBits) => {
+            if (acc === 0) return 0;
+            return useGloat252 ? glogDivI32PreJS(acc, shBits * GLOG_Q12_TWO) : (acc >> shBits);
+        };
 
         const polLogitsFlat = new Int32Array(M * A);
         const valPreds = new Int32Array(M);
@@ -2098,7 +2122,7 @@ export class GoldenGraphCPUInference {
                             acc = (acc + Math.imul(w[wE1Row + k], m1[k])) | 0;
                             acc = (acc + Math.imul(w[wGlobRow + k], mg[k])) | 0;
                         }
-                        const delta = ((acc >> 8) + w[bIdx]) | 0;
+                        const delta = (scaleAcc(acc, 8) + w[bIdx]) | 0;
                         const cDelta = delta < -256 ? -256 : (delta > 256 ? 256 : delta);
                         const nxt = (hCur[uOff + d] + cDelta) | 0;
                         hNext[uOff + d] = nxt < 0 ? 0 : (nxt > 512 ? 512 : nxt);
@@ -2125,7 +2149,7 @@ export class GoldenGraphCPUInference {
                 const uOff = u * D;
                 let acc = 0;
                 for (let d = 0; d < D; d++) acc = (acc + Math.imul(w[off.offWPol + d], hCur[uOff + d])) | 0;
-                polLogitsFlat[pBase + u] = ((acc >> 7) + w[off.offBPol]) | 0;
+                polLogitsFlat[pBase + u] = (scaleAcc(acc, 7) + w[off.offBPol]) | 0;
             }
 
             let accPass = 0;
@@ -2134,8 +2158,8 @@ export class GoldenGraphCPUInference {
                 accPass = (accPass + Math.imul(w[off.offWPass + d], mg[d])) | 0;
                 accVal = (accVal + Math.imul(w[off.offWValAvg + d], mg[d]) + Math.imul(w[off.offWValMax + d], mx[d])) | 0;
             }
-            polLogitsFlat[pBase + N] = ((accPass >> 7) + w[off.offBPass]) | 0;
-            valPreds[s] = ((accVal >> 7) + w[off.offBVal]) | 0;
+            polLogitsFlat[pBase + N] = (scaleAcc(accPass, 7) + w[off.offBPass]) | 0;
+            valPreds[s] = (scaleAcc(accVal, 7) + w[off.offBVal]) | 0;
         }
 
         return { polLogitsFlat, valPreds, inferMs: performance.now() - t0 };
