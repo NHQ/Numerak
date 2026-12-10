@@ -30,6 +30,7 @@ import { FIB_I32 } from './GoldenBoltzmann.js';
 import { WGSL_MWN_GOLDEN_ARITH } from '../engine/wgsl_libs/mwn_golden_arith.js';
 import {
     WGSL_MWN_GLOG_ARITH,
+    GLOG_Q12_TWO,
     glogQ12JS,
     glogDivI32PreJS,
     glogDivShlI32PreJS,
@@ -434,7 +435,7 @@ struct BidirParams {
 
     off_g_aux: u32,
     max_b: u32,
-    pad0: u32,
+    mul_mode: u32,
     pad1: u32,
 
     pad2: u32,
@@ -456,6 +457,14 @@ struct BidirParams {
 @group(0) @binding(5) var<storage, read_write> rem_buf: array<i32>;
 @group(0) @binding(6) var<storage, read_write> act_buf: array<i32>;
 @group(0) @binding(7) var<storage, read_write> grad_w: array<atomic<i32>>;
+
+fn scale_accum(acc: i32, sh_bits: u32) -> i32 {
+    if (acc == 0) { return 0; }
+    if (P.mul_mode == 2u) {
+        return glog_div_i32_pre(acc, i32(sh_bits) * GLOG_Q12_TWO);
+    }
+    return acc >> sh_bits;
+}
 
 var<private> FIB_TBL: array<i32, 35> = array<i32, 35>(
     0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
@@ -2021,9 +2030,9 @@ fn pool_and_heads_fwd(
                 }
             }
         }
-        act_buf[pol_s + n] = (acc_p >> pol_sh) + bp;
+        act_buf[pol_s + n] = scale_accum(acc_p, pol_sh) + bp;
         if (P.enable_aux_head != 0u) {
-            act_buf[aux_s + n] = clamp((acc_a >> aux_sh) + ba, -128, 128);
+            act_buf[aux_s + n] = clamp(scale_accum(acc_a, aux_sh) + ba, -128, 128);
         }
     }
     workgroupBarrier();
@@ -2047,8 +2056,8 @@ fn pool_and_heads_fwd(
             acc_pass += w_val[wpass + d] * va;
             acc_val += w_val[wva + d] * va + w_val[wvm + d] * vm;
         }
-        let pass_logit = (acc_pass >> pass_sh) + w_val[off_b_pass()];
-        let val_pred = clamp((acc_val >> val_sh) + w_val[off_b_val()], -987, 987);
+        let pass_logit = scale_accum(acc_pass, pass_sh) + w_val[off_b_pass()];
+        let val_pred = clamp(scale_accum(acc_val, val_sh) + w_val[off_b_val()], -987, 987);
         act_buf[pol_s + N] = pass_logit;
         act_buf[P.off_val_out + s] = val_pred;
 
@@ -3604,6 +3613,7 @@ export class GoldenBidirectionalTransformerWebGPU {
 
         u32[base + 52] = L.offGAux;
         u32[base + 53] = L.maxB;
+        u32[base + 54] = cfg.mulMode === 'gloat16_uniform' ? 2 : 0;
     }
 
     _encodeForwardPass(pass, bg, slotBase, curB) {
@@ -4005,6 +4015,7 @@ export class GoldenBidirectionalTransformerWebGPU {
                 polMargin: cfg.polMargin | 0,
                 valWeight: cfg.valWeight | 0,
                 auxWeight: cfg.auxWeight | 0,
+                mulMode: cfg.mulMode || 'i32_mac',
                 totalWeights: L.totalWeights
             },
             weightStats: {
@@ -4065,7 +4076,8 @@ export class GoldenBidirectionalTransformerWebGPU {
             attnTau: arch.attnTau,
             polMargin: arch.polMargin,
             valWeight: arch.valWeight,
-            auxWeight: arch.auxWeight
+            auxWeight: arch.auxWeight,
+            mulMode: arch.mulMode || 'i32_mac'
         }, configOverride);
         this._allocAndBindTopology(topology, [], [], [], { wPacked, wVal });
     }
@@ -4616,6 +4628,11 @@ export class GoldenBidirectionalTransformerCPUInference {
         const auxSh = this.projShift + 1;
         const passSh = this.projShift + 1;
         const valSh = this.projShift + 3;
+        const useGloat252 = this.config.mulMode === 'gloat16_uniform';
+        const scaleAcc = (acc, shBits) => {
+            if (acc === 0) return 0;
+            return useGloat252 ? glogDivI32PreJS(acc, shBits * GLOG_Q12_TWO) : (acc >> shBits);
+        };
         const polLogits = new Int32Array(this.A);
         const auxPreds = readAux ? new Int32Array(N) : null;
         for (let n = 0; n < N; n++) {
@@ -4628,9 +4645,9 @@ export class GoldenBidirectionalTransformerCPUInference {
                     if (enableAux && readAux) aa += w[wAux + d] * hv;
                 }
             }
-            polLogits[n] = (ap >> polSh) + bPol;
+            polLogits[n] = scaleAcc(ap, polSh) + bPol;
             if (enableAux && readAux) {
-                auxPreds[n] = Math.max(-128, Math.min(128, (aa >> auxSh) + bAux));
+                auxPreds[n] = Math.max(-128, Math.min(128, scaleAcc(aa, auxSh) + bAux));
             }
         }
 
@@ -4643,8 +4660,8 @@ export class GoldenBidirectionalTransformerCPUInference {
             accPass += w[wPass + d] * pAvg[d];
             accVal += w[wValAvg + d] * pAvg[d] + w[wValMax + d] * vm;
         }
-        polLogits[N] = (accPass >> passSh) + bPass;
-        const valPred = Math.max(-987, Math.min(987, (accVal >> valSh) + bVal));
+        polLogits[N] = scaleAcc(accPass, passSh) + bPass;
+        const valPred = Math.max(-987, Math.min(987, scaleAcc(accVal, valSh) + bVal));
 
         return { polLogits, valPred, auxPreds };
     }

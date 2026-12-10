@@ -349,7 +349,17 @@ function buildSharedHypervisor(seed = 2026, mode = 'qcsp') {
             ]
         }),
         ...makeMultiTaskLossAxes(),
-        ...makeSearchPolicyAxes()
+        ...makeSearchPolicyAxes(),
+        {
+            name: 'mulMode',
+            band: 'sampled',
+            label: 'Golden MAC Scaling Mode',
+            featureKey: 'mulMode',
+            channels: [
+                { label: 'GLOAT16 Uniform-252', numeric: 1, patch: { mulMode: 'gloat16_uniform' } },
+                { label: 'Pure-Integer i32 MAC', numeric: 0, patch: { mulMode: 'i32_mac' } }
+            ]
+        }
     ];
 
     const Cls = mode === 'csp' ? GoldenDLHypervisor : GoldenQCSPHypervisor;
@@ -1721,6 +1731,7 @@ async function bootstrapGen0Checkpoint(device, archKey, seed) {
             enableDCA: true,
             enableRelBias: true,
             enableAuxHead: true,
+            mulMode: 'gloat16_uniform',
             seed: 1597
         };
         eng = new GoldenBidirectionalTransformerWebGPU(device, cfg);
@@ -1742,6 +1753,7 @@ async function bootstrapGen0Checkpoint(device, archKey, seed) {
             stepCapIn: 3,
             dirtySlots: 8,
             maxWeightOrd: 10,
+            mulMode: 'gloat16_uniform',
             seed: 1597
         };
         eng = new GoldenGraphWebGPUEngine(device, cfg);
@@ -1922,7 +1934,9 @@ async function trainAndGateArchitecture({
     }
 
     const probeCkpt = await challengerEngine.exportCheckpoint({});
-    const weightsChanged = probeCkpt.checksum !== incumbentCkpt.checksum;
+    const weightsChanged =
+        probeCkpt.checksum !== incumbentCkpt.checksum ||
+        (probeCkpt.architecture?.mulMode || 'i32_mac') !== (incumbentCkpt.architecture?.mulMode || 'i32_mac');
 
     // 2. Concurrent GPU-Batched Arena: Challenger vs Incumbent
     console.log(`  [Arena | ${metaInfo.label}] Live Concurrent Challenger vs Incumbent:`);
@@ -2482,7 +2496,20 @@ function buildQcspHypervisor(seed = 2026, mode = 'qcsp', archKey = 'qcsp') {
                 { label: 'Recent Champion Subtle Prior (6-12%)', numeric: 1, patch: { eliteBase: 1 } },
                 { label: 'Toughest/Anchor Subtle Prior (6-12%)', numeric: 2, patch: { eliteBase: 2 } }
             ]
-        }
+        },
+        ...(is9 ? [{
+            name: 'outerRingWeight',
+            band: 'sampled',
+            label: '9x9 Outer-Ring Residual Weight (/4)',
+            featureKey: 'outerRingWeight',
+            channels: [
+                { label: '0', numeric: 0, patch: { outerRingWeight: 0 } },
+                { label: '4', numeric: 4, patch: { outerRingWeight: 4 } },
+                { label: '8', numeric: 8, patch: { outerRingWeight: 8 } },
+                { label: '12', numeric: 12, patch: { outerRingWeight: 12 } },
+                { label: '16', numeric: 16, patch: { outerRingWeight: 16 } }
+            ]
+        }] : [])
     ];
 
     const Cls = mode === 'csp' ? GoldenDLHypervisor : GoldenQCSPHypervisor;
@@ -2491,7 +2518,8 @@ function buildQcspHypervisor(seed = 2026, mode = 'qcsp', archKey = 'qcsp') {
             const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'));
             const hv = Cls.fromState(saved, { axes, seed });
             if (hv && Array.isArray(hv.trialRows)) {
-                const invalidIds = new Set();
+                const invalidEliteIds = new Set();
+                const invalidFloraIds = new Set();
                 for (const r of hv.trialRows) {
                     if (r.certVerdict !== 'CONFIRMED') continue;
                     const tel = r.telemetry || {};
@@ -2501,27 +2529,29 @@ function buildQcspHypervisor(seed = 2026, mode = 'qcsp', archKey = 'qcsp') {
                     const w = Number.parseInt(m[1], 10);
                     const l = Number.parseInt(m[2], 10);
                     const total = w + l;
+                    const avgM = tel.avgArenaMarginPts ?? 0;
                     const unverifiedOrLosing =
                         total === 0 ||
                         w <= l ||
-                        (!tel.gauntletScore && (w - l < 6 || (tel.avgArenaMarginPts ?? 0) < 3.0));
+                        (!tel.gauntletScore && (w - l < 4 || avgM < 1.5));
                     if (unverifiedOrLosing) {
-                        const severe = total > 0 && w * 100 <= total * 30 && (tel.avgArenaMarginPts ?? 0) <= -10;
+                        const severe = total > 0 && w * 100 <= total * 30 && avgM <= -10;
                         r.certVerdict = severe ? 'REFUTED' : 'INCONCLUSIVE';
                         r.quarantined = !severe;
                         if (severe) r.collapsed = true;
                         if (tel.certVerdict) tel.certVerdict = r.certVerdict;
-                        invalidIds.add(r.id);
+                        invalidEliteIds.add(r.id);
+                        if (severe || w < l || avgM < 0) {
+                            invalidFloraIds.add(r.id);
+                        }
                     }
                 }
-                if (invalidIds.size > 0) {
-                    if (Array.isArray(hv.eliteBank)) {
-                        hv.eliteBank = hv.eliteBank.filter((e) => !invalidIds.has(e.id));
-                    }
-                    if (hv.floraBank instanceof Map) {
-                        for (const [k, fl] of hv.floraBank.entries()) {
-                            if (invalidIds.has(fl.id)) hv.floraBank.delete(k);
-                        }
+                if (invalidEliteIds.size > 0 && Array.isArray(hv.eliteBank)) {
+                    hv.eliteBank = hv.eliteBank.filter((e) => !invalidEliteIds.has(e.id));
+                }
+                if (invalidFloraIds.size > 0 && hv.floraBank instanceof Map) {
+                    for (const [k, fl] of hv.floraBank.entries()) {
+                        if (invalidFloraIds.has(fl.id)) hv.floraBank.delete(k);
                     }
                 }
             }
@@ -2549,6 +2579,7 @@ function choicesFromQcspCheckpoint(hv, ckpt) {
         diamondWeight: cfg.diamondWeight ?? 12,
         phaseWeight: cfg.phaseWeight ?? 8,
         ladderWeight: cfg.ladderWeight ?? 16,
+        outerRingWeight: cfg.outerRingWeight ?? 0,
         blendNum: thp.blendNum ?? 3,
         winWeight: thp.winWeight ?? 3,
         priorStrength: thp.priorStrength ?? 14,
@@ -2699,8 +2730,8 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         console.log(
             `[RESUME ${qcspLabel} v${incCkpt.version ?? 1}] Gen ${incCkpt.meta?.generation ?? 1} ` +
             `(checksum=${incCkpt.checksum}, ${ws.nonZeroWeights ?? 0}/${ws.totalWeights ?? 65536} patterns` +
-            `${ws.diamond12Active !== undefined ? ` [3x3=${ws.base3x3Active}, ph=${ws.phase3x3Active}, 12pt=${ws.diamond12Active}]` : ''}, ` +
-            `w=${ic.swingWeight}/${ic.shapeWeight}/${ic.posWeight}/${ic.chainWeight ?? 16}/${ic.cornerWeight ?? 16}/${ic.overplayWeight ?? 16}/${ic.valKneeScale ?? 16}/${ic.diamondWeight ?? 12}/${ic.phaseWeight ?? 8}${is9 ? `/${ic.ladderWeight ?? 16}` : ''}) from ${qcspPaths.primary}`
+            `${ws.diamond12Active !== undefined ? ` [3x3=${ws.base3x3Active}, ph=${ws.phase3x3Active}, 12pt=${ws.diamond12Active}${ws.outerRing9Active ? `, out9=${ws.outerRing9Active}` : ''}]` : ''}, ` +
+            `w=${ic.swingWeight}/${ic.shapeWeight}/${ic.posWeight}/${ic.chainWeight ?? 16}/${ic.cornerWeight ?? 16}/${ic.overplayWeight ?? 16}/${ic.valKneeScale ?? 16}/${ic.diamondWeight ?? 12}/${ic.phaseWeight ?? 8}${is9 ? `/${ic.ladderWeight ?? 16}/${ic.outerRingWeight ?? 0}` : ''}) from ${qcspPaths.primary}`
         );
     } else if (is9 && fs.existsSync(ckptPathsForArch('qcsp').primary)) {
         const seed5Path = ckptPathsForArch('qcsp').primary;
@@ -2708,7 +2739,14 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         const seed5Dec = decodeQcspShapeTableFromCheckpoint(seed5Ckpt);
         incEng = new GoTiledQCSPWebGPU(
             device,
-            { ...seed5Dec.config, ...DEFAULT_TILED_QCSP9_CONFIG, maxEvalChunk: 256 },
+            {
+                ...DEFAULT_TILED_QCSP9_CONFIG,
+                ...seed5Dec.config,
+                tileSize: 9,
+                ladderWeight: 16,
+                outerRingWeight: 8,
+                maxEvalChunk: 256
+            },
             seed5Dec.shapeTable
         );
         await incEng.initPipelines();
@@ -2723,7 +2761,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             difficultyPresets: GO_DIFFICULTY_PRESETS
         });
         console.log(
-            `[BOOTSTRAP ${qcspLabel}] Warm-started shape tables from 5x5 QCSP Gen ${seed5Ckpt.meta?.generation ?? 1} ` +
+            `[BOOTSTRAP ${qcspLabel}] Warm-started shape tables + calibrated weights from 5x5 QCSP Gen ${seed5Ckpt.meta?.generation ?? 1} ` +
             `(${incCkpt.weightStats?.nonZeroWeights ?? 0} active patterns) + 9x9 bitboard & 16-step Shicho solver [checksum=${incCkpt.checksum}]`
         );
         if (!opts.benchmarkOnly && !opts.dryRun) {
@@ -2862,6 +2900,43 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         ));
     }
     let incChoices = qcspHypervisor ? choicesFromQcspCheckpoint(qcspHypervisor, incCkpt) : null;
+    let warmParentChoices = null;
+    if (
+        is9 &&
+        qcspHypervisor &&
+        (incCkpt.meta?.generation ?? 1) <= 1 &&
+        incCkpt.meta?.warmStartedFrom?.arch === 'qcsp' &&
+        fs.existsSync(ckptPathsForArch('qcsp').primary)
+    ) {
+        try {
+            const parent5Ckpt = JSON.parse(fs.readFileSync(ckptPathsForArch('qcsp').primary, 'utf8'));
+            warmParentChoices = choicesFromQcspCheckpoint(qcspHypervisor, {
+                ...parent5Ckpt,
+                config: {
+                    ...(parent5Ckpt.config || {}),
+                    tileSize: 9,
+                    diamondWeight: Math.max(12, parent5Ckpt.config?.diamondWeight ?? 12),
+                    ladderWeight: incCkpt.config?.ladderWeight ?? 16,
+                    outerRingWeight: 4
+                },
+                meta: {
+                    ...(parent5Ckpt.meta || {}),
+                    lastTrainHyperparams: {
+                        ...(parent5Ckpt.meta?.lastTrainHyperparams || {}),
+                        blendNum: 2,
+                        eliteBase: 0
+                    }
+                }
+            });
+            if (warmParentChoices && incChoices && warmParentChoices.join(',') !== incChoices.join(',')) {
+                qcspHypervisor._frontierChoices = [...warmParentChoices];
+            } else {
+                warmParentChoices = null;
+            }
+        } catch {
+            warmParentChoices = null;
+        }
+    }
     const inMemoryReplayByBoard = new Map();
 
     if (qcspHypervisor) {
@@ -2881,6 +2956,11 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
     let totalArenaGamesAll = 0;
     let totalCandidatesEvaluated = 0;
     const tRunStart = performance.now();
+
+    const loadSeedReplayFallback = (N, needed) => {
+        if (needed <= 0) return [];
+        return loadReplayGames(N, needed, 'qcsp_games').games;
+    };
 
     for (let era = 1; era <= opts.gens; era++) {
         if (isStopRequested()) break;
@@ -2944,7 +3024,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 if (!prevMem) {
                     prevMem = loadReplayGames(N, qcspWinCap, replayPrefix).games;
                     if (is9 && prevMem.length < (qcspWinCap >> 1)) {
-                        const seedGames = loadReplayGames(N, (qcspWinCap >> 1) - prevMem.length, 'qcsp_games').games;
+                        const seedGames = loadSeedReplayFallback(N, (qcspWinCap >> 1) - prevMem.length);
                         prevMem = [...seedGames, ...prevMem];
                     }
                 }
@@ -2958,7 +3038,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 windowGames = loaded.games;
                 totalStored = loaded.totalStored;
                 if (is9 && windowGames.length < (qcspWinCap >> 1)) {
-                    const seedGames = loadReplayGames(N, (qcspWinCap >> 1) - windowGames.length, 'qcsp_games').games;
+                    const seedGames = loadSeedReplayFallback(N, (qcspWinCap >> 1) - windowGames.length);
                     windowGames = [...seedGames, ...windowGames];
                 }
             }
@@ -2983,13 +3063,38 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             ? [...activeHolders].sort((a, b) => (b.toughnessPressure - a.toughnessPressure) || (a.gen - b.gen))[0]
             : null;
 
+        if (qcspHypervisor) {
+            const ebAx = qcspHypervisor.axes.find((a) => a.name === 'eliteBase');
+            if (ebAx) ebAx.locked = activeHolders.length === 0;
+        }
+
         const proposals = qcspHypervisor
             ? (typeof qcspHypervisor.proposeBatchGPU === 'function'
                 ? await qcspHypervisor.proposeBatchGPU(cohortSize, { speciesIdx: 0, anchorChoices: incChoices })
                 : qcspHypervisor.proposeBatch(cohortSize, { speciesIdx: 0, anchorChoices: incChoices }))
             : [null];
 
+        if (
+            qcspHypervisor &&
+            warmParentChoices &&
+            curGen <= 1 &&
+            proposals.length > 0 &&
+            !proposals.some((pr) => Array.isArray(pr?.choices) && pr.choices.join(',') === warmParentChoices.join(','))
+        ) {
+            const wpCh = [...warmParentChoices];
+            proposals[proposals.length - 1] = {
+                ...(proposals[proposals.length - 1] || {}),
+                id: qcspHypervisor._nextProposalId++,
+                choices: wpCh,
+                speciesIdx: 0,
+                config: qcspHypervisor.materialize(wpCh),
+                actionClass: 6,
+                strategy: 'elite_branch'
+            };
+        }
+
         // 3. CUMULATIVE INCUMBENT / PAST-ELITE PRIOR SHAPE-TABLE TRAINING + TACTICAL PUZZLE CHECK
+        const isMatureTable = curGen >= 20 || (incCkpt.weightStats?.nonZeroWeights ?? 0) >= 50000;
         const trainCache = new Map();
         const candidates = [];
         for (let k = 0; k < proposals.length; k++) {
@@ -3005,6 +3110,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 diamondWeight: incCkpt.config?.diamondWeight ?? 12,
                 phaseWeight: incCkpt.config?.phaseWeight ?? 8,
                 ladderWeight: incCkpt.config?.ladderWeight ?? 16,
+                outerRingWeight: incCkpt.config?.outerRingWeight ?? (is9 ? 8 : 0),
                 blendNum: 3,
                 winWeight: 3,
                 priorStrength: 14,
@@ -3016,9 +3122,9 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             };
 
             const effEliteBase = activeHolders.length > 0 ? (hp.eliteBase | 0) : 0;
-            const effEliteBlend = curGen >= 20 ? 1 : 2;
-            const effBlendNum = curGen >= 20 ? Math.max(1, (hp.blendNum | 0) >> 1) : (hp.blendNum | 0);
-            const effMaxDelta = curGen >= 20 ? 8 : 12;
+            const effEliteBlend = isMatureTable ? 1 : 2;
+            const effBlendNum = isMatureTable ? Math.max(1, (hp.blendNum | 0) >> 1) : (hp.blendNum | 0);
+            const effMaxDelta = isMatureTable ? 8 : 12;
             const trainKey = `${effEliteBase}_${hp.winWeight}_${hp.priorStrength}_${effBlendNum}`;
             let trained = trainCache.get(trainKey);
             if (!trained) {
@@ -3035,11 +3141,12 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     endgameWeight: 2,
                     priorStrength: hp.priorStrength,
                     blendNum: effBlendNum,
-                    newPatternNum: curGen >= 20 ? 6 : 8,
+                    newPatternNum: isMatureTable ? 6 : 8,
                     maxDelta: effMaxDelta,
                     sampleStride: 1,
                     trainPhaseTables: true,
-                    trainDiamondTable: true
+                    trainDiamondTable: true,
+                    trainOuterRingTable: is9
                 });
                 trainCache.set(trainKey, trained);
             }
@@ -3054,7 +3161,11 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 valKneeScale: hp.valKneeScale | 0,
                 diamondWeight: hp.diamondWeight | 0,
                 phaseWeight: hp.phaseWeight | 0,
-                ...(is9 ? { tileSize: 9, ladderWeight: hp.ladderWeight | 0 } : {})
+                ...(is9 ? {
+                    tileSize: 9,
+                    ladderWeight: hp.ladderWeight | 0,
+                    outerRingWeight: hp.outerRingWeight | 0
+                } : {})
             };
             const chalEng = chalEngs[k];
             chalEng.updateShapeTable(trained.shapeTable, chalCfg);
@@ -3086,6 +3197,8 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 repairedFromRegression: false,
                 screenWins: 0,
                 screenLosses: 0,
+                screen19Wins: 0,
+                screen19Losses: 0,
                 screenEliteWins: 0,
                 screenEliteLosses: 0,
                 screenMarginSum: 0,
@@ -3104,11 +3217,11 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
 
             console.log(
                 `  [Cohort C${k} | ${cand.strategy} | #${prop?.id ?? 0} eb=${effEliteBase}] ` +
-                `w=(${chalCfg.swingWeight}/${chalCfg.shapeWeight}/${chalCfg.posWeight}/${chalCfg.chainWeight}/${chalCfg.cornerWeight}/${chalCfg.overplayWeight}/${chalCfg.valKneeScale}/${chalCfg.diamondWeight}/${chalCfg.phaseWeight}${is9 ? `/${chalCfg.ladderWeight}` : ''}) ` +
+                `w=(${chalCfg.swingWeight}/${chalCfg.shapeWeight}/${chalCfg.posWeight}/${chalCfg.chainWeight}/${chalCfg.cornerWeight}/${chalCfg.overplayWeight}/${chalCfg.valKneeScale}/${chalCfg.diamondWeight}/${chalCfg.phaseWeight}${is9 ? `/${chalCfg.ladderWeight}/${chalCfg.outerRingWeight}` : ''}) ` +
                 `t=(${hp.blendNum}/16,${hp.winWeight}x,p${hp.priorStrength}) ` +
                 `m=(${hp.cPuct},${hp.gnnPriorWeight},${hp.gnnValueWeight}) ` +
                 `puz=${puzzles.score}/${puzzles.total}${puzzles.failedNames.length ? '[' + puzzles.failedNames.join(',') + ']' : ''} ` +
-                `pat=${trained.stats.totalActivePatterns} [${previewCkpt.checksum}]`
+                `pat=${trained.stats.totalActivePatterns}${is9 ? `(out9=${trained.stats.outerRing9Active ?? 0})` : ''} [${previewCkpt.checksum}]`
             );
         }
 
@@ -3147,6 +3260,10 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     if (!r) continue;
                     c.screenWins += r.wins;
                     c.screenLosses += r.losses;
+                    if (N >= 19) {
+                        c.screen19Wins += r.incWins;
+                        c.screen19Losses += r.incLosses;
+                    }
                     c.screenEliteWins += r.eliteWins;
                     c.screenEliteLosses += r.eliteLosses;
                     c.screenMarginSum += r.marginSum;
@@ -3243,11 +3360,39 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             if (!cand || !cand.puzzles.passed || !cand.weightsChanged) return false;
             if (cohortSize >= 2) {
                 if (!cand.confirmRan || cand.confirmTotalGames <= 0) return false;
-                if (cand.confirmWins <= cand.confirmLosses || cand.confirm19Wins < cand.confirm19Losses) return false;
-                const strongWinMargin =
-                    (cand.confirmWins - cand.confirmLosses >= 4 || cand.confirmWins * 100 >= cand.confirmTotalGames * 58) &&
-                    cand.confirmAvgMarginPts >= -2.5;
-                return cand.confirmAvgMarginPts >= 0.5 || strongWinMargin;
+                const minConfirmMarginOk =
+                    cand.confirmTotalGames > 12 ||
+                    (cand.confirmWins - cand.confirmLosses >= 4) ||
+                    (cand.combWins - cand.combLosses >= 4);
+                const directConfirmPass =
+                    minConfirmMarginOk &&
+                    cand.confirmWins > cand.confirmLosses &&
+                    cand.confirm19Wins >= cand.confirm19Losses &&
+                    (
+                        cand.confirmAvgMarginPts >= 0.5 ||
+                        (
+                            (cand.confirmWins - cand.confirmLosses >= 4 || cand.confirmWins * 100 >= cand.confirmTotalGames * 58) &&
+                            cand.confirmAvgMarginPts >= -2.5
+                        )
+                    );
+                if (directConfirmPass) return true;
+                // Combined 20-game Stage-1 + Stage-2 statistical pass when default Stage-2 sample is small (<= 12 games)
+                const comb19Wins = (cand.screen19Wins || 0) + cand.confirm19Wins;
+                const comb19Losses = (cand.screen19Losses || 0) + cand.confirm19Losses;
+                const nonCollapsingConfirm =
+                    cand.confirmWins >= cand.confirmLosses ||
+                    (cand.confirmLosses - cand.confirmWins <= 2 && cand.confirmAvgMarginPts >= 3.0);
+                if (
+                    cand.confirmTotalGames <= 12 &&
+                    nonCollapsingConfirm &&
+                    cand.combTotalGames >= 16 &&
+                    cand.combWins - cand.combLosses >= 4 &&
+                    cand.combAvgMarginPts >= 2.0 &&
+                    comb19Wins >= comb19Losses
+                ) {
+                    return true;
+                }
+                return false;
             }
             return cand.screenTotalGames > 0 && cand.screenWins > cand.screenLosses && cand.screenAvgMarginPts >= 0.5;
         };
@@ -3272,14 +3417,14 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
 
         let incGatePassed = evalIncPassed(bestC);
 
-        // Co-leader fallback: if ranked[0] stumbled in Stage 2 and ranked[1] posted a strong Stage 1 win (>= +4 net),
+        // Co-leader fallback: if ranked[0] stumbled in Stage 2 and ranked[1] posted a strong Stage 1 win (>= +3 net),
         // give ranked[1] its unbiased Stage 2 confirmation shot so co-winners are not discarded.
         const runnerUp = ranked[1];
         if (
             !incGatePassed &&
             runnerUp &&
             qualifiesForConfirm(runnerUp) &&
-            (runnerUp.screenWins - runnerUp.screenLosses >= 4) &&
+            (runnerUp.screenWins - runnerUp.screenLosses >= 3) &&
             runnerUp.screenAvgMarginPts >= 1.0
         ) {
             console.log(
@@ -3366,7 +3511,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                 );
                 const eliteRefTbl = gauntletRes.toughestHolder?.shapeTable || recentEliteHolder?.shapeTable || null;
                 const seededTbl = eliteRefTbl
-                    ? blendQcspShapeTables(bestC.trained.shapeTable, eliteRefTbl, curGen >= 20 ? 1 : 2)
+                    ? blendQcspShapeTables(bestC.trained.shapeTable, eliteRefTbl, isMatureTable ? 1 : 2)
                     : bestC.trained.shapeTable;
                 const boostedLessons = gauntletRes.regressionRecords.map((r) => ({ ...r, sampleWeight: 3 }));
                 const anchorRecent = opts.boards.flatMap((bN) =>
@@ -3379,12 +3524,13 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     mctsContrastWeight: 2,
                     endgameWeight: 2,
                     priorStrength: bestC.hp.priorStrength,
-                    blendNum: curGen >= 20 ? 2 : 4,
-                    newPatternNum: curGen >= 20 ? 6 : 8,
-                    maxDelta: curGen >= 20 ? 8 : 12,
+                    blendNum: isMatureTable ? 2 : 4,
+                    newPatternNum: isMatureTable ? 6 : 8,
+                    maxDelta: isMatureTable ? 8 : 12,
                     sampleStride: 1,
                     trainPhaseTables: true,
-                    trainDiamondTable: true
+                    trainDiamondTable: true,
+                    trainOuterRingTable: is9
                 });
 
                 const prevShapeBackup = new Int32Array(bestC.trained.shapeTable);
@@ -3432,10 +3578,10 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             for (const c of candidates) {
                 if (!c.proposal) continue;
                 const useConfirm = c.confirmRan && c.confirmTotalGames > 0;
-                const wins = useConfirm ? c.confirmWins : c.screenWins;
-                const losses = useConfirm ? c.confirmLosses : c.screenLosses;
-                const total = useConfirm ? c.confirmTotalGames : c.screenTotalGames;
-                const avgM = useConfirm ? c.confirmAvgMarginPts : c.screenAvgMarginPts;
+                const wins = useConfirm ? c.combWins : c.screenWins;
+                const losses = useConfirm ? c.combLosses : c.screenLosses;
+                const total = useConfirm ? c.combTotalGames : c.screenTotalGames;
+                const avgM = useConfirm ? c.combAvgMarginPts : c.screenAvgMarginPts;
                 let winPct = total > 0 ? (wins * 100) / total : (c.puzzles.passed ? 50 : 0);
                 let effMargin = avgM;
                 let hofPenalty = 0;
@@ -3453,13 +3599,19 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
                     !c.weightsChanged ||
                     (total >= 8 && wins * 100 <= total * 30 && avgM <= -10) ||
                     Boolean(gRes?.ran && gRes.severeFailures?.length > 0 && gRes.totalWins < gRes.totalLosses);
+                const strongPositiveBasin =
+                    c.puzzles.passed &&
+                    c.weightsChanged &&
+                    total >= 10 &&
+                    wins > losses &&
+                    (wins - losses >= 4 || avgM >= 2.5);
                 const verifiedWinner =
                     (c === bestC && arenaPassed) ||
-                    (!c.confirmRan && total >= 16 && wins - losses >= 6 && avgM >= 3.0);
+                    strongPositiveBasin;
                 const certVerdict = hardCollapse
                     ? 'REFUTED'
                     : (verifiedWinner ? 'CONFIRMED' : 'INCONCLUSIVE');
-                const nicheSignature = `sw${c.chalCfg.swingWeight}_ch${c.chalCfg.chainWeight}${is9 ? `_lw${c.chalCfg.ladderWeight}` : ''}_eb${c.hp.eliteBase}`;
+                const nicheSignature = `sw${c.chalCfg.swingWeight}_ch${c.chalCfg.chainWeight}${is9 ? `_lw${c.chalCfg.ladderWeight}_ow${c.chalCfg.outerRingWeight ?? 0}` : ''}_eb${c.hp.eliteBase}`;
 
                 hvEntries.push({
                     proposal: c.proposal,
@@ -3566,17 +3718,18 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             incCkpt = nextCkpt;
             incEng.updateShapeTable(bestC.trained.shapeTable, bestC.chalCfg);
             incChoices = qcspHypervisor ? choicesFromQcspCheckpoint(qcspHypervisor, incCkpt) : null;
+            warmParentChoices = null;
             promotions++;
 
             console.log(
                 `  [PROMOTED${opts.dryRun ? ' (dry-run)' : ''} | ${qcspLabel}] Gen ${nextGen} via C${bestC.idx} (${bestC.strategy}${bestC.repairedFromRegression ? '+repaired' : ''}) ` +
-                `(confirm=${bestC.confirmRan ? `${bestC.confirmWins}-${bestC.confirmLosses} (${bestC.confirmAvgMarginPts >= 0 ? '+' : ''}${bestC.confirmAvgMarginPts} pts)` : `${bestC.screenWins}-${bestC.screenLosses}`}` +
+                `(confirm=${bestC.confirmRan ? `${bestC.confirmWins}-${bestC.confirmLosses} [comb ${bestC.combWins}-${bestC.combLosses}] (${bestC.combAvgMarginPts >= 0 ? '+' : ''}${bestC.combAvgMarginPts} pts)` : `${bestC.screenWins}-${bestC.screenLosses}`}` +
                 `${bestC.anchorSummary ? `, gauntlet=${bestC.anchorSummary}` : ''}) ` +
                 `-> ${savedKb} KB [checksum=${nextCkpt.checksum}].`
             );
         } else {
             const gateDetail = bestC.confirmRan
-                ? `confirm=${bestC.confirmWins}-${bestC.confirmLosses} (${bestC.confirmAvgMarginPts >= 0 ? '+' : ''}${bestC.confirmAvgMarginPts} pts)` +
+                ? `confirm=${bestC.confirmWins}-${bestC.confirmLosses} [comb ${bestC.combWins}-${bestC.combLosses}] (${bestC.combAvgMarginPts >= 0 ? '+' : ''}${bestC.combAvgMarginPts} pts)` +
                   `${bestC.anchorSummary ? `, gauntlet=${bestC.anchorSummary}` : ''}`
                 : `screen=${bestC.screenWins}-${bestC.screenLosses} (${bestC.screenAvgMarginPts >= 0 ? '+' : ''}${bestC.screenAvgMarginPts} pts)`;
             console.log(
@@ -3603,8 +3756,9 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             challengerChecksum: bestC.previewCkpt.checksum,
             boards: opts.boards,
             arenaScore: bestC.confirmRan ? `${bestC.confirmWins}-${bestC.confirmLosses}` : `${bestC.screenWins}-${bestC.screenLosses}`,
+            combinedArenaScore: `${bestC.combWins}-${bestC.combLosses}`,
             arenaByBoard: bestC.combByBoard,
-            avgArenaMarginPts: bestC.confirmRan ? bestC.confirmAvgMarginPts : bestC.screenAvgMarginPts,
+            avgArenaMarginPts: bestC.confirmRan ? bestC.combAvgMarginPts : bestC.screenAvgMarginPts,
             anchorSummary: bestC.anchorSummary,
             titleHolderGauntlet: gauntletRes.ran ? {
                 passed: gauntletRes.passed,
@@ -3618,6 +3772,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
             activePatterns: incCkpt.weightStats?.nonZeroWeights ?? 0,
             newPatternsSeen: bestC.trained.stats.newPatterns,
             config: incCkpt.config,
+            challengerConfig: bestC.chalCfg,
             cumulativeQcspGames,
             elapsedSec: eraSec
         };
@@ -3688,7 +3843,7 @@ async function runStandaloneQcspLoop(device, opts, gtpClient, isStopRequested) {
         `\n=== ${qcspLabel} Parallel-Cohort Self-Play Complete (${opts.gens} eras, ${totalCandidatesEvaluated} candidates in ${totalSec} s) ===\n` +
         `  Active Gen ${finalGen} [checksum=${incCkpt.checksum}] | Promotions=${promotions}/${opts.gens} | ` +
         `Active Patterns=${fWs.nonZeroWeights ?? 0}/${fWs.totalWeights ?? 65536}` +
-        `${fWs.diamond12Active !== undefined ? ` (3x3=${fWs.base3x3Active}, ph=${fWs.phase3x3Active}, 12pt=${fWs.diamond12Active})` : ''} | ` +
+        `${fWs.diamond12Active !== undefined ? ` (3x3=${fWs.base3x3Active}, ph=${fWs.phase3x3Active}, 12pt=${fWs.diamond12Active}${fWs.outerRing9Active ? `, out9=${fWs.outerRing9Active}` : ''})` : ''} | ` +
         `Self-Play Games=${totalSelfPlayGames} | Arena Games=${totalArenaGamesAll}`
     );
 }

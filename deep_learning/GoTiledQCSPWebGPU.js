@@ -38,7 +38,10 @@ export const QCSP_PHASE_TABLE_OFFSET = QCSP_SHAPE_TABLE_SIZE; // 65536
 export const QCSP_DIAMOND_OFFSET = QCSP_SHAPE_TABLE_SIZE * (1 + QCSP_PHASE_COUNT); // 262144
 export const QCSP_DIAMOND_TABLE_SIZE = 524288; // 2^19 exact-key [canon24 << 8 | (bias + 128)] slots (2.0 MB)
 export const QCSP_DIAMOND_MASK = QCSP_DIAMOND_TABLE_SIZE - 1; // 524287
-export const QCSP_UNIFIED_TABLE_WORDS = QCSP_DIAMOND_OFFSET + QCSP_DIAMOND_TABLE_SIZE; // 786432 words (3.0 MB)
+export const QCSP_OUTER_RING_OFFSET = QCSP_DIAMOND_OFFSET + QCSP_DIAMOND_TABLE_SIZE; // 786432
+export const QCSP_OUTER_RING_TABLE_SIZE = 262144; // 2^18 exact-key 9x9 outer-ring (r=2..4) slots (1.0 MB)
+export const QCSP_OUTER_RING_MASK = QCSP_OUTER_RING_TABLE_SIZE - 1; // 262143
+export const QCSP_UNIFIED_TABLE_WORDS = QCSP_OUTER_RING_OFFSET + QCSP_OUTER_RING_TABLE_SIZE; // 1048576 words (4.0 MB)
 
 // Pure-integer Q10 golden-angle unit normal table: theta_k = k * 137.507764 deg (cos*1024, sin*1024)
 const GOLDEN_ANGLE_RAD = Math.PI * (3 - Math.sqrt(5));
@@ -404,11 +407,44 @@ export function encodeCanonicalDiamond24(cells, N, r, c, ownColor) {
 }
 
 /**
+ * Extracts the exact D4-canonical 24-bit 12-point 9x9 outer-ring code around (r, c) from POV of `ownColor`:
+ *   - 4 cardinal radius-3 2-space jumps / ladder-breakers: N3, E3, S3, W3
+ *   - 4 diagonal radius-2 knight-shoulders / elephant-eyes: NE2, SE2, SW2, NW2
+ *   - 4 cardinal radius-4 3-space extensions / 9x9 horizon anchors: N4, E4, S4, W4
+ * Transforms under the identical D4 dihedral symmetry group as `canonicalDiamond24FromStates`.
+ */
+export function encodeCanonicalOuterRing24(cells, N, r, c, ownColor) {
+    const oppColor = ownColor === BLACK ? WHITE : BLACK;
+    const at = (rr, cc) => {
+        if (rr < 0 || rr >= N || cc < 0 || cc >= N) return 3;
+        const v = cells[rr * N + cc];
+        if (v === EMPTY) return 0;
+        if (v === ownColor) return 1;
+        if (v === oppColor) return 2;
+        return 0;
+    };
+    const n3 = at(r - 3, c);
+    const e3 = at(r, c + 3);
+    const s3 = at(r + 3, c);
+    const w3 = at(r, c - 3);
+    const ne2 = at(r - 2, c + 2);
+    const se2 = at(r + 2, c + 2);
+    const sw2 = at(r + 2, c - 2);
+    const nw2 = at(r - 2, c - 2);
+    const n4 = at(r - 4, c);
+    const e4 = at(r, c + 4);
+    const s4 = at(r + 4, c);
+    const w4 = at(r, c - 4);
+    if ((n3 | e3 | s3 | w3 | ne2 | se2 | sw2 | nw2 | n4 | e4 | s4 | w4) === 0) return 0;
+    return canonicalDiamond24FromStates(n3, e3, s3, w3, ne2, se2, sw2, nw2, n4, e4, s4, w4);
+}
+
+/**
  * Pure-integer collision-free 4-probe lookup in the 524,288-slot 12-point diamond hash table.
  * Bit-exact mirror of WGSL `lookup_diamond_bias`.
  */
 export function lookupDiamondBiasJS(unifiedTable, canon24) {
-    if (canon24 === 0 || !unifiedTable || unifiedTable.length < QCSP_UNIFIED_TABLE_WORDS) return 0;
+    if (canon24 === 0 || !unifiedTable || unifiedTable.length < QCSP_OUTER_RING_OFFSET) return 0;
     const h0 = (Math.imul(canon24, 2654435761) >>> 13) & QCSP_DIAMOND_MASK;
     for (let pr = 0; pr < 4; pr++) {
         const ent = unifiedTable[QCSP_DIAMOND_OFFSET + ((h0 + pr) & QCSP_DIAMOND_MASK)] >>> 0;
@@ -421,7 +457,24 @@ export function lookupDiamondBiasJS(unifiedTable, canon24) {
 }
 
 /**
- * Ensures any QCSP shape table (legacy 65,536-word v1 or 786,432-word v2) is normalized
+ * Pure-integer collision-free 4-probe lookup in the 262,144-slot 12-point 9x9 outer-ring hash table.
+ * Bit-exact mirror of WGSL `lookup_outer_ring_bias`.
+ */
+export function lookupOuterRingBiasJS(unifiedTable, outer24) {
+    if (outer24 === 0 || !unifiedTable || unifiedTable.length < QCSP_UNIFIED_TABLE_WORDS) return 0;
+    const h0 = (Math.imul(outer24, 2654435761) >>> 14) & QCSP_OUTER_RING_MASK;
+    for (let pr = 0; pr < 4; pr++) {
+        const ent = unifiedTable[QCSP_OUTER_RING_OFFSET + ((h0 + pr) & QCSP_OUTER_RING_MASK)] >>> 0;
+        if (ent === 0) break;
+        if ((ent >>> 8) === outer24) {
+            return (ent & 255) - 128;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Ensures any QCSP shape table (legacy 65,536-word v1, 786,432-word v2, or 1,048,576-word v3) is normalized
  * into a unified `Int32Array(QCSP_UNIFIED_TABLE_WORDS)` layout without losing data.
  */
 export function ensureUnifiedQcspTable(table) {
@@ -452,7 +505,7 @@ function isInnerTrueEyePattern16(pat16) {
  * 12-point diamond entries (4-slot golden-hash linear probing).
  */
 export function insertDiamondEntries(unifiedTable, entries, { preserveOrder = false } = {}) {
-    unifiedTable.fill(0, QCSP_DIAMOND_OFFSET, QCSP_UNIFIED_TABLE_WORDS);
+    unifiedTable.fill(0, QCSP_DIAMOND_OFFSET, QCSP_OUTER_RING_OFFSET);
     const list = preserveOrder
         ? (Array.isArray(entries) ? entries : [...entries])
         : [...entries].sort((a, b) =>
@@ -485,6 +538,44 @@ export function insertDiamondEntries(unifiedTable, entries, { preserveOrder = fa
     return { inserted, dropped };
 }
 
+/**
+ * Populates region 5 of a unified table with prioritized, collision-free `[outer24 << 8 | (bias + 128)]`
+ * 12-point 9x9 outer-ring entries (4-slot golden-hash linear probing).
+ */
+export function insertOuterRingEntries(unifiedTable, entries, { preserveOrder = false } = {}) {
+    unifiedTable.fill(0, QCSP_OUTER_RING_OFFSET, QCSP_UNIFIED_TABLE_WORDS);
+    const list = preserveOrder
+        ? (Array.isArray(entries) ? entries : [...entries])
+        : [...entries].sort((a, b) =>
+            ((b.support ?? 0) - (a.support ?? 0)) ||
+            (Math.abs(b.bias) - Math.abs(a.bias)) ||
+            (a.key - b.key)
+        );
+    let inserted = 0;
+    let dropped = 0;
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const key = item.key >>> 0;
+        const bias = Math.max(-64, Math.min(64, item.bias | 0));
+        if (key === 0 || bias === 0) continue;
+        const packed = (((key & 0xFFFFFF) << 8) | ((bias + 128) & 255)) | 0;
+        const h0 = (Math.imul(key, 2654435761) >>> 14) & QCSP_OUTER_RING_MASK;
+        let placed = false;
+        for (let pr = 0; pr < 4; pr++) {
+            const idx = QCSP_OUTER_RING_OFFSET + ((h0 + pr) & QCSP_OUTER_RING_MASK);
+            const cur = unifiedTable[idx] >>> 0;
+            if (cur === 0 || (cur >>> 8) === key) {
+                if (cur === 0) inserted++;
+                unifiedTable[idx] = packed;
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) dropped++;
+    }
+    return { inserted, dropped };
+}
+
 export function summarizeQcspTableStats(unifiedTable) {
     const t = unifiedTable || new Int32Array(0);
     let base3x3Active = 0;
@@ -499,24 +590,36 @@ export function summarizeQcspTableStats(unifiedTable) {
         }
     }
     let diamond12Active = 0;
-    if (t.length >= QCSP_UNIFIED_TABLE_WORDS) {
-        for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+    if (t.length >= QCSP_OUTER_RING_OFFSET) {
+        for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_OUTER_RING_OFFSET; i++) {
             if (t[i] !== 0) diamond12Active++;
         }
     }
-    const isHighCapacity = phase3x3Active > 0 || diamond12Active > 0;
-    const totalWeights = isHighCapacity ? QCSP_UNIFIED_TABLE_WORDS : QCSP_SHAPE_TABLE_SIZE;
-    const nonZeroWeights = base3x3Active + phase3x3Active + diamond12Active;
+    let outerRing9Active = 0;
+    if (t.length >= QCSP_UNIFIED_TABLE_WORDS) {
+        for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+            if (t[i] !== 0) outerRing9Active++;
+        }
+    }
+    const hasOuterRing = outerRing9Active > 0;
+    const isHighCapacity = phase3x3Active > 0 || diamond12Active > 0 || hasOuterRing;
+    const totalWeights = hasOuterRing
+        ? QCSP_UNIFIED_TABLE_WORDS
+        : (isHighCapacity ? QCSP_OUTER_RING_OFFSET : QCSP_SHAPE_TABLE_SIZE);
+    const nonZeroWeights = base3x3Active + phase3x3Active + diamond12Active + outerRing9Active;
     const sparsityPct = +(((totalWeights - nonZeroWeights) * 100) / Math.max(1, totalWeights)).toFixed(1);
     return {
         isHighCapacity,
+        hasOuterRing,
         totalWeights,
         nonZeroWeights,
         sparsityPct,
         base3x3Active,
         phase3x3Active,
         diamond12Active,
-        diamondCapacity: QCSP_DIAMOND_TABLE_SIZE
+        outerRing9Active,
+        diamondCapacity: QCSP_DIAMOND_TABLE_SIZE,
+        outerRingCapacity: QCSP_OUTER_RING_TABLE_SIZE
     };
 }
 
@@ -674,7 +777,9 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
     sampleStride = 1,
     trainPhaseTables = true,
     trainDiamondTable = true,
-    minDiamondObs = 24
+    minDiamondObs = 24,
+    trainOuterRingTable = false,
+    minOuterRingObs = 12
 } = {}) {
     const t0 = performance.now();
     const baseUnified = ensureUnifiedQcspTable(baseShapeTable);
@@ -688,6 +793,8 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
         : null;
     const diaPos = trainDiamondTable ? new Map() : null;
     const diaNeg = trainDiamondTable ? new Map() : null;
+    const outPos = trainOuterRingTable ? new Map() : null;
+    const outNeg = trainOuterRingTable ? new Map() : null;
 
     let gamesUsed = 0;
     let pliesUsed = 0;
@@ -792,6 +899,29 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                         }
                     }
                 }
+
+                // D4-canonical 12-point 9x9 outer-ring contrast (r=2..4 knight shoulders, 2/3-space extensions, ladder breakers)
+                if (outPos && outNeg && !isInnerTrueEyePattern16(topPat)) {
+                    const topOut = encodeCanonicalOuterRing24(board.cells, N, topR, topC, toPlay);
+                    if (topOut !== 0) {
+                        if (sideWon) {
+                            outPos.set(topOut, (outPos.get(topOut) || 0) + topW * wWin * gameW);
+                        } else {
+                            outNeg.set(topOut, (outNeg.get(topOut) || 0) + topW * wLoss * gameW);
+                        }
+                        if (wMcts > 0 && runners.length > 0) {
+                            for (let k = 0; k < runners.length; k++) {
+                                const rObj = runners[k];
+                                const rOut = encodeCanonicalOuterRing24(board.cells, N, (rObj.m / N) | 0, rObj.m % N, toPlay);
+                                if (rOut !== 0 && rOut !== topOut && topW > rObj.w) {
+                                    const gap = (topW - rObj.w) * wMcts * gameW;
+                                    outPos.set(topOut, (outPos.get(topOut) || 0) + gap);
+                                    outNeg.set(rOut, (outNeg.get(rOut) || 0) + gap);
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             const undo = board.playMove(mv, history);
@@ -821,6 +951,10 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                             const d = encodeCanonicalDiamond24(board.cells, N, r, c, winCol);
                             if (d !== 0) diaPos.set(d, (diaPos.get(d) || 0) + endPosW);
                         }
+                        if (outPos) {
+                            const o = encodeCanonicalOuterRing24(board.cells, N, r, c, winCol);
+                            if (o !== 0) outPos.set(o, (outPos.get(o) || 0) + endPosW);
+                        }
                     } else if (v === EMPTY) {
                         const p = encode3x3Pattern16(board.cells, N, r, c, winCol);
                         if (p !== 0) {
@@ -830,6 +964,10 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
                         if (diaNeg) {
                             const d = encodeCanonicalDiamond24(board.cells, N, r, c, winCol);
                             if (d !== 0) diaNeg.set(d, (diaNeg.get(d) || 0) + endNegW);
+                        }
+                        if (outNeg && !isInnerTrueEyePattern16(p)) {
+                            const o = encodeCanonicalOuterRing24(board.cells, N, r, c, winCol);
+                            if (o !== 0) outNeg.set(o, (outNeg.get(o) || 0) + endNegW);
                         }
                     }
                 }
@@ -998,13 +1136,71 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
         const ins = insertDiamondEntries(out, mergedDiamonds.values());
         diamond12Active = ins.inserted;
     } else {
-        out.set(baseUnified.subarray(QCSP_DIAMOND_OFFSET, QCSP_UNIFIED_TABLE_WORDS), QCSP_DIAMOND_OFFSET);
-        for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+        out.set(baseUnified.subarray(QCSP_DIAMOND_OFFSET, QCSP_OUTER_RING_OFFSET), QCSP_DIAMOND_OFFSET);
+        for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_OUTER_RING_OFFSET; i++) {
             if (out[i] !== 0) diamond12Active++;
         }
     }
 
-    const totalActivePatterns = base3x3Active + phase3x3Active + diamond12Active;
+    // 3. Monotonic D4-Canonical 12-Point 9x9 Outer-Ring Table Update (r=2..4 mid-range influence & ladder horizon)
+    let outerRingObserved = 0;
+    let outerRingNew = 0;
+    let outerRing9Active = 0;
+    if (outPos && outNeg) {
+        const mergedOuter = new Map();
+        for (let s = 0; s < QCSP_OUTER_RING_TABLE_SIZE; s++) {
+            const ent = baseUnified[QCSP_OUTER_RING_OFFSET + s] >>> 0;
+            if (ent !== 0) {
+                const key = ent >>> 8;
+                const prevBias = (ent & 255) - 128;
+                if (key !== 0 && prevBias !== 0) {
+                    mergedOuter.set(key, { key, bias: prevBias, support: Math.abs(prevBias) * 4 });
+                }
+            }
+        }
+
+        const obsKeys = new Set(outPos.keys());
+        for (const k of outNeg.keys()) obsKeys.add(k);
+        const outPriorDen = Math.max(4, priorStrength | 0) * 16;
+        const minOutObs = Math.max(6, minOuterRingObs | 0);
+
+        for (const key of obsKeys) {
+            const pSum = outPos.get(key) || 0;
+            const nSum = outNeg.get(key) || 0;
+            const totalObs = pSum + nSum;
+            if (totalObs < minOutObs) continue;
+            outerRingObserved++;
+
+            const existing = mergedOuter.get(key);
+            const prevBias = existing ? existing.bias : 0;
+            const targetRes = Math.max(-40, Math.min(40, Math.trunc(((pSum - nSum) * 56) / (totalObs + outPriorDen))));
+            let bias;
+            if (prevBias === 0) {
+                bias = Math.trunc((targetRes * nNum) / 16);
+                if (bias !== 0) outerRingNew++;
+            } else {
+                const blended = Math.trunc((prevBias * (16 - bNum) + targetRes * bNum) / 16);
+                const d = Math.max(-capDelta, Math.min(capDelta, blended - prevBias));
+                bias = prevBias + d;
+            }
+            bias = Math.max(-40, Math.min(40, bias)) | 0;
+            if (bias !== 0) {
+                mergedOuter.set(key, { key, bias, support: totalObs + (existing ? existing.support : 0) });
+            } else if (existing) {
+                mergedOuter.delete(key);
+            }
+        }
+
+        const insOut = insertOuterRingEntries(out, mergedOuter.values());
+        outerRing9Active = insOut.inserted;
+    } else {
+        out.set(baseUnified.subarray(QCSP_OUTER_RING_OFFSET, QCSP_UNIFIED_TABLE_WORDS), QCSP_OUTER_RING_OFFSET);
+        for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+            if (out[i] !== 0) outerRing9Active++;
+        }
+    }
+
+    const totalActivePatterns = base3x3Active + phase3x3Active + diamond12Active + outerRing9Active;
     return {
         shapeTable: out,
         stats: {
@@ -1012,12 +1208,15 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
             pliesUsed,
             observedPatterns,
             updatedPatterns,
-            newPatterns,
+            newPatterns: newPatterns + outerRingNew,
             diamondObserved,
             diamondNew,
+            outerRingObserved,
+            outerRingNew,
             base3x3Active,
             phase3x3Active,
             diamond12Active,
+            outerRing9Active,
             totalActivePatterns,
             trainMs: +(performance.now() - t0).toFixed(1)
         }
@@ -1025,8 +1224,8 @@ export function trainQcspShapeTableFromGames(baseShapeTable, records, {
 }
 
 /**
- * Pure-integer convex blend `(16 - eliteNum)/16 * primary + eliteNum/16 * elite` across all 3 QCSP
- * memory tiers (base 3x3, phase-conditioned 3x3 residuals, and D4-canonical 12-point diamonds).
+ * Pure-integer convex blend `(16 - eliteNum)/16 * primary + eliteNum/16 * elite` across all 4 QCSP
+ * memory tiers (base 3x3, phase-conditioned 3x3 residuals, 12-point diamonds, and 9x9 outer rings).
  * Enables seamless branching and anti-forgetting priors from archived past title holders.
  */
 export function blendQcspShapeTables(primaryTable, eliteTable, eliteNum = 4) {
@@ -1047,7 +1246,7 @@ export function blendQcspShapeTables(primaryTable, eliteTable, eliteNum = 4) {
     }
 
     const mergedDia = new Map();
-    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_OUTER_RING_OFFSET; i++) {
         const ent = pUni[i] >>> 0;
         if (ent === 0) continue;
         const key = ent >>> 8;
@@ -1056,7 +1255,7 @@ export function blendQcspShapeTables(primaryTable, eliteTable, eliteNum = 4) {
             mergedDia.set(key, { key, pBias: pb, eBias: 0 });
         }
     }
-    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+    for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_OUTER_RING_OFFSET; i++) {
         const ent = eUni[i] >>> 0;
         if (ent === 0) continue;
         const key = ent >>> 8;
@@ -1076,11 +1275,42 @@ export function blendQcspShapeTables(primaryTable, eliteTable, eliteNum = 4) {
         }
     }
     insertDiamondEntries(out, diaEntries);
+
+    const mergedOuter = new Map();
+    for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+        const ent = pUni[i] >>> 0;
+        if (ent === 0) continue;
+        const key = ent >>> 8;
+        const pb = (ent & 255) - 128;
+        if (key !== 0 && pb !== 0) {
+            mergedOuter.set(key, { key, pBias: pb, eBias: 0 });
+        }
+    }
+    for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+        const ent = eUni[i] >>> 0;
+        if (ent === 0) continue;
+        const key = ent >>> 8;
+        const eb = (ent & 255) - 128;
+        if (key === 0 || eb === 0) continue;
+        const ex = mergedOuter.get(key);
+        if (ex) ex.eBias = eb;
+        else mergedOuter.set(key, { key, pBias: 0, eBias: eb });
+    }
+    if (mergedOuter.size > 0) {
+        const outEntries = [];
+        for (const item of mergedOuter.values()) {
+            const b = Math.max(-40, Math.min(40, Math.round((item.pBias * pNum + item.eBias * eNum) / 16))) | 0;
+            if (b !== 0) {
+                outEntries.push({ key: item.key, bias: b, support: Math.abs(item.pBias) * pNum + Math.abs(item.eBias) * eNum });
+            }
+        }
+        insertOuterRingEntries(out, outEntries);
+    }
     return out;
 }
 
 // ---------------------------------------------------------------------------
-// 2. Shared Pure-Integer 5x5 Bitboard QCSP Physics (WGSL + Bit-Exact JS Mirror)
+// 2. Shared Pure-Integer 5x5 & 9x9 Bitboard QCSP Physics (WGSL + Bit-Exact JS Mirror)
 // ---------------------------------------------------------------------------
 
 const WGSL_TILED_QCSP = /* wgsl */ `
@@ -1099,7 +1329,7 @@ struct QcspParams {
     diamond_weight: i32,
     phase_weight: i32,
     ladder_weight: i32,
-    _pad1: u32,
+    outer_ring_weight: i32,
     _pad2: u32,
 };
 
@@ -1112,7 +1342,7 @@ struct QcspParams {
 
 const BOARD_HEADER: u32 = 4u;
 const BOARD_STRIDE: u32 = 365u;
-const PREP_CELL_WORDS: u32 = 4u; // [meta_packed, libs_size_packed, inf2, packed_shapes(base|phase|diamond)]
+const PREP_CELL_WORDS: u32 = 4u; // [meta_packed, libs_size_packed, inf2, packed_shapes(base|phase|diamond|outer)]
 const PREP_HEADER: u32 = 4u;     // [bouzy_hp, empty_cnt, stone_cnt, prev_move]
 const PREP_STRIDE: u32 = 1448u;  // 4 + 361 * 4
 const TILE_CELL_WORDS: u32 = 4u; // [swing_hp, v_play, v_opp, center_own]
@@ -1121,6 +1351,8 @@ const TILE_STRIDE: u32 = 1444u;  // 361 * 4
 const QCSP_SHAPE_SIZE: u32 = 65536u;
 const QCSP_DIAMOND_OFF: u32 = 262144u; // 4 * 65536 (base + 3 phase 3x3 tables)
 const QCSP_DIAMOND_MASK: u32 = 524287u; // 2^19 - 1 (524,288 collision-free slots)
+const QCSP_OUTER_RING_OFF: u32 = 786432u; // 262144 + 524288
+const QCSP_OUTER_RING_MASK: u32 = 262143u; // 2^18 - 1 (262,144 collision-free slots)
 
 const MASK25: u32     = 0x1FFFFFFu;
 const NOT_COL0: u32   = 0x1EF7BDEu;
@@ -1162,6 +1394,19 @@ fn lookup_diamond_bias(canon24: u32) -> i32 {
         let ent = bitcast<u32>(shape_tbl[QCSP_DIAMOND_OFF + ((h0 + pr) & QCSP_DIAMOND_MASK)]);
         if (ent == 0u) { break; }
         if ((ent >> 8u) == canon24) {
+            return i32(ent & 255u) - 128;
+        }
+    }
+    return 0;
+}
+
+fn lookup_outer_ring_bias(outer24: u32) -> i32 {
+    if (outer24 == 0u) { return 0; }
+    let h0: u32 = ((outer24 * 2654435761u) >> 14u) & QCSP_OUTER_RING_MASK;
+    for (var pr: u32 = 0u; pr < 4u; pr++) {
+        let ent = bitcast<u32>(shape_tbl[QCSP_OUTER_RING_OFF + ((h0 + pr) & QCSP_OUTER_RING_MASK)]);
+        if (ent == 0u) { break; }
+        if ((ent >> 8u) == outer24) {
             return i32(ent & 255u) - 128;
         }
     }
@@ -1728,6 +1973,7 @@ fn qcsp_board_prep(
         let base_sb = shape_tbl[pat];
         let phase_sb = shape_tbl[phase_base + pat];
         var diamond_sb: i32 = 0;
+        var outer_sb: i32 = 0;
         if (col == 0u) {
             let n2_st = select(3u, wg_cell[select(0u, i - 2u * N, r >= 2u)] & 3u, r >= 2u);
             let e2_st = select(3u, wg_cell[select(0u, i + 2u, c + 2u < N)] & 3u, c + 2u < N);
@@ -1737,10 +1983,29 @@ fn qcsp_board_prep(
                 let canon24 = canonical_diamond24(n_st, e_st, s_st, w_st, ne_st, se_st, sw_st, nw_st, n2_st, e2_st, s2_st, w2_st);
                 diamond_sb = lookup_diamond_bias(canon24);
             }
+            if (P.outer_ring_weight != 0) {
+                let n3_st = select(3u, wg_cell[select(0u, i - 3u * N, r >= 3u)] & 3u, r >= 3u);
+                let e3_st = select(3u, wg_cell[select(0u, i + 3u, c + 3u < N)] & 3u, c + 3u < N);
+                let s3_st = select(3u, wg_cell[select(0u, i + 3u * N, r + 3u < N)] & 3u, r + 3u < N);
+                let w3_st = select(3u, wg_cell[select(0u, i - 3u, c >= 3u)] & 3u, c >= 3u);
+                let ne2_st = select(3u, wg_cell[select(0u, i - 2u * N + 2u, r >= 2u && c + 2u < N)] & 3u, r >= 2u && c + 2u < N);
+                let se2_st = select(3u, wg_cell[select(0u, i + 2u * N + 2u, r + 2u < N && c + 2u < N)] & 3u, r + 2u < N && c + 2u < N);
+                let sw2_st = select(3u, wg_cell[select(0u, i + 2u * N - 2u, r + 2u < N && c >= 2u)] & 3u, r + 2u < N && c >= 2u);
+                let nw2_st = select(3u, wg_cell[select(0u, i - 2u * N - 2u, r >= 2u && c >= 2u)] & 3u, r >= 2u && c >= 2u);
+                let n4_st = select(3u, wg_cell[select(0u, i - 4u * N, r >= 4u)] & 3u, r >= 4u);
+                let e4_st = select(3u, wg_cell[select(0u, i + 4u, c + 4u < N)] & 3u, c + 4u < N);
+                let s4_st = select(3u, wg_cell[select(0u, i + 4u * N, r + 4u < N)] & 3u, r + 4u < N);
+                let w4_st = select(3u, wg_cell[select(0u, i - 4u, c >= 4u)] & 3u, c >= 4u);
+                if ((n3_st | e3_st | s3_st | w3_st | ne2_st | se2_st | sw2_st | nw2_st | n4_st | e4_st | s4_st | w4_st) != 0u) {
+                    let outer24 = canonical_diamond24(n3_st, e3_st, s3_st, w3_st, ne2_st, se2_st, sw2_st, nw2_st, n4_st, e4_st, s4_st, w4_st);
+                    outer_sb = lookup_outer_ring_bias(outer24);
+                }
+            }
         }
         let sb_packed = (u32(clamp(base_sb, -64, 64) + 128) & 255u)
                       | ((u32(clamp(phase_sb, -64, 64) + 128) & 255u) << 8u)
-                      | ((u32(clamp(diamond_sb, -64, 64) + 128) & 255u) << 16u);
+                      | ((u32(clamp(diamond_sb, -64, 64) + 128) & 255u) << 16u)
+                      | ((u32(clamp(outer_sb, -64, 64) + 128) & 255u) << 24u);
         let ls_packed = (min(255u, wg_libs[i]) | (min(255u, wg_size[i]) << 8u));
         let co = p_base + PREP_HEADER + i * PREP_CELL_WORDS;
         prep_buf[co + 0u] = i32(cmeta);
@@ -3020,7 +3285,7 @@ fn qcsp_tiled_9x9_search(
     }
     if (atari_group_cnt >= 2u && popcnt9(atari_libs_union) >= 2u && self_libs >= 2u) {
         // Simultaneous double-atari fork: opponent cannot rescue two distinct last liberties at once
-        ladder_delta += min(28, min_atari_sz * 6 + 10);
+        ladder_delta += min(40, min_atari_sz * 8 + 18);
         broken_chase = false;
     } else if (broken_cnt > 0u && ladder_delta <= 0) {
         // Chasing a single broken/losing ladder leaves a thin cuttable stone behind
@@ -3121,6 +3386,7 @@ fn qcsp_global_aggregate(
         let base_sb = i32(sb_packed & 255u) - 128;
         let phase_sb = i32((sb_packed >> 8u) & 255u) - 128;
         let diamond_sb = i32((sb_packed >> 16u) & 255u) - 128;
+        let outer_sb = i32((sb_packed >> 24u) & 255u) - 128;
 
         let to = t_base + m * TILE_CELL_WORDS;
         let swing = tile_buf[to + 0u];
@@ -3232,7 +3498,8 @@ fn qcsp_global_aggregate(
 
         let shape_total = base_sb * P.shape_weight
                         + ((phase_sb * P.phase_weight) >> 2u)
-                        + ((diamond_sb * P.diamond_weight) >> 2u);
+                        + ((diamond_sb * P.diamond_weight) >> 2u)
+                        + ((outer_sb * P.outer_ring_weight) >> 2u);
         var logit = swing * P.swing_weight + shape_total + pos_b * P.pos_weight + chain_scaled;
         if (is_true_eye && swing <= 8) {
             logit -= 600;
@@ -4356,7 +4623,7 @@ function evalTile9x9JS(cell, libs, size, N, m, ladderWeight) {
         }
     }
     if (atariGroupCnt >= 2 && popcnt9JS(atariLibsUnion) >= 2 && selfLibs >= 2) {
-        ladderDelta += Math.min(28, minAtariSz * 6 + 10);
+        ladderDelta += Math.min(40, minAtariSz * 8 + 18);
         brokenChase = false;
     } else if (brokenCnt > 0 && ladderDelta <= 0) {
         ladderDelta -= 18;
@@ -4511,7 +4778,8 @@ export const DEFAULT_TILED_QCSP_CONFIG = {
 export const DEFAULT_TILED_QCSP9_CONFIG = {
     ...DEFAULT_TILED_QCSP_CONFIG,
     tileSize: 9,
-    ladderWeight: 16
+    ladderWeight: 16,
+    outerRingWeight: 8
 };
 
 export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONFIG) {
@@ -4545,9 +4813,10 @@ export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONF
     }
     const diaW = (config.diamondWeight ?? 12) | 0;
     const phW = (config.phaseWeight ?? 8) | 0;
+    const diaEnd = Math.min(shapeTable.length, QCSP_OUTER_RING_OFFSET);
     let hasExtended = (diaW !== 12 || phW !== 8);
-    if (!hasExtended && shapeTable.length > QCSP_SHAPE_TABLE_SIZE) {
-        for (let i = QCSP_SHAPE_TABLE_SIZE; i < shapeTable.length; i++) {
+    if (!hasExtended && diaEnd > QCSP_SHAPE_TABLE_SIZE) {
+        for (let i = QCSP_SHAPE_TABLE_SIZE; i < diaEnd; i++) {
             if (shapeTable[i] !== 0) { hasExtended = true; break; }
         }
     }
@@ -4563,9 +4832,9 @@ export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONF
                 mix(v);
             }
         }
-        if (shapeTable.length >= QCSP_UNIFIED_TABLE_WORDS) {
+        if (shapeTable.length >= QCSP_OUTER_RING_OFFSET) {
             const diaPairs = [];
-            for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+            for (let i = QCSP_DIAMOND_OFFSET; i < QCSP_OUTER_RING_OFFSET; i++) {
                 const ent = shapeTable[i] >>> 0;
                 if (ent !== 0) diaPairs.push(ent);
             }
@@ -4581,6 +4850,28 @@ export function computeQcspChecksum(shapeTable, config = DEFAULT_TILED_QCSP_CONF
         mix(0x51C50009);
         mix(tileSz);
         mix(ladW);
+    }
+    const outW = (config.outerRingWeight ?? 0) | 0;
+    let hasOuterRing = outW !== 0;
+    if (!hasOuterRing && shapeTable.length >= QCSP_UNIFIED_TABLE_WORDS) {
+        for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+            if (shapeTable[i] !== 0) { hasOuterRing = true; break; }
+        }
+    }
+    if (hasOuterRing) {
+        mix(0x51C5000A);
+        mix(outW);
+        if (shapeTable.length >= QCSP_UNIFIED_TABLE_WORDS) {
+            const outPairs = [];
+            for (let i = QCSP_OUTER_RING_OFFSET; i < QCSP_UNIFIED_TABLE_WORDS; i++) {
+                const ent = shapeTable[i] >>> 0;
+                if (ent !== 0) outPairs.push(ent);
+            }
+            outPairs.sort((a, b) => (a >>> 8) - (b >>> 8));
+            for (let i = 0; i < outPairs.length; i++) {
+                mix(outPairs[i]);
+            }
+        }
     }
     return (h >>> 0).toString(16).padStart(8, '0');
 }
@@ -4599,7 +4890,7 @@ export function encodeQcspShapeTableSparse(shapeTable, start = 0, len = QCSP_SHA
 
 export function encodeQcspDiamondTableSparse(unifiedTable) {
     const entries = [];
-    if (!unifiedTable || unifiedTable.length < QCSP_UNIFIED_TABLE_WORDS) return entries;
+    if (!unifiedTable || unifiedTable.length < QCSP_OUTER_RING_OFFSET) return entries;
     // Start scanning at an empty slot so no wrap-around linear-probe cluster is ever split
     let startSlot = 0;
     for (let s = 0; s < QCSP_DIAMOND_TABLE_SIZE; s++) {
@@ -4611,6 +4902,30 @@ export function encodeQcspDiamondTableSparse(unifiedTable) {
     for (let step = 0; step < QCSP_DIAMOND_TABLE_SIZE; step++) {
         const s = (startSlot + step) & QCSP_DIAMOND_MASK;
         const ent = unifiedTable[QCSP_DIAMOND_OFFSET + s] >>> 0;
+        if (ent !== 0) {
+            const key = ent >>> 8;
+            const bias = (ent & 255) - 128;
+            if (key !== 0 && bias !== 0) {
+                entries.push(key, bias);
+            }
+        }
+    }
+    return entries;
+}
+
+export function encodeQcspOuterRingTableSparse(unifiedTable) {
+    const entries = [];
+    if (!unifiedTable || unifiedTable.length < QCSP_UNIFIED_TABLE_WORDS) return entries;
+    let startSlot = 0;
+    for (let s = 0; s < QCSP_OUTER_RING_TABLE_SIZE; s++) {
+        if ((unifiedTable[QCSP_OUTER_RING_OFFSET + s] >>> 0) === 0) {
+            startSlot = s;
+            break;
+        }
+    }
+    for (let step = 0; step < QCSP_OUTER_RING_TABLE_SIZE; step++) {
+        const s = (startSlot + step) & QCSP_OUTER_RING_MASK;
+        const ent = unifiedTable[QCSP_OUTER_RING_OFFSET + s] >>> 0;
         if (ent !== 0) {
             const key = ent >>> 8;
             const bias = (ent & 255) - 128;
@@ -4673,6 +4988,20 @@ export function decodeQcspShapeTableFromCheckpoint(checkpoint) {
         insertDiamondEntries(table, diaList, { preserveOrder: true });
     }
 
+    // Optional v3 high-capacity exact-key D4-canonical 12-point 9x9 outer-ring table
+    if (Array.isArray(w.outerRingEntries) && w.outerRingEntries.length >= 2) {
+        const arr = w.outerRingEntries;
+        const outList = [];
+        for (let i = 0; i + 1 < arr.length; i += 2) {
+            const key = arr[i] >>> 0;
+            const bias = arr[i + 1] | 0;
+            if (key !== 0 && bias !== 0) {
+                outList.push({ key, bias, support: Math.abs(bias) });
+            }
+        }
+        insertOuterRingEntries(table, outList, { preserveOrder: true });
+    }
+
     const cfg = { ...DEFAULT_TILED_QCSP_CONFIG, ...(checkpoint.config || {}) };
     if (checkpoint.architecture?.tileSize === 9 && cfg.tileSize === undefined) {
         cfg.tileSize = 9;
@@ -4691,6 +5020,7 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
     const cfg = { ...DEFAULT_TILED_QCSP_CONFIG, ...config };
     const isTile9 = ((cfg.tileSize ?? 5) | 0) === 9;
     const ladW = (cfg.ladderWeight ?? 16) | 0;
+    const outW = (cfg.outerRingWeight ?? 0) | 0;
     const shapeEntries = encodeQcspShapeTableSparse(unified, 0, QCSP_SHAPE_TABLE_SIZE);
     const phaseShapeEntries = [
         encodeQcspShapeTableSparse(unified, QCSP_PHASE_TABLE_OFFSET + 0 * QCSP_SHAPE_TABLE_SIZE, QCSP_SHAPE_TABLE_SIZE),
@@ -4698,11 +5028,14 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
         encodeQcspShapeTableSparse(unified, QCSP_PHASE_TABLE_OFFSET + 2 * QCSP_SHAPE_TABLE_SIZE, QCSP_SHAPE_TABLE_SIZE)
     ];
     const diamondEntries = encodeQcspDiamondTableSparse(unified);
+    const outerRingEntries = encodeQcspOuterRingTableSparse(unified);
     const tStats = summarizeQcspTableStats(unified);
     const checksum = computeQcspChecksum(unified, cfg);
 
     const weightsObj = {
-        encoding: tStats.isHighCapacity ? 'sparse_v2_3x3_phase_diamond12' : 'sparse_pat16_i32_pairs',
+        encoding: tStats.hasOuterRing
+            ? 'sparse_v3_3x3_phase_diamond12_outer9'
+            : (tStats.isHighCapacity ? 'sparse_v2_3x3_phase_diamond12' : 'sparse_pat16_i32_pairs'),
         tableSize: tStats.totalWeights,
         shapeEntries
     };
@@ -4712,6 +5045,10 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
     if (tStats.diamond12Active > 0) {
         weightsObj.diamondCapacity = QCSP_DIAMOND_TABLE_SIZE;
         weightsObj.diamondEntries = diamondEntries;
+    }
+    if (tStats.outerRing9Active > 0) {
+        weightsObj.outerRingCapacity = QCSP_OUTER_RING_TABLE_SIZE;
+        weightsObj.outerRingEntries = outerRingEntries;
     }
 
     const configObj = {
@@ -4734,6 +5071,9 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
         configObj.tileSize = isTile9 ? 9 : ((cfg.tileSize ?? 5) | 0);
         configObj.ladderWeight = ladW;
     }
+    if (tStats.hasOuterRing || outW !== 0) {
+        configObj.outerRingWeight = outW;
+    }
 
     const archObj = {
         kind: isTile9 ? 'tiled_9x9_adversarial_qcsp' : 'tiled_5x5_adversarial_qcsp',
@@ -4743,6 +5083,7 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
         shapeTableSize: QCSP_SHAPE_TABLE_SIZE,
         phaseTables: tStats.isHighCapacity ? QCSP_PHASE_COUNT : 0,
         diamondTableSize: tStats.isHighCapacity ? QCSP_DIAMOND_TABLE_SIZE : 0,
+        ...(tStats.hasOuterRing ? { outerRingTableSize: QCSP_OUTER_RING_TABLE_SIZE } : {}),
         numNodeFeatures: 32,
         totalWeights: tStats.totalWeights,
         weightTied: true,
@@ -4773,6 +5114,7 @@ export function buildQcspCheckpoint(shapeTable, config = {}, meta = {}) {
             base3x3Active: tStats.base3x3Active,
             phase3x3Active: tStats.phase3x3Active,
             diamond12Active: tStats.diamond12Active,
+            ...(tStats.hasOuterRing ? { outerRing9Active: tStats.outerRing9Active, outerRingCapacity: QCSP_OUTER_RING_TABLE_SIZE } : {}),
             diamondCapacity: QCSP_DIAMOND_TABLE_SIZE
         },
         config: configObj,
@@ -4907,6 +5249,7 @@ export class GoTiledQCSPCPUInference {
         const phW = (this.config.phaseWeight ?? 8) | 0;
         const isTile9 = ((this.config.tileSize ?? 5) | 0) === 9;
         const ladW = (this.config.ladderWeight ?? 16) | 0;
+        const outW = (this.config.outerRingWeight ?? 0) | 0;
 
         for (let s = 0; s < B; s++) {
             const bBase = s * QCSP_BOARD_STRIDE;
@@ -4994,6 +5337,7 @@ export class GoTiledQCSPCPUInference {
             const shapeB = new Int32Array(n2);
             const phaseB = new Int32Array(n2);
             const diamondB = new Int32Array(n2);
+            const outerB = new Int32Array(n2);
             const phaseIdx = (emptyCnt * 3 > n2 * 2) ? 0 : ((emptyCnt * 3 < n2) ? 2 : 1);
             const phaseBase = QCSP_PHASE_TABLE_OFFSET + phaseIdx * QCSP_SHAPE_TABLE_SIZE;
             for (let i = 0; i < n2; i++) {
@@ -5036,6 +5380,24 @@ export class GoTiledQCSPCPUInference {
                     if ((nSt | eSt | sSt | wSt | neSt | seSt | swSt | nwSt | n2St | e2St | s2St | w2St) !== 0) {
                         const canon24 = canonicalDiamond24FromStates(nSt, eSt, sSt, wSt, neSt, seSt, swSt, nwSt, n2St, e2St, s2St, w2St);
                         diamondB[i] = Math.max(-64, Math.min(64, lookupDiamondBiasJS(shapeTbl, canon24)));
+                    }
+                    if (outW !== 0) {
+                        const n3St = r >= 3 ? (cell[i - 3 * N] & 3) : 3;
+                        const e3St = c + 3 < N ? (cell[i + 3] & 3) : 3;
+                        const s3St = r + 3 < N ? (cell[i + 3 * N] & 3) : 3;
+                        const w3St = c >= 3 ? (cell[i - 3] & 3) : 3;
+                        const ne2St = (r >= 2 && c + 2 < N) ? (cell[i - 2 * N + 2] & 3) : 3;
+                        const se2St = (r + 2 < N && c + 2 < N) ? (cell[i + 2 * N + 2] & 3) : 3;
+                        const sw2St = (r + 2 < N && c >= 2) ? (cell[i + 2 * N - 2] & 3) : 3;
+                        const nw2St = (r >= 2 && c >= 2) ? (cell[i - 2 * N - 2] & 3) : 3;
+                        const n4St = r >= 4 ? (cell[i - 4 * N] & 3) : 3;
+                        const e4St = c + 4 < N ? (cell[i + 4] & 3) : 3;
+                        const s4St = r + 4 < N ? (cell[i + 4 * N] & 3) : 3;
+                        const w4St = c >= 4 ? (cell[i - 4] & 3) : 3;
+                        if ((n3St | e3St | s3St | w3St | ne2St | se2St | sw2St | nw2St | n4St | e4St | s4St | w4St) !== 0) {
+                            const outer24 = canonicalDiamond24FromStates(n3St, e3St, s3St, w3St, ne2St, se2St, sw2St, nw2St, n4St, e4St, s4St, w4St);
+                            outerB[i] = Math.max(-64, Math.min(64, lookupOuterRingBiasJS(shapeTbl, outer24)));
+                        }
                     }
                 }
             }
@@ -5243,7 +5605,12 @@ export class GoTiledQCSPCPUInference {
                 if (opp2Sz > 0 && swing >= 0) chainB += Math.min(12, opp2Sz) * 5;
                 const chainScaled = (chainB * chW) >> 4;
 
-                const shapeTotal = (shapeB[m] * shW + ((phaseB[m] * phW) >> 2) + ((diamondB[m] * diaW) >> 2)) | 0;
+                const shapeTotal = (
+                    shapeB[m] * shW +
+                    ((phaseB[m] * phW) >> 2) +
+                    ((diamondB[m] * diaW) >> 2) +
+                    ((outerB[m] * outW) >> 2)
+                ) | 0;
                 let logit = (swing * swW + shapeTotal + posB * poW + chainScaled) | 0;
                 if (isTrueEye && swing <= 8) logit -= 600;
                 polLogitsFlat[s * A + m] = logit;
@@ -5512,7 +5879,7 @@ export class GoTiledQCSPWebGPU {
             paramsHost[11] = (this.config.diamondWeight ?? 12) | 0;
             paramsHost[12] = (this.config.phaseWeight ?? 8) | 0;
             paramsHost[13] = (this.config.ladderWeight ?? 16) | 0;
-            paramsU32[14] = 0;
+            paramsHost[14] = (this.config.outerRingWeight ?? 0) | 0;
             paramsU32[15] = 0;
 
             dev.queue.writeBuffer(b.paramsBuf, 0, paramsU32);
