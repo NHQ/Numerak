@@ -100,7 +100,10 @@ export default defineConfig({
         'node:fs/promises': shimPath,
         'node:fs': shimPath,
         'node:url': shimPath,
-        'node:path': shimPath
+        'node:path': shimPath,
+        'node:crypto': shimPath,
+        'node:os': shimPath,
+        'node:child_process': shimPath
       }
     },
     server: {
@@ -112,7 +115,14 @@ export default defineConfig({
   themeConfig: {
     nav: [
       { text: 'Home', link: '/' },
-      { text: 'Backend SDK', link: '/backend/' },
+      {
+        text: 'Backend SDK',
+        items: [
+          { text: 'Overview & SDK', link: '/backend/' },
+          { text: 'Stack Failure Modes', link: '/backend/failure-modes' },
+          { text: '5% Bottlenecks', link: '/backend/bottlenecks' }
+        ]
+      },
       { text: 'Guide', link: '/guide/introduction' },
       { text: 'Theory', link: '/theory/index' },
       { text: 'Studies', link: '/studies/index' },

@@ -895,6 +895,133 @@ body {
   color: var(--nmk-periwinkle-bright);
 }
 
+/* Page Switcher (Overview vs Stack Failure Modes vs 5% Bottlenecks) */
+.nmk-brochure .nmk-page-nav {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.nmk-brochure .nmk-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  appearance: none;
+  cursor: pointer;
+  font-family: var(--nmk-mono);
+  font-size: 0.76rem;
+  line-height: 1.25;
+  padding-block: 0.3rem;
+  padding-inline: 0.74rem;
+  border-radius: 2px;
+  border: 1px solid var(--nmk-periwinkle-rule);
+  background-color: var(--nmk-bg-elevated);
+  color: var(--nmk-ink);
+  text-decoration: none;
+}
+
+.nmk-brochure .nmk-page-btn:hover,
+.nmk-brochure .nmk-page-btn:focus-visible {
+  border-color: var(--nmk-periwinkle-bright);
+  background-color: rgba(143, 164, 255, 0.16);
+  color: #ffffff;
+  text-decoration: none;
+  outline: 2px solid transparent;
+}
+
+.nmk-brochure .nmk-page-btn[aria-current="page"] {
+  border-color: var(--nmk-periwinkle-bright);
+  border-block-end-width: 2px;
+  background-color: rgba(143, 164, 255, 0.18);
+  color: var(--nmk-periwinkle-bright);
+  font-weight: 600;
+}
+
+/* Tall Stack Failure Modes & 5% Bottlenecks Tables */
+.nmk-tall-table tbody th,
+.nmk-tall-table tbody td {
+  padding-block: 0.65rem;
+  padding-inline: 0.78rem;
+  vertical-align: top;
+  line-height: 1.46;
+}
+
+.nmk-tall-table thead th {
+  padding-block: 0.56rem;
+  padding-inline: 0.78rem;
+}
+
+.nmk-tall-table tbody tr:nth-child(even) th,
+.nmk-tall-table tbody tr:nth-child(even) td {
+  background-color: rgba(16, 26, 46, 0.55);
+}
+
+.nmk-tall-table tbody tr:nth-child(even) th {
+  background-color: #0e1729;
+}
+
+.nmk-failure-cell {
+  color: var(--nmk-ink-secondary);
+  max-inline-size: 34ch;
+}
+
+.nmk-unified-cell {
+  color: var(--nmk-ink);
+  max-inline-size: 38ch;
+}
+
+.nmk-achieved-cell {
+  color: var(--nmk-periwinkle-bright);
+  font-weight: 500;
+  max-inline-size: 34ch;
+}
+
+@container (width < 680px) {
+  .nmk-failure-cell,
+  .nmk-unified-cell,
+  .nmk-achieved-cell {
+    max-inline-size: none;
+  }
+}
+
+.nmk-brochure .nmk-table-footbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem 1.25rem;
+  padding-block: 0.42rem;
+  padding-inline: 0.72rem;
+  border-block-start: 1px solid var(--nmk-border);
+  background-color: var(--nmk-bg-elevated);
+}
+
+.nmk-brochure .nmk-table-footlink {
+  display: inline-flex;
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--nmk-periwinkle-rule);
+  border-radius: 2px;
+  padding-block: 0.18rem;
+  padding-inline: 0.56rem;
+  cursor: pointer;
+  font-family: var(--nmk-mono);
+  font-size: 0.74rem;
+  color: var(--nmk-periwinkle-bright);
+  background-color: var(--nmk-periwinkle-wash);
+  text-decoration: none;
+}
+
+.nmk-brochure .nmk-table-footlink:hover,
+.nmk-brochure .nmk-table-footlink:focus-visible {
+  border-color: var(--nmk-periwinkle-bright);
+  color: #ffffff;
+  text-decoration: none;
+  outline: none;
+}
+
 .nmk-footer {
   margin-block-start: 1.5rem;
   padding-block-start: 0.75rem;

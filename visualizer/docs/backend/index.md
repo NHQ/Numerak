@@ -9,4 +9,4 @@ title: Numerak — High-Performance Computational Backend
 import NumerakSiteMount from '../.vitepress/components/NumerakSiteMount.vue'
 </script>
 
-<NumerakSiteMount />
+<NumerakSiteMount initialPage="overview" />

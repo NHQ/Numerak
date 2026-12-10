@@ -3,27 +3,40 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import App from '../../../react-apps/numerak-site/src/App.jsx'
 import '../../../react-apps/numerak-site/src/index.css'
+
+const props = defineProps({
+  initialPage: {
+    type: String,
+    default: 'overview',
+  },
+})
 
 const mountEl = ref(null)
 let reactRoot = null
 
-onMounted(async () => {
+function renderReactApp() {
   if (!mountEl.value) return
-  const [ReactMod, ReactDOMClient, AppMod] = await Promise.all([
-    import('react'),
-    import('react-dom/client'),
-    import('../../../react-apps/numerak-site/src/App.jsx'),
-  ])
-  const React = ReactMod.default || ReactMod
-  const createRoot = ReactDOMClient.createRoot || ReactDOMClient.default?.createRoot
-  const App = AppMod.default
-  if (mountEl.value && createRoot) {
+  if (!reactRoot) {
     reactRoot = createRoot(mountEl.value)
-    reactRoot.render(React.createElement(App))
   }
+  reactRoot.render(React.createElement(App, { initialPage: props.initialPage }))
+}
+
+onMounted(() => {
+  renderReactApp()
 })
+
+watch(
+  () => props.initialPage,
+  () => {
+    renderReactApp()
+  }
+)
 
 onBeforeUnmount(() => {
   if (reactRoot) {

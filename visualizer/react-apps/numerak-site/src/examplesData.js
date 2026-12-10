@@ -617,6 +617,7 @@ diff = numerak.verify(
 
   forbid_equal net_0 net_1
   collar crosstalk : abs(net_0 - net_1) >= 2
+  verify non_crossing
   objective 200 - abs(net_0 - 11) - abs(net_1 - 10) - abs(trim_v - 3.45)
 }`,
     },
@@ -756,3 +757,451 @@ export const MCP_TOOLS_SUMMARY = `// Exposed MCP Tools for Autonomous Coding, ED
     "optimalityFloor": true
   }
 }`
+
+export const STACK_FAILURE_MODES = [
+  {
+    stack: 'Fortran / C++ / BLAS / LAPACK',
+    layer: 'Dense numerical linear algebra',
+    failureMode:
+      'Catastrophic 53-bit IEEE-754 mantissa cancellation on ill-conditioned conservation and admittance matrices.',
+    howUnified:
+      'Arbitrary-precision, zero-drift rational and integer arithmetic executed natively across parallel GPU words.',
+    achieved:
+      'Exact conservation with 0 numerical drift past kappa > 1e25 (25 / 25 stiff nodal grids solved in 10 ms).',
+  },
+  {
+    stack: 'Imperative Compiled Kernels',
+    layer: 'C · Rust · Fortran subroutines',
+    failureMode:
+      'Forward-only execution locks inputs and outputs into one direction; pre-image search or calibration requires rewriting separate inverse code.',
+    howUnified:
+      'Symmetric port bindings compile a single forward routine so any subset of inputs and outputs can be pinned or solved at the call site.',
+    achieved:
+      'Forward simulation, full pre-image inversion (y -> x), and sideways parameter synthesis from one routine with zero source edits.',
+  },
+  {
+    stack: 'CUDA & Custom GPU Shaders',
+    layer: 'Low-level device compute',
+    failureMode:
+      'Floating-point warp reductions drift non-associatively across thread schedules, and changing variable bounds triggers pipeline recompilation.',
+    howUnified:
+      'Deterministic associative integer/rational reductions paired with in-place DynamicRange window updates at fixed channel arity.',
+    achieved:
+      'Bit-identical reproducible GPU verdicts and 0 shader recompilations across live multi-scale domain shifts.',
+  },
+  {
+    stack: 'Auto-Diff & Gradient Frameworks',
+    layer: 'PyTorch · JAX · L-BFGS',
+    failureMode:
+      'Zero or undefined gradients on discrete switches, abs/merge branches, bitmasks, and discontinuous non-convex cliffs.',
+    howUnified:
+      'Native co-evaluation of Booleans, bit-vectors, and integers alongside continuous DynamicRange axes without smooth-relaxation surrogates.',
+    achieved:
+      'Exact mixed discrete-continuous optima across switching boundaries, hard exclusions, and multimodal valleys.',
+  },
+  {
+    stack: 'Monolithic CDCL SAT Solvers',
+    layer: 'Sequential Boolean implication',
+    failureMode:
+      'Exponential learned-clause thrashing and timeouts on hierarchical cones, cryptographic parity XOR chains, and pigeonhole symmetries.',
+    howUnified:
+      'Hierarchical structural cone decomposition and parallel pure-integer GPU evaluation across solve and verify.',
+    achieved:
+      '8,445x+ speedup on 2,400-wire arbiter cones (3.4 ms vs 28.8s timeout) and 2,406x+ on 768-wire XOR parity circuits.',
+  },
+  {
+    stack: 'Phase-Transition Random SAT',
+    layer: 'Critical density (m/n ~ 4.267)',
+    failureMode:
+      'Single-basin backtracking heuristics stall and drop batch completion rates as variable width scales to 256+.',
+    howUnified:
+      'Massively parallel multi-basin GPU register evaluation with zero floating-point drift or restart starvation.',
+    achieved:
+      '100% batch solve rate (24 / 24 confirmed in 0.60s) across unplanted 256-variable, 1,092-clause critical instances.',
+  },
+  {
+    stack: 'Combined-Theory SMT Provers',
+    layer: 'Bit-Vector + Nonlinear Real',
+    failureMode:
+      'Severe symbolic blowup when bit-blasting wide datapath multipliers alongside nonlinear physical or conservation laws.',
+    howUnified:
+      'Single numerical representation spanning Bool, BitVector, Int, Rational, Range, and DynamicRange in one GPU kernel.',
+    achieved:
+      'Exhaustive 262,144-vector 18-bit DSP equivalence miter fault isolation plus 100% UNSAT proof on repair in 0.51s.',
+  },
+  {
+    stack: 'MIP & Branch-and-Cut Solvers',
+    layer: 'Relaxed math programming',
+    failureMode:
+      '1e-6 float feasibility tolerances permit silent conservation leaks, while piecewise-linear approximations bloat model size.',
+    howUnified:
+      'Direct nonlinear expression evaluation with exact hard invariants (REFUTED on any violation) and graded soft collar margins.',
+    achieved:
+      'Bit-exact invariant compliance with zero linearization bloat and zero 1e-6 tolerance slippage.',
+  },
+  {
+    stack: 'Fixed-Grid Finite-Domain CSPs',
+    layer: 'Static bounded intervals',
+    failureMode:
+      'Box-vs.-resolution trap: narrow bounds miss out-of-envelope root causes, while wide safety bounds make channel steps too coarse.',
+    howUnified:
+      'DynamicRange and int_dynamic_range axes automatically slide outward when rim probes dominate and zoom inward onto captured witnesses.',
+    achieved:
+      'Blind out-of-bounds pre-images at +-215 from [0, 8] isolated in 160 batch evals (8,750x fewer evals, 0.0201 L2 error).',
+  },
+  {
+    stack: 'VLSI, Package & PCB Routers',
+    layer: 'Sequential rip-up-and-reroute',
+    failureMode:
+      'Greedy net ordering traps later signals into planar crossovers, via cascades, crosstalk violations, and unroutable congestion.',
+    howUnified:
+      'Concurrent multi-net GPU optimization with verify non_crossing overpass/underpass isolation and negative-space pocket relief.',
+    achieved:
+      '100% non-crossing isolation on compact buses and 97.3% coherence on 64-wire twisted interconnects in 156 batch evals (7,692x fewer field evals).',
+  },
+  {
+    stack: 'Quantum Circuit Transpilers',
+    layer: 'Planar qubit SWAP routers',
+    failureMode:
+      'Local greedy token-swapping tangles logical qubit worldlines, inserting redundant SWAP gates that compound decoherence.',
+    howUnified:
+      'Linear-time Theta(M) non-crossing trajectory separation across coupled hardware coupling-map topologies.',
+    achieved:
+      'Untangled two-qubit gate schedules with minimal SWAP insertion depth and certified floor bounds.',
+  },
+  {
+    stack: 'Simulated Annealing & k-Opt',
+    layer: 'Stochastic tour & layout heuristics',
+    failureMode:
+      'Super-linear evaluation explosion on large instances, knotted local minima, and zero proof of proximity to the unknown global optimum.',
+    howUnified:
+      'Linear-time Theta(M) geometric optimization paired with a linear-time Theta(M) global optimality floor bound in certify.',
+    achieved:
+      '99.996%+ certified proximity to the global optimality floor in Theta(M) scaling without M-factorial enumeration.',
+  },
+  {
+    stack: 'RTL Simulation & Fuzz Testing',
+    layer: 'Sampled hardware verification',
+    failureMode:
+      'Rare 0.017% corner-case rounding faults, unknown-state hazards, and multi-cycle arbiter deadlocks slip past millions of random vectors.',
+    howUnified:
+      'Two-routine equivalence miters and backward fault pre-image solving across 100% of the input domain via verify.',
+    achieved:
+      'Exact corner-case counterexamples isolated (46 / 262,144 divergent vectors) plus full-domain proof after patch.',
+  },
+  {
+    stack: 'Compiler Register Allocators',
+    layer: 'Greedy graph-coloring & tabu search',
+    failureMode:
+      'Spill cascades and local-search stagnation on dense, frustrated interference graphs near the chromatic threshold.',
+    howUnified:
+      'Conflict-directed multi-valued exclusion solving (forbid_equal / forbid_pair) on parallel GPU memory with 0 float ops.',
+    achieved:
+      '10 / 10 frustrated 64-node x 5-register graphs solved in 0.23s (301x faster than 69.6s compiled local search at 0 / 10).',
+  },
+  {
+    stack: 'Fleet, AGV & Robotics Planners',
+    layer: 'Full-horizon batch re-solvers',
+    failureMode:
+      'Re-solving the entire fleet graph from scratch when a corridor blocks or rush order arrives stalls real-time control for tens of seconds.',
+    howUnified:
+      'Persistent warm GPU state supporting localized O(1) incremental perturbation splices via step.',
+    achieved:
+      '500 sequential live corridor-block route splices confirmed in 0.887s total (26.3x faster than incremental re-annealing).',
+  },
+  {
+    stack: 'Prolog & CLP Logic Engines',
+    layer: 'Heap-tree relational unification',
+    failureMode:
+      'Sequential pointer-chasing backtracking cannot saturate GPU lanes or scale across high-precision numerical conservation laws.',
+    howUnified:
+      'Flat register-packed GPU evaluation unifying bidirectional relational port bindings with arbitrary-precision arithmetic.',
+    achieved:
+      'Multi-directional relational queries executed at parallel cloud GPU throughput.',
+  },
+  {
+    stack: 'Model Predictive Control (MPC)',
+    layer: 'Hybrid plant horizon control',
+    failureMode:
+      'Static actuator/state windows clip during sudden disturbances, and solving backwards from target equilibria stalls MINLP loops.',
+    howUnified:
+      'Stateful step / game dynamics with auto-sliding DynamicRange axes and pinned target_state backward horizon planning.',
+    achieved:
+      'O(1) live surge adaptation (10..50 window sliding cleanly to 125) and exact multi-turn equilibrium trajectories.',
+  },
+  {
+    stack: 'AC/DC OPF Power-Grid Solvers',
+    layer: 'Newton-Raphson & linearized flow',
+    failureMode:
+      'Jacobian singularity under stiff admittance ratios and silent DC-approximation errors during N-1 breaker contingencies.',
+    howUnified:
+      'Discrete breaker switching unified with zero-drift rational conservation laws and DynamicRange load envelopes.',
+    achieved:
+      'Exact N-1 contingency overload pre-images and 0-drift nodal balance on arbitrarily stiff grids.',
+  },
+  {
+    stack: 'Stochastic Game & MCTS Engines',
+    layer: 'Rollout-based tree search',
+    failureMode:
+      'Random rollouts miss narrow forced-loss traps and horizon cliffs against adversarial optimal counter-play.',
+    howUnified:
+      'Exact multi-turn state evaluation modulated by optimal, greedy, or random opponent policies and terminal invariants.',
+    achieved:
+      'Deterministic winning strategies and exact counter-play verification across multi-turn horizons.',
+  },
+  {
+    stack: 'Safety Certification Workflows',
+    layer: 'Post-hoc audit & sign-off',
+    failureMode:
+      'Non-deterministic heuristic runs lack optimality bounds, cryptographic provenance, and cliff-edge stability checks.',
+    howUnified:
+      'Three-valued collar verdicts (CONFIRMED | INCONCLUSIVE | REFUTED), neighbor stability audits, Theta(M) floors, and SHA-256 digests.',
+    achieved:
+      'Reproducible machine-auditable certificates separating stable interior optima from brittle razor-edge states.',
+  },
+  {
+    stack: 'Multi-Solver Glue Pipelines',
+    layer: 'Python + Fortran + MIP + SAT',
+    failureMode:
+      'Cross-process serialization overhead, schema drift, and conflicting float tolerances across four disconnected runtimes.',
+    howUnified:
+      'Six overloaded methods (compile, solve, verify, optimize, step, certify) executing over one unified numerical model on warm cloud GPUs.',
+    achieved:
+      'Single-runtime execution across Python, Fortran 2018, Rust, C/C++, TypeScript, and the Process DSL with zero glue.',
+  },
+  {
+    stack: 'Autonomous Coding & EDA Agents',
+    layer: 'LLM token-prediction loops',
+    failureMode:
+      'Hallucinated arithmetic, unverified refactors, and inability to invert functions or prove global invariants in text.',
+    howUnified:
+      'Direct Model Context Protocol tools (numerak_compile through numerak_certify) backed by deterministic cloud GPU execution.',
+    achieved:
+      'Single-turn verified counterexamples, zero-drift witnesses, non-crossing routes, and SHA-256 proofs inside agent workflows.',
+  },
+]
+
+export const COMPUTATIONAL_BOTTLENECKS = [
+  {
+    workload: 'Multi-Master Bus Arbiter Sign-Off',
+    hostSplit: '95% SoC RTL regression runner · 5% arbiter mutex cone',
+    bottleneck:
+      'A 60-line hierarchical arbiter mutex cone stalls formal regression suites for 28+ seconds per cone while million-line build pipelines wait.',
+    offload:
+      'Extract only the arbiter cone into numerak.verify for hierarchical cone decomposition and parallel pure-integer GPU proof.',
+    resolution:
+      '28.81s timeout collapsed to 3.4 ms total across 8 / 8 cones up to 2,400 wires (8,445x+ faster).',
+  },
+  {
+    workload: 'Cryptographic & ECC Parity Datapaths',
+    hostSplit: '95% packet & DMA pipeline · 5% XOR parity tree',
+    bottleneck:
+      'Deep XOR parity trees (< 4% of gate count) consume 95%+ of sequential CDCL conflict budgets (2.05M+ conflicts) without terminating.',
+    offload:
+      'Offload only the parity miter block to numerak.verify across bit-packed parallel GPU registers.',
+    resolution:
+      '15.20s timeout collapsed to 6.31 ms total across 4 / 4 scales up to 768 wires (2,406x+ faster).',
+  },
+  {
+    workload: 'Pipelined DSP & Fixed-Point Refactors',
+    hostSplit: '95% audio/radar/baseband firmware · 5% clamp-MAC loop',
+    bottleneck:
+      'Fuzzing a rewritten 30-line clamp-MAC inner kernel across 262,144+ bit vectors burns hours of CI time and misses 0.017% rounding corner faults.',
+    offload:
+      'Pass reference and candidate subroutines directly to numerak.verify as a two-routine equivalence miter with zero source edits.',
+    resolution:
+      'Exact corner fault isolated (46 / 262,144 vectors) and patched routine proved 100% bit-identical in 0.51s.',
+  },
+  {
+    workload: 'Compiler Backend Register Allocation',
+    hostSplit: '95% lexer, AST & codegen · 5% SSA interference coloring',
+    bottleneck:
+      'Chromatic register allocation on hot inner loops dominates -O3 compile wall time and degrades runtime performance when heuristics spill.',
+    offload:
+      'Offload frustrated interference graphs (forbid_equal) to numerak.solve on parallel GPU memory (0 float ops).',
+    resolution:
+      '69.60s local search (0 / 10 solved across 52.8M steps) reduced to 0.23s (10 / 10 confirmed, 301x faster).',
+  },
+  {
+    workload: 'Dense Multi-Layer Bus & Escape Routing',
+    hostSplit: '95% EDA floorplan & DRC flow · 5% congested escape bus',
+    bottleneck:
+      'Rip-up-and-reroute coupled with 3D field-solver crosstalk checks on twisted 64-net buses burns 1.2M+ oracle evaluations per bus.',
+    offload:
+      'Offload only the congested bus block to numerak.optimize with verify non_crossing overpass/underpass layer isolation.',
+    resolution:
+      '1,200,000 SA+2-Opt evals/bus collapsed to 156 GPU batch evals/bus (7,692x fewer field-oracle calls, 97.3%-100% non-crossing).',
+  },
+  {
+    workload: 'Quantum Circuit Topology Routing',
+    hostSplit: '95% gate synthesis & pulse code · 5% qubit SWAP mapper',
+    bottleneck:
+      'Gate compilation finishes in milliseconds while planar coupling-map SWAP search spends minutes untangling two-qubit worldlines.',
+    offload:
+      'Offload only the coupling-map routing pass to numerak.optimize in linear Theta(M) scaling with verify non_crossing.',
+    resolution:
+      'Linear Theta(M) GPU pass untangles logical wire crossovers and eliminates redundant SWAP cascades.',
+  },
+  {
+    workload: 'Live Fleet, AGV & Dispatch Re-Planning',
+    hostSplit: '95% telemetry, UI & order API · 5% route re-optimizer',
+    bottleneck:
+      'Ingestion and UI run in < 2 ms, while re-annealing the fleet graph when a corridor blocks freezes live dispatch for 23+ seconds.',
+    offload:
+      'Keep the active session warm on cloud GPU and stream single-event deltas to numerak.step({ perturbation }) in O(1) local ops.',
+    resolution:
+      '23.28s incremental re-anneal collapsed to 0.887s across 500 live corridor splices (26.3x faster, 1.77 ms/splice).',
+  },
+  {
+    workload: 'Blind Inverse Design & Calibration',
+    hostSplit: '95% CAE physics & meshing · 5% outer parameter search',
+    bottleneck:
+      'Wrapping a fast forward kernel in outer random-walk or simplex loops burns millions of calls when true parameters sit outside initial bounds.',
+    offload:
+      'Decorate only the forward kernel (@numerak.kernel) and call numerak.solve with DynamicRange ports that auto-slide outward and zoom inward.',
+    resolution:
+      '1,400,000 random-walk evals/target collapsed to 160 GPU batch evals/target (8,750x fewer evaluations, 0.0201 L2 error).',
+  },
+  {
+    workload: 'Ill-Conditioned Conservation Solves',
+    hostSplit: '95% PDE assembly & I/O · 5% stiff inner Ax = b solve',
+    bottleneck:
+      'Stiff conservation matrices (kappa > 1e20) stall iterative Krylov preconditioners or collapse completely under 53-bit float64 LU.',
+    offload:
+      'Offload only the ill-conditioned linear solve to numerak.solve(..., { domain: "rational" }) across parallel GPU words.',
+    resolution:
+      '25 / 25 stiff nodal grids (kappa > 1e25) solved to exact 0 numerical drift in 10 ms total (0.4 ms/grid).',
+  },
+  {
+    workload: 'Crash Forensics & Fault Pre-Images',
+    hostSplit: '95% production service · 5% panicking numerical routine',
+    bottleneck:
+      'Reproducing a rare production assertion trip or silent overflow takes days of blind fuzzing against one isolated 40-line routine.',
+    offload:
+      'Compile only the suspect routine and call numerak.verify backwards from the failure condition using DynamicRange inputs.',
+    resolution:
+      'Concrete triggering input pre-image synthesized directly in milliseconds with zero blind fuzzing.',
+  },
+  {
+    workload: 'Scale-Free Multi-Stop Tour Sequencing',
+    hostSplit: '95% ERP, GIS & manifest pipeline · 5% tour solver',
+    bottleneck:
+      'Nightly logistics batches spend 95% of compute inside quadratic/exponential k-Opt tour loops and still ship with no optimality bound.',
+    offload:
+      'Offload stop sequencing to numerak.optimize and audit distance to the global optimum via numerak.certify ({ optimalityFloor: true }).',
+    resolution:
+      'Linear Theta(M) GPU tour synthesis paired with 99.996%+ certified global optimality floor in 0.24 ms.',
+  },
+  {
+    workload: 'Critical-Density Cloud & Package Solvers',
+    hostSplit: '95% CLI, registry & API · 5% version/placement SAT core',
+    bottleneck:
+      'Requests near the phase-transition clause ratio (m/n ~ 4.267) spike p99 tail latency from milliseconds to 10+ second timeouts.',
+    offload:
+      'Dispatch high-density constraint batches to numerak.solve across parallel GPU bit-lanes.',
+    resolution:
+      '9.1s p99 stalls (only 4 / 8 solved at N=256) reduced to 0.60s across 24 / 24 instances (100% solved).',
+  },
+  {
+    workload: 'Symmetric Capacity & Quota Exclusion Proofs',
+    hostSplit: '95% cluster policy engine · 5% infeasibility prover',
+    bottleneck:
+      'Proving an over-subscribed placement quota strictly unsatisfiable traps sequential provers in combinatorial pigeonhole symmetries.',
+    offload:
+      'Offload the quota exclusion kernel to numerak.verify pure-integer GPU proof execution.',
+    resolution:
+      '44.41s compiled prover baseline reduced to 26.71s across PHP(8,7..10,9), reaching 2.26x speedup on PHP(10,9).',
+  },
+  {
+    workload: 'Hybrid Switching Plant & Converter MPC',
+    hostSplit: '95% sensor bus & telemetry · 5% mixed-integer lookahead',
+    bottleneck:
+      'Co-optimizing discrete relay/transistor states with continuous actuator envelopes misses sub-5 ms real-time control deadlines in MINLP.',
+    offload:
+      'Compile plant dynamics once into warm GPU memory and execute each control tick via numerak.step with DynamicRange controls.',
+    resolution:
+      '6-turn discrete-continuous optimal control step resolved in 1.77 ms with zero shader recompilation.',
+  },
+  {
+    workload: 'N-1 Power-Grid Contingency Screening',
+    hostSplit: '95% SCADA state estimation · 5% contingency overload scan',
+    bottleneck:
+      'Simulating thousands of single-element breaker trips sequentially bottlenecks 5-minute real-time ISO security dispatch windows.',
+    offload:
+      'Solve the nodal flow kernel backwards from thermal line limits via numerak.verify + numerak.solve in one GPU pass.',
+    resolution:
+      'Pinpoints critical N-1 overload pre-images directly at zero conservation drift without exhaustive safe-state sweeps.',
+  },
+  {
+    workload: '5-Axis CNC & Additive Toolpath Linking',
+    hostSplit: '95% CAD slicing & G-code post · 5% rapid-link sequencer',
+    bottleneck:
+      'Mesh slicing finishes in seconds while unknotting non-intersecting rapid-retract toolpaths consumes 85%+ of CAM build time.',
+    offload:
+      'Offload toolpath linking to numerak.optimize with verify non_crossing trajectory separation and clearance collars.',
+    resolution:
+      'Topologically unknotted, collision-free toolpath sequences computed in linear Theta(M) time.',
+  },
+  {
+    workload: 'Multilateral Clearing & Exact Settlement',
+    hostSplit: '95% order gateway & ledger DB · 5% discrete-lot netting',
+    bottleneck:
+      'Batch settlement stalls on mixed discrete-lot constraints coupled with strict zero-penny-drift conservation across thousands of accounts.',
+    offload:
+      'Offload only the netting conservation kernel to numerak.solve (domain: "rational") and audit with numerak.certify.',
+    resolution:
+      'Exact 0-drift rational settlement witness plus deterministic SHA-256 audit digest in milliseconds.',
+  },
+  {
+    workload: 'Tactical Game AI & Rule-Balance QA',
+    hostSplit: '95% 120-FPS render/physics loop · 5% adversarial planner',
+    bottleneck:
+      'Deep minimax lookahead drops frame budgets, and Monte Carlo playtesting misses narrow deterministic infinite-loop or economy exploits.',
+    offload:
+      'Offload only the turn-transition rules (game DSL) to numerak.step and numerak.verify against optimal opponent policy.',
+    resolution:
+      'Exact multi-turn counter-strategies and exploit witnesses solved asynchronously on cloud GPUs.',
+  },
+  {
+    workload: 'Multi-Niche Pareto Design Exploration',
+    hostSplit: '95% CAD parametric pipeline · 5% multi-start optimizer',
+    bottleneck:
+      'Mapping distinct engineering trade-off basins requires thousands of sequential random restarts that repeatedly collapse into the same peak.',
+    offload:
+      'Call numerak.optimize(..., top_k=k) with niche and collar expressions to extract diverse verified basins in one GPU pass.',
+    resolution:
+      'Top-k structurally distinct, collar-verified design niches returned from a single warm GPU run.',
+  },
+  {
+    workload: 'Tolerance & Cliff-Edge Robustness Sign-Off',
+    hostSplit: '95% manufacturing workflow · 5% Monte Carlo sensitivity sweep',
+    bottleneck:
+      'Running tens of thousands of post-hoc perturbation trials around an optimum just to check if manufacturing jitter causes failure.',
+    offload:
+      'Embed collar safety margins and neighbor stability checks directly inside numerak.optimize and numerak.certify.',
+    resolution:
+      'Razor-edge optima automatically quarantined (INCONCLUSIVE) inline, eliminating separate Monte Carlo sweeps.',
+  },
+  {
+    workload: 'Polyglot Solver Serialization & IPC Tax',
+    hostSplit: '95% business logic · 5% LP/MPS/CNF file marshaling',
+    bottleneck:
+      'Serializing gigabytes of constraint text or tensors across Python, C++, and external solver daemons takes longer than solving.',
+    offload:
+      'Compile the host function once into persistent warm cloud GPU memory (numerak.compile) and modulate queries at the call site.',
+    resolution:
+      'Zero cross-tool file marshaling; one warm GPU kernel serves forward, inverse, verify, optimize, and step calls.',
+  },
+  {
+    workload: 'Autonomous Agent Patch-and-Retry Loops',
+    hostSplit: '95% code editing & repo search · 5% math/constraint check',
+    bottleneck:
+      'Agents draft code in 1 second, then burn 15+ minutes in trial-and-error test loops when a subtle invariant or routing constraint fails.',
+    offload:
+      'Agent calls numerak_verify, numerak_solve, or numerak_optimize via MCP on just the generated block.',
+    resolution:
+      'Collapses 15-minute agent retry spirals into a single sub-second deterministic cloud GPU tool turn.',
+  },
+]
+
+
