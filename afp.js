@@ -1,5 +1,19 @@
 // afp.js - AstrolargeFixedPointAdapter Backend for PowerBinArray
 
+const _AFP_PRECISION_CACHE = new Map();
+const _AFP_GOLDEN_CACHE = new Map();
+
+function _isqrtExactBig(s) {
+    if (s < 2n) return s;
+    let x0 = 1n << BigInt((s.toString(2).length + 1) >> 1);
+    let x1 = (x0 + s / x0) >> 1n;
+    while (x1 < x0) {
+        x0 = x1;
+        x1 = (x0 + s / x0) >> 1n;
+    }
+    return x0;
+}
+
 class AstrolargeFixedPointAdapter {
     constructor(options = {}) {
         this.precision = options.precision || 64; // Default to 64 bits of fractional precision
@@ -9,13 +23,40 @@ class AstrolargeFixedPointAdapter {
         // Golden Calculus context
         this.PHI_FIXED = null;
         this.LOG2_PHI_FIXED = null;
+        this.INV_LOG2_PHI_FIXED = null;
         this.C_QBITS_OFFSET_FIXED = null;
-        this.LN_PHI_FIXED = this.div(this.fromInt(9848), this.fromInt(20465)); // Pre-calculated ln(phi)
+        this.DELTA_FIXED = null;
 
         this._precomputeConstants();
+        // Initial fallback ln(phi) before setGoldenContext(); upgraded to full bit-precision in setGoldenContext()
+        this.LN_PHI_FIXED = this.div(this.fromInt(9848), this.fromInt(20465));
+        this.INV_LN_PHI_FIXED = this.div(this.fromInt(20465), this.fromInt(9848));
+    }
+
+    _computeLn2() {
+        // Exact arbitrary-precision ln(2) = 2 * atanh(1/3) = (2/3) * sum_{k>=0} 1 / ((2k+1) * 9^k)
+        const guard = 24;
+        const scale = 1n << BigInt(this.precision + guard);
+        let term = (2n * scale) / 3n;
+        let sum = term;
+        for (let k = 1; ; k++) {
+            term = term / 9n;
+            if (term === 0n) break;
+            const contrib = term / BigInt(2 * k + 1);
+            if (contrib === 0n) break;
+            sum += contrib;
+        }
+        return (sum + (1n << BigInt(guard - 1))) >> BigInt(guard);
     }
 
     _precomputeConstants() {
+        const cached = _AFP_PRECISION_CACHE.get(this.precision);
+        if (cached) {
+            this.PRECOMPUTED_ROOTS_OF_2 = cached.rootsOf2;
+            this.LN2_FIXED = cached.ln2Fixed;
+            this.INV_LN2_FIXED = cached.invLn2Fixed;
+            return;
+        }
         // Precompute roots of 2 for fast pow2 implementation
         this.PRECOMPUTED_ROOTS_OF_2 = [];
         let current_root = this.TWO;
@@ -23,6 +64,13 @@ class AstrolargeFixedPointAdapter {
             current_root = this.sqrt(current_root);
             this.PRECOMPUTED_ROOTS_OF_2.push(current_root);
         }
+        this.LN2_FIXED = this._computeLn2();
+        this.INV_LN2_FIXED = this.div(this.ONE, this.LN2_FIXED);
+        _AFP_PRECISION_CACHE.set(this.precision, {
+            rootsOf2: this.PRECOMPUTED_ROOTS_OF_2,
+            ln2Fixed: this.LN2_FIXED,
+            invLn2Fixed: this.INV_LN2_FIXED
+        });
     }
 
     // --- Core Conversion and Utility Methods ---
@@ -88,15 +136,9 @@ class AstrolargeFixedPointAdapter {
     sqrt(n) {
         if (n < 0n) throw new Error("Cannot compute square root of a negative number.");
         if (n === 0n) return 0n;
-        let x = n;
-        let prev_x;
-        // Use Newton's method
-        for (let i = 0; i < 100; i++) {
-            prev_x = x;
-            x = (x + this.div(n, x)) >> 1n;
-            if (x === prev_x) break;
-        }
-        return x;
+        // Exact 0.5-ULP rounded fixed-point square root via integer Newton isqrt at 2x resolution
+        const r2 = _isqrtExactBig(n << (BigInt(this.precision) + 2n));
+        return (r2 + 1n) >> 1n;
     }
 
     log2(x) {
@@ -170,6 +212,20 @@ class AstrolargeFixedPointAdapter {
     }
 
     setGoldenContext(gLarge = null, gSmall = null, gC = null) {
+        const cacheKey = `${this.precision}:${gLarge ?? ''}:${gSmall ?? ''}:${gC ?? ''}`;
+        const cached = _AFP_GOLDEN_CACHE.get(cacheKey);
+        if (cached) {
+            this.PHI_FIXED = cached.phi;
+            this.LOG2_PHI_FIXED = cached.log2Phi;
+            this.INV_LOG2_PHI_FIXED = cached.invLog2Phi;
+            this.C_QBITS_OFFSET_FIXED = cached.c;
+            this.DELTA_FIXED = cached.delta;
+            this.goldenDiscriminant = cached.delta;
+            this.LN_PHI_FIXED = cached.lnPhi;
+            this.INV_LN_PHI_FIXED = cached.invLnPhi;
+            return this;
+        }
+
         const sqrt5 = (gLarge && gSmall && gC) ? null : this.sqrt(this.fromInt(5n));
         if (gLarge && gSmall) {
             this.PHI_FIXED = this.div(this.fromInt(gLarge), this.fromInt(gSmall));
@@ -178,6 +234,8 @@ class AstrolargeFixedPointAdapter {
         }
         this.LOG2_PHI_FIXED = this.log2(this.PHI_FIXED);
         this.INV_LOG2_PHI_FIXED = this.div(this.ONE, this.LOG2_PHI_FIXED);
+        this.LN_PHI_FIXED = this.multiply(this.LOG2_PHI_FIXED, this.LN2_FIXED);
+        this.INV_LN_PHI_FIXED = this.div(this.ONE, this.LN_PHI_FIXED);
         
         if (gC) {
             const gC_fp = this.fromInt(gC);
@@ -199,6 +257,16 @@ class AstrolargeFixedPointAdapter {
         const expSum = this.add(this.gExp(n_fp), this.gExp(nm2_fp));
         this.DELTA_FIXED = this.subtract(this.gLog(expSum), n_fp);
         this.goldenDiscriminant = this.DELTA_FIXED;
+
+        _AFP_GOLDEN_CACHE.set(cacheKey, {
+            phi: this.PHI_FIXED,
+            log2Phi: this.LOG2_PHI_FIXED,
+            invLog2Phi: this.INV_LOG2_PHI_FIXED,
+            c: this.C_QBITS_OFFSET_FIXED,
+            delta: this.DELTA_FIXED,
+            lnPhi: this.LN_PHI_FIXED,
+            invLnPhi: this.INV_LN_PHI_FIXED
+        });
         return this;
     }
 
