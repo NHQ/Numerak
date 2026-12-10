@@ -122,9 +122,15 @@ export {
     harmonicPrimeGloatWeight,
     isProbablePrimeBig,
     tonelliShanks32,
+    evaluateKSMultiplierEnrichment,
     selectOptimalKSMultiplier,
+    lnDickmanRho,
+    GoldenHarmonicScalingMemory,
+    optimizeHarmonicSieveModel,
     selectHarmonicSieveParams,
     buildHarmonicFactorBase,
+    SelfInitializingGTower,
+    ClosedLoopGloatController,
     GoldenHarmonicLogSieveWebGPU
 } from './math/GoldenHarmonicLogSieve.js';
 export {
