@@ -329,6 +329,15 @@ export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
+export * from './deep_learning/GoldenYosysVerilogFrontend.js';
+export * from './deep_learning/GoldenKernelAxisExtractor.js';
+export * from './deep_learning/GoldenMultiscaleGolayTileCache.js';
+export * from './deep_learning/GoldenIntervalAndTileSweepWebGPU.js';
+export * from './deep_learning/GoldenVerilogVcdAndCert.js';
+export * from './deep_learning/GoldenTileDetanglerAndUpsert.js';
+export * from './deep_learning/GoldenCompositionalTiledSMT.js';
+export * from './deep_learning/GoldenSmtLocalDevTools.js';
+export * from './deep_learning/GoldenSmtOptimizationUpgrades.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
