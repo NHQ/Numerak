@@ -7,21 +7,29 @@ import {
   GOLDEN_CONJ_MOD_769,
   GOLDEN_ROOT_MOD_89,
   GOLDEN_ROOT_MOD_7921,
+  MODULE_LWE_PROFILES,
   modPos,
   nttForward,
   nttInverse,
   polyMulNTT,
+  decodeGolay24ConstTime,
   encodeGolayLatticePayload,
   reconcileGolayLatticePayload,
   ringLweKeygen,
   ringLweEncapsulate,
   ringLweDecapsulate,
+  moduleLweKeygen,
+  moduleLweEncapsulate,
+  moduleLweDecapsulate,
+  sealWithModuleLWE,
+  openWithModuleLWE,
   commitWeightsSIS,
   verifyWeightsSIS,
   henselLiftGoldenRoot89,
   computeHenselPhiMac89,
   verifyHenselPhiMac89
 } from './GoldenRingLWEAndCommitments.js';
+import { encodeGolay24Word } from '../deep_learning/GoldenECC.js';
 
 function naiveNegacyclicMul(a, b, q) {
   const out = new Int32Array(RING_DEGREE);
@@ -35,7 +43,7 @@ function naiveNegacyclicMul(a, b, q) {
   return out;
 }
 
-describe('GoldenRingLWEAndCommitments: Golden-Split NTT, Golay-24 Ring-LWE, SIS & Hensel-phi MAC', () => {
+describe('GoldenRingLWEAndCommitments: Golden-Split NTT, Golay-24 Ring-LWE, Hardened Module-LWE FO-CCA2, SIS & MAC', () => {
   it('verifies Golden roots mod 769 / 89 / 7921 and exact negacyclic NTT across q in {769, 3329, 12289}', () => {
     assert.equal((GOLDEN_ROOT_MOD_769 * GOLDEN_ROOT_MOD_769 - GOLDEN_ROOT_MOD_769 - 1) % 769, 0);
     assert.equal((GOLDEN_CONJ_MOD_769 * GOLDEN_CONJ_MOD_769 - GOLDEN_CONJ_MOD_769 - 1) % 769, 0);
@@ -48,6 +56,39 @@ describe('GoldenRingLWEAndCommitments: Golden-Split NTT, Golay-24 Ring-LWE, SIS 
       assert.deepEqual(nttInverse(nttForward(f, q), q), f);
       assert.deepEqual(polyMulNTT(f, g, q), naiveNegacyclicMul(f, g, q));
     }
+  });
+
+  it('exhaustively verifies branchless constant-time Golay-[24,12,d=8] decoder on all 2,325 <=3-bit error patterns', () => {
+    const base = encodeGolay24Word(0x7c5);
+    assert.equal(decodeGolay24ConstTime(base).msg12, 0x7c5);
+    assert.equal(decodeGolay24ConstTime(base).errorsCorrected, 0);
+    let checked = 1;
+    for (let i = 0; i < 24; i++) {
+      const e1 = 1 << i;
+      const r1 = decodeGolay24ConstTime(base ^ e1);
+      assert.equal(r1.ok, true);
+      assert.equal(r1.msg12, 0x7c5);
+      assert.equal(r1.errMask, e1);
+      checked++;
+      for (let j = i + 1; j < 24; j++) {
+        const e2 = e1 | (1 << j);
+        const r2 = decodeGolay24ConstTime(base ^ e2);
+        assert.equal(r2.ok, true);
+        assert.equal(r2.msg12, 0x7c5);
+        assert.equal(r2.errMask, e2);
+        checked++;
+        for (let k = j + 1; k < 24; k++) {
+          const e3 = e2 | (1 << k);
+          const r3 = decodeGolay24ConstTime(base ^ e3);
+          assert.equal(r3.ok, true);
+          assert.equal(r3.msg12, 0x7c5);
+          assert.equal(r3.errMask, e3);
+          checked++;
+        }
+      }
+    }
+    assert.equal(checked, 2325);
+    assert.equal(decodeGolay24ConstTime(base ^ 0b1001001001).ok, false);
   });
 
   it('achieves 100% Dirty-Dorf Ring-LWE decapsulation and repairs 3-bit/block Golay lattice corruptions (6.02 dB)', () => {
@@ -74,6 +115,40 @@ describe('GoldenRingLWEAndCommitments: Golden-Split NTT, Golay-24 Ring-LWE, SIS 
     assert.equal(rec.ok, true);
     assert.equal(rec.totalErrorsCorrected, 30);
     assert.deepEqual(rec.messages12, messages);
+  });
+
+  it('verifies hardened IND-CCA2 Module-LWE (MLWE_512 / 768 / 1024), FO implicit rejection, and AES-256-GCM seal/open', () => {
+    for (const profile of Object.keys(MODULE_LWE_PROFILES)) {
+      const { publicKey, secretKey } = moduleLweKeygen(profile);
+      const { sharedSecret, ciphertext } = moduleLweEncapsulate(publicKey);
+      assert.equal(sharedSecret.length, 32);
+
+      const decapsulated = moduleLweDecapsulate(secretKey, ciphertext);
+      assert.deepEqual(decapsulated, sharedSecret);
+
+      // Tamper with 1 byte of ciphertext -> FO transform MUST return deterministic implicit-rejection key != sharedSecret!
+      const badBytes = new Uint8Array(ciphertext.bytes);
+      badBytes[17] ^= 0x01;
+      const badCt = { ...ciphertext, bytes: badBytes };
+      const rej1 = moduleLweDecapsulate(secretKey, badCt);
+      const rej2 = moduleLweDecapsulate(secretKey, badCt);
+      assert.deepEqual(rej1, rej2);
+      assert.notDeepEqual(rej1, sharedSecret);
+    }
+
+    // High-level misuse-resistant authenticated box API (MLWE_768 default)
+    const { publicKey, secretKey } = moduleLweKeygen();
+    const plaintext = Buffer.from('Numerak Post-Quantum Module-LWE + Golay-24 Sealed Payload');
+    const aad = Buffer.from('header:v1');
+    const box = sealWithModuleLWE(publicKey, plaintext, { aad });
+    const opened = openWithModuleLWE(secretKey, box, { aad });
+    assert.deepEqual(Buffer.from(opened), plaintext);
+
+    // Tampered AAD or ciphertext must reject cleanly
+    assert.throws(() => openWithModuleLWE(secretKey, box, { aad: Buffer.from('header:v2') }));
+    const tamperedBox = { ...box, ciphertext: new Uint8Array(box.ciphertext) };
+    tamperedBox.ciphertext[0] ^= 0xff;
+    assert.throws(() => openWithModuleLWE(secretKey, tamperedBox, { aad }));
   });
 
   it('verifies Module-SIS weight commitments and Hensel-lifted phi mod 89^4 execution MACs', () => {
