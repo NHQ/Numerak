@@ -3311,3 +3311,18 @@ export class GoldenDslBytecodeWebGPU {
         this._capB = 0;
     }
 }
+
+export {
+    INTERVAL_OUT_WORDS_PER_BOX,
+    WGSL_Q20_INTERVAL_EVAL,
+    WGSL_EXHAUSTIVE_TILE_SWEEP,
+    GoldenIntervalBytecodeWebGPU,
+    packIntervalBoxesQ20Words,
+    evaluateIntervalBytecodeBatchCPU,
+    decodeIntervalBatchResults,
+    certifyNonlinearInvariantIntervalICP,
+    compileWordLevelTileToGpuBytecode,
+    verifyTileExhaustiveCPU,
+    verifyTileExhaustiveGPU
+} from './GoldenIntervalAndTileSweepWebGPU.js';
+
