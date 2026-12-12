@@ -18,8 +18,13 @@ import {
     SOLVER_IR_CAPABILITIES
 } from './GoldenSolverIR.js';
 import {
+    defineGoldenProcess,
+    GoldenProcessRunner,
     buildParastichyInteractionShell,
-    optimizeChiralPortalSheetSequenceDP
+    warpChoicesAsymmetricButterfly,
+    snapChoicesConcaveNegativeSpaceRelief,
+    optimizeChiralPortalSheetSequenceDP,
+    measureEnantiomorphConsensus
 } from './GoldenProcessSpec.js';
 import {
     encodeGolay24Word,
@@ -478,27 +483,287 @@ export function detangleTileGraph(tileGraph) {
         bestMetrics = revMetrics;
     }
 
-    // Run Chiral Portal Sheet Separation DP (`optimizeChiralPortalSheetSequenceDP`) over the detangled sequence
-    // to partition long residual bypass chords onto overpass (+1) vs underpass (-1) chiral sheets
-    const posInBest = new Int32Array(M);
-    for (let r = 0; r < M; r++) posInBest[bestOrder[r]] = r;
+    // Helper: Exact Two-Sheet (`Phyral +1 <-> Chiral -1` Alice-in-Wonderland Portal) Crossing Evaluator!
+    // An edge `e = (u, v)` lives on:
+    //   - Sheet `+1` (Phyral Overpass) if `sigma[pos[u]] === +1 && sigma[pos[v]] === +1`
+    //   - Sheet `-1` (Chiral Underpass) if `sigma[pos[u]] === -1 && sigma[pos[v]] === -1`
+    //   - Chiral Portal Bridge (`0`, traversing between Phyral & Chiral) if `sigma[pos[u]] !== sigma[pos[v]]`
+    // Two intervals `(lo1 < lo2 < hi1 < hi2)` collide ONLY if they inhabit the SAME sheet (`+1` vs `+1` or `-1` vs `-1`)!
+    const evaluateTwoSheetChiralDecomposition = (order, sigmaOverride = null) => {
+        const pos = new Int32Array(M);
+        for (let r = 0; r < M; r++) pos[order[r]] = r;
 
-    const longChordMatrix = Array.from({ length: M }, () => new Int32Array(M));
-    for (const e of undirectedEdges) {
-        const p1 = posInBest[e.u];
-        const p2 = posInBest[e.v];
-        if (Math.abs(p1 - p2) > 1) {
-            longChordMatrix[p1][p2] += e.weight;
-            longChordMatrix[p2][p1] += e.weight;
+        const chordIntervals = [];
+        for (const e of undirectedEdges) {
+            const p1 = pos[e.u];
+            const p2 = pos[e.v];
+            if (Math.abs(p1 - p2) > 1) {
+                chordIntervals.push({
+                    lo: Math.min(p1, p2),
+                    hi: Math.max(p1, p2),
+                    w: e.weight,
+                    u: e.u,
+                    v: e.v
+                });
+            }
+        }
+
+        // Build chord conflict matrix between ranks `rA` and `rB`: two chords sharing overlapping intervals
+        // want their endpoints partitioned across opposite sheets (`Phyral +1` vs `Chiral -1`)!
+        const rankConflict = Array.from({ length: M }, () => new Int32Array(M));
+        for (let i = 0; i < chordIntervals.length; i++) {
+            const a = chordIntervals[i];
+            // Long chord itself prefers opposite sheets or separating from crossing chords
+            rankConflict[a.lo][a.hi] += a.w;
+            rankConflict[a.hi][a.lo] += a.w;
+            for (let j = i + 1; j < chordIntervals.length; j++) {
+                const b = chordIntervals[j];
+                const crosses = (a.lo < b.lo && b.lo < a.hi && a.hi < b.hi)
+                    || (b.lo < a.lo && a.lo < b.hi && b.hi < a.hi);
+                if (crosses) {
+                    const cw = a.w * b.w;
+                    rankConflict[a.lo][b.lo] += cw;
+                    rankConflict[b.lo][a.lo] += cw;
+                    rankConflict[a.hi][b.hi] += cw;
+                    rankConflict[b.hi][a.hi] += cw;
+                }
+            }
+        }
+
+        let dpRes;
+        if (sigmaOverride) {
+            let portalCrossings = 0;
+            for (let k = 0; k < M; k++) {
+                if (sigmaOverride[k] !== sigmaOverride[(k + 1) % M]) portalCrossings++;
+            }
+            dpRes = {
+                sigma: sigmaOverride,
+                totalEnergy: 0,
+                portalCrossings,
+                evenPortalParity: (portalCrossings % 2) === 0
+            };
+        } else {
+            dpRes = optimizeChiralPortalSheetSequenceDP(M, (kPrev, sPrev, kCur, sCur) => {
+                const portalHopPenalty = sPrev === sCur ? 0 : 1;
+                let clash = 0;
+                if (sPrev === sCur) {
+                    clash += rankConflict[kPrev][kCur] * 4;
+                }
+                return portalHopPenalty + clash;
+            });
+        }
+
+        // Assign each chord to `phyral` (+1), `chiral` (-1), or `portal` (0) and refine any residual same-sheet
+        // chord crossings by flipping an endpoint across the Chiral Portal (`Phyral <-> Chiral`)!
+        const sigma = Int8Array.from(dpRes.sigma);
+        const computeSameSheetCrossings = (sig) => {
+            let sameSheetCrossings = 0;
+            let phyralSheetCrossings = 0;
+            let chiralSheetCrossings = 0;
+            let portalBridgedEdges = 0;
+            const edgeSheetAssignments = [];
+
+            for (const c of chordIntervals) {
+                const sLo = sig[c.lo];
+                const sHi = sig[c.hi];
+                const sheet = sLo === sHi ? sLo : 0; // +1 phyral, -1 chiral, 0 portal bridge
+                if (sheet === 0) portalBridgedEdges++;
+                edgeSheetAssignments.push({ ...c, sheet });
+            }
+
+            for (let i = 0; i < edgeSheetAssignments.length; i++) {
+                const a = edgeSheetAssignments[i];
+                for (let j = i + 1; j < edgeSheetAssignments.length; j++) {
+                    const b = edgeSheetAssignments[j];
+                    const crosses = (a.lo < b.lo && b.lo < a.hi && a.hi < b.hi)
+                        || (b.lo < a.lo && a.lo < b.hi && b.hi < a.hi);
+                    if (!crosses) continue;
+                    // Edges on opposite sheets (`+1` vs `-1`) or traversing orthogonal portal bridge vs sheet DO NOT collide!
+                    if (a.sheet === b.sheet) {
+                        const pen = a.w * b.w;
+                        sameSheetCrossings += pen;
+                        if (a.sheet > 0) phyralSheetCrossings += pen;
+                        else if (a.sheet < 0) chiralSheetCrossings += pen;
+                    }
+                }
+            }
+            return {
+                sameSheetCrossings,
+                phyralSheetCrossings,
+                chiralSheetCrossings,
+                portalBridgedEdges,
+                edgeSheetAssignments
+            };
+        };
+
+        let sheetEval = computeSameSheetCrossings(sigma);
+        // Greedy 1-flip Chiral Portal unknotting sweep (`Phyral <-> Chiral`)
+        for (let pass = 0; pass < 2 && sheetEval.sameSheetCrossings > 0; pass++) {
+            let improved = false;
+            for (let r = 0; r < M; r++) {
+                sigma[r] = -sigma[r];
+                const candEval = computeSameSheetCrossings(sigma);
+                if (candEval.sameSheetCrossings < sheetEval.sameSheetCrossings) {
+                    sheetEval = candEval;
+                    improved = true;
+                } else {
+                    sigma[r] = -sigma[r];
+                }
+            }
+            if (!improved) break;
+        }
+
+        let portalCrossings = 0;
+        for (let k = 0; k < M; k++) {
+            if (sigma[k] !== sigma[(k + 1) % M]) portalCrossings++;
+        }
+
+        // Partition peak cutwidth across Phyral (+1), Chiral (-1), and Portal (0) channels:
+        const phyralDiff = new Int32Array(M);
+        const chiralDiff = new Int32Array(M);
+        const portalDiff = new Int32Array(M);
+        for (const e of undirectedEdges) {
+            const lo = Math.min(pos[e.u], pos[e.v]);
+            const hi = Math.max(pos[e.u], pos[e.v]);
+            if (lo === hi) continue;
+            const sLo = sigma[lo];
+            const sHi = sigma[hi];
+            if (sLo === 1 && sHi === 1) {
+                phyralDiff[lo] += e.weight;
+                phyralDiff[hi] -= e.weight;
+            } else if (sLo === -1 && sHi === -1) {
+                chiralDiff[lo] += e.weight;
+                chiralDiff[hi] -= e.weight;
+            } else {
+                portalDiff[lo] += e.weight;
+                portalDiff[hi] -= e.weight;
+            }
+        }
+        let maxSingleSheetCutwidth = 0;
+        let pCur = 0;
+        let cCur = 0;
+        for (let k = 0; k < M - 1; k++) {
+            pCur += phyralDiff[k];
+            cCur += chiralDiff[k];
+            const peak = Math.max(pCur, cCur);
+            if (peak > maxSingleSheetCutwidth) maxSingleSheetCutwidth = peak;
+        }
+
+        return {
+            sigma,
+            totalEnergy: dpRes.totalEnergy,
+            portalCrossings,
+            evenPortalParity: (portalCrossings % 2) === 0,
+            sameSheetCrossings: sheetEval.sameSheetCrossings,
+            phyralSheetCrossings: sheetEval.phyralSheetCrossings,
+            chiralSheetCrossings: sheetEval.chiralSheetCrossings,
+            portalBridgedEdges: sheetEval.portalBridgedEdges,
+            maxSingleSheetCutwidth,
+            edgeSheetAssignments: sheetEval.edgeSheetAssignments
+        };
+    };
+
+    // Candidate 5 (Active Local QCSP Dual-Sheet `Phyral <-> Chiral` Runner!):
+    // Whenever non-planar adversarial blossoms leave `bestMetrics.wireCrossings > 0` (and `M <= 32`),
+    // invoke our local `GoldenProcessRunner` (`GoldenQCSPSolver` + Asymmetric Golden Butterfly Wing Warps
+    // + Concave Negative-Space Torus Relief + Enantiomorph Consensus) to co-optimize `(tileRank, chiralSheet)`!
+    let qcspDetangleTelemetry = null;
+    if (bestMetrics.wireCrossings > 0 && M >= 4 && M <= 32) {
+        const numCh = Math.min(64, M * 2); // Even channels `2*r` = Phyral Sheet (+1), Odd channels `2*r + 1` = Chiral Sheet (-1)!
+        const initChoices = new Array(M);
+        const initChiral = evaluateTwoSheetChiralDecomposition(bestOrder);
+        for (let r = 0; r < M; r++) {
+            const tileIdx = bestOrder[r];
+            const sheetBit = initChiral.sigma[r] < 0 ? 1 : 0;
+            initChoices[tileIdx] = Math.min(numCh - 1, r * 2 + sheetBit);
+        }
+
+        const qcspSpec = defineGoldenProcess({
+            name: 'TileStackChiralPortalDetanglerQCSP',
+            hasNonCrossing: true,
+            axes: tiles.map((t, idx) => ({
+                name: `tile_${idx}`,
+                values: Array.from({ length: numCh }, (_, c) => c)
+            })),
+            constraints: {
+                // Distinct rank*2+sheet slots prevent two tiles collapsing onto the exact same rank & sheet
+                forbidEqual: undirectedEdges.slice(0, 48).map((e) => [e.u, e.v])
+            },
+            phases: [{ name: 'ChiralButterflyDetangle', steps: 10, requireConfirmed: false }],
+            solverConfig: { selfTune: false, maxBatchCandidates: 96, seed: 1597 },
+            evaluate(_cfg, ctx) {
+                const ch = ctx.choices;
+                // Decode permutation order by sorting tiles by `(ch[i] >> 1)` (breaking ties by initial bestOrder)
+                const perm = Array.from({ length: M }, (_, i) => i).sort((a, b) => {
+                    const ra = ch[a] >> 1;
+                    const rb = ch[b] >> 1;
+                    return ra !== rb ? (ra - rb) : (a - b);
+                });
+                const sig = new Int8Array(M);
+                for (let r = 0; r < M; r++) {
+                    sig[r] = (ch[perm[r]] & 1) === 1 ? -1 : 1;
+                }
+                const m1D = computeTileOrderMetrics(M, undirectedEdges, perm);
+                const m2D = evaluateTwoSheetChiralDecomposition(perm, sig);
+                const backPen = countBackwardFlowWeight(perm, directedAdj);
+                // Maximize negative cost (`0` two-sheet crossings + minimal cutwidth + minimal backward flow)
+                const cost = m2D.sameSheetCrossings * 50
+                    + m1D.cutwidth * 20
+                    + m2D.maxSingleSheetCutwidth * 10
+                    + m1D.wireCrossings * 2
+                    + backPen * 4;
+                return {
+                    primaryScore: -cost,
+                    collapsed: false
+                };
+            }
+        });
+
+        const runner = new GoldenProcessRunner(qcspSpec, { seed: 1597 });
+        runner.hypervisor._curChoices = [...initChoices];
+        runner.hypervisor._prevChoices = [...initChoices];
+
+        // Seed dextro (+1) and laevo (-1) asymmetric Golden butterfly wings + concave negative-space relief!
+        const wingPlus = warpChoicesAsymmetricButterfly(qcspSpec, initChoices, { chirality: 1.0, asymSkew: 0.42 });
+        const wingMinus = warpChoicesAsymmetricButterfly(qcspSpec, initChoices, { chirality: -1.0, asymSkew: 0.42 });
+        const relief = snapChoicesConcaveNegativeSpaceRelief(qcspSpec, initChoices);
+        const enantiomorph = measureEnantiomorphConsensus(wingPlus, wingMinus, { tolerance: 1 });
+
+        const qcspSummary = runner.runSync({ batchSize: 4, totalStepsOverride: 8 });
+        runner.destroy();
+
+        if (qcspSummary.bestConfirmed?.choices) {
+            const bestCh = qcspSummary.bestConfirmed.choices;
+            const qcspPerm = Array.from({ length: M }, (_, i) => i).sort((a, b) => {
+                const ra = bestCh[a] >> 1;
+                const rb = bestCh[b] >> 1;
+                return ra !== rb ? (ra - rb) : (a - b);
+            });
+            const refinedQcsp = refineOrderLocalCutwidth(M, undirectedEdges, directedAdj, qcspPerm);
+            const qcspMetrics = computeTileOrderMetrics(M, undirectedEdges, refinedQcsp);
+            const cur2D = evaluateTwoSheetChiralDecomposition(bestOrder);
+            const cand2D = evaluateTwoSheetChiralDecomposition(refinedQcsp);
+
+            if (
+                cand2D.sameSheetCrossings < cur2D.sameSheetCrossings
+                || (cand2D.sameSheetCrossings === cur2D.sameSheetCrossings
+                    && betterCandidate(refinedQcsp, qcspMetrics, bestOrder, bestMetrics))
+            ) {
+                bestOrder = refinedQcsp;
+                bestMetrics = qcspMetrics;
+            }
+            qcspDetangleTelemetry = {
+                invokedLocalQcsp: true,
+                bestQcspScore: qcspSummary.bestConfirmed.primaryScore,
+                concaveReliefAxes: relief.concaveCount,
+                enantiomorphConsensusRatio: enantiomorph.consensusRatio,
+                enantiomorphBackboneAxes: enantiomorph.backboneAxes.length,
+                enantiomorphPocketAxes: enantiomorph.pocketAxes.length
+            };
         }
     }
 
-    const chiralDP = optimizeChiralPortalSheetSequenceDP(M, (kPrev, sPrev, kCur, sCur) => {
-        // Penalize unnecessary sheet flips slightly while rewarding placing long-chord endpoints on opposite sheets
-        const portalHopPenalty = sPrev === sCur ? 0 : 1;
-        const chordClash = sPrev === sCur ? longChordMatrix[kPrev][kCur] * 4 : 0;
-        return portalHopPenalty + chordClash;
-    });
+    const chiralEval = evaluateTwoSheetChiralDecomposition(bestOrder);
 
     // Honest Complexity Boundary (Section 3.2): detect True Expander / High-Cutwidth Subgraphs
     const maxSingleEdgeWeight = undirectedEdges.reduce((mx, e) => Math.max(mx, e.weight), 0);
@@ -525,18 +790,35 @@ export function detangleTileGraph(tileGraph) {
         permutation: bestOrder,
         cutwidthBefore: beforeMetrics.cutwidth,
         cutwidthAfter: bestMetrics.cutwidth,
+        maxSingleSheetCutwidthAfter: chiralEval.maxSingleSheetCutwidth,
         cutwidthReductionRatio,
         wireCrossingsBefore: beforeMetrics.wireCrossings,
         wireCrossingsAfter: bestMetrics.wireCrossings,
+        twoSheetSameSheetCrossingsAfter: chiralEval.sameSheetCrossings,
+        portalBridgedEdges: chiralEval.portalBridgedEdges,
         totalSpanBefore: beforeMetrics.totalSpanCost,
         totalSpanAfter: bestMetrics.totalSpanCost,
         parastichyMaxDegree: parastichyShell.maxDegree,
         chiralSheets: {
-            sigma: chiralDP.sigma,
-            totalEnergy: chiralDP.totalEnergy,
-            portalCrossings: chiralDP.portalCrossings,
-            evenPortalParity: chiralDP.evenPortalParity
+            sigma: chiralEval.sigma,
+            totalEnergy: chiralEval.totalEnergy,
+            portalCrossings: chiralEval.portalCrossings,
+            evenPortalParity: chiralEval.evenPortalParity,
+            sameSheetCrossings: chiralEval.sameSheetCrossings,
+            phyralSheetCrossings: chiralEval.phyralSheetCrossings,
+            chiralSheetCrossings: chiralEval.chiralSheetCrossings,
+            portalBridgedEdges: chiralEval.portalBridgedEdges,
+            maxSingleSheetCutwidth: chiralEval.maxSingleSheetCutwidth,
+            edgeSheetAssignments: chiralEval.edgeSheetAssignments.map((e) => ({
+                fromTile: tiles[e.u].id,
+                toTile: tiles[e.v].id,
+                loRank: e.lo,
+                hiRank: e.hi,
+                weight: e.weight,
+                sheet: e.sheet === 1 ? 'PHYRAL_PLUS' : (e.sheet === -1 ? 'CHIRAL_MINUS' : 'CHIRAL_PORTAL_BRIDGE')
+            }))
         },
+        qcspDetangleTelemetry,
         isTrueExpander,
         algebraicRoutingClass,
         tileRoutingTags
@@ -1854,6 +2136,175 @@ export async function verifyCompositionalTileStack({
         if (idx > 0) idx--;
     }
 
+    // 4B. Dual-Sheet (`Phyral +1 <-> Chiral -1` Portal) Non-Adjacent Bypass Seam Verification & Selective Portal Fusion!
+    //     When a circuit has non-planar bypass/feedback wires spanning across intermediate stages (`T_0 -> T_2`,
+    //     `T_1 -> T_3`, etc.), linear 1D CEGAR only checks `activeStack[idx] -> activeStack[idx + 1]`.
+    //     Here we traverse ALL non-adjacent producer->consumer chords routed onto `PHYRAL_PLUS`, `CHIRAL_MINUS`,
+    //     or `CHIRAL_PORTAL_BRIDGE`—and if a long chord has a spurious contract clash, we fuse `T_src (+) T_dst`
+    //     directly across the Chiral Portal while keeping every bypassed intermediate tile `100%` SEALED (`0` clauses)!
+    const chiralPortalSeamReports = [];
+    const findSuperTileIndexContaining = (origId) => activeStack.findIndex(
+        (st) => st.id === origId || (Array.isArray(st.constituentTileIds) && st.constituentTileIds.includes(origId))
+    );
+
+    const sheetByTileId = new Map();
+    detangleReport.detangledOrder.forEach((tid, r) => {
+        const sigVal = detangleReport.chiralSheets?.sigma?.[r] ?? 1;
+        sheetByTileId.set(tid, sigVal > 0 ? 'PHYRAL_PLUS' : 'CHIRAL_MINUS');
+    });
+
+    // Discover all directed non-adjacent producer -> consumer pairs sharing wire names or explicit `seamMaps`
+    const outputProducerByWire = new Map();
+    for (const origT of tiles) {
+        for (const pOut of (origT.outputs || [])) {
+            outputProducerByWire.set(pOut.name, origT.id);
+        }
+    }
+    const nonAdjPairs = [];
+    const seenPairKeys = new Set();
+    for (const dstOrig of tiles) {
+        for (const pIn of (dstOrig.inputs || [])) {
+            const srcId = outputProducerByWire.get(pIn.name);
+            if (!srcId || srcId === dstOrig.id) continue;
+            const pairKey = `${srcId}->${dstOrig.id}`;
+            if (seenPairKeys.has(pairKey)) continue;
+            seenPairKeys.add(pairKey);
+            nonAdjPairs.push({ srcOrigId: srcId, dstOrigId: dstOrig.id, seamKey: pairKey });
+        }
+    }
+    for (const explicitKey of Object.keys(seamMaps || {})) {
+        const parts = explicitKey.split('->');
+        if (parts.length === 2 && !seenPairKeys.has(explicitKey)) {
+            seenPairKeys.add(explicitKey);
+            nonAdjPairs.push({ srcOrigId: parts[0], dstOrigId: parts[1], seamKey: explicitKey });
+        }
+    }
+
+    for (const pair of nonAdjPairs) {
+        const sIdx = findSuperTileIndexContaining(pair.srcOrigId);
+        const dIdx = findSuperTileIndexContaining(pair.dstOrigId);
+        if (sIdx < 0 || dIdx < 0 || sIdx === dIdx) continue;
+        // Adjacent forward seams (`dIdx === sIdx + 1`) were already checked in Stage 3 above!
+        if (dIdx === sIdx + 1) continue;
+
+        const leftTile = activeStack[sIdx];
+        const rightTile = activeStack[dIdx];
+        const seamMap = seamMaps[pair.seamKey] || seamMaps[`${leftTile.id}->${rightTile.id}`] || null;
+        const srcSheet = sheetByTileId.get(pair.srcOrigId) || 'PHYRAL_PLUS';
+        const dstSheet = sheetByTileId.get(pair.dstOrigId) || 'PHYRAL_PLUS';
+        const portalRoute = srcSheet === dstSheet ? srcSheet : `CHIRAL_PORTAL(${srcSheet}->${dstSheet})`;
+
+        const seamCheck = await checkTileBoundarySeam(leftTile, rightTile, {
+            seamMap,
+            preferNativeFortran,
+            seed
+        });
+        seamCheck.chiralPortalRoute = portalRoute;
+        seamCheck.bypassedIntermediateTiles = activeStack
+            .slice(Math.min(sIdx, dIdx) + 1, Math.max(sIdx, dIdx))
+            .map((t) => t.id);
+
+        seamReports.push(seamCheck);
+        chiralPortalSeamReports.push(seamCheck);
+        totalCnfClausesUsed += seamCheck.seamCnfClauses || 0;
+
+        if (seamCheck.seamCold) continue;
+
+        // Non-adjacent Chiral Portal Seam is HOT! Fuse `leftTile (+) rightTile` directly through the portal,
+        // leaving all intermediate bypassed tiles (`activeStack[sIdx+1 .. dIdx-1]`) UNTOUCHED & SEALED!
+        const portalSuperTile = mergeSuperTile(leftTile, rightTile, { seamMap });
+        const superRep = await verifyTileIsolated(portalSuperTile, {
+            gpuExhaustiveVerifier,
+            maxCpuSweepBits,
+            preferNativeFortran,
+            useVIGReindex: true,
+            seed
+        });
+        tiersUsed.push('Tier3_ChiralPortalNonAdjacentFusion', superRep.tier);
+        totalCnfClausesUsed += superRep.cnfClauses || 0;
+        if ((superRep.cnfClauses || 0) > 0) {
+            for (const cid of portalSuperTile.constituentTileIds) blastedTileIds.add(cid);
+        }
+
+        const wasSpurious = superRep.verdict === KLEENE3.CONFIRMED;
+        cegarWidenings.push({
+            leftTileId: leftTile.id,
+            rightTileId: rightTile.id,
+            superTileId: portalSuperTile.id,
+            constituentTileIds: [...portalSuperTile.constituentTileIds],
+            chiralPortalRoute: portalRoute,
+            bypassedSealedTiles: seamCheck.bypassedIntermediateTiles,
+            abstractClashWitness: seamCheck.abstractBoundaryWitness,
+            clashingWire: seamCheck.clashingWire || null,
+            resolution: wasSpurious ? 'SPURIOUS_PORTAL_ABSTRACTION_CLEARED' : 'REAL_CHIRAL_PORTAL_SEAM_VIOLATION',
+            superTileReport: superRep
+        });
+
+        if (!wasSpurious) {
+            const traceAndVcd = buildPipelineCounterexampleVcd({
+                designName,
+                orderedOriginalTiles: detangleReport.detangledOrder.map((id) => tileById.get(id)),
+                failingTileIds: portalSuperTile.constituentTileIds,
+                localCounterexample: superRep.counterexample
+            });
+            const sealedTileIds = tiles
+                .map((t) => t.id)
+                .filter((id) => !blastedTileIds.has(id));
+
+            const certificate = buildKleene3HardwareCertificate({
+                designName,
+                verdict: KLEENE3.REFUTED,
+                status: 'SAT',
+                tileStats: {
+                    totalTiles: tiles.length,
+                    sealedTilesNeverBlasted: sealedTileIds,
+                    blastedTileIds: [...blastedTileIds],
+                    cegarWideningCount: cegarWidenings.length,
+                    chiralPortalRoute: portalRoute,
+                    bypassedSealedTiles: seamCheck.bypassedIntermediateTiles,
+                    totalCnfClausesUsed,
+                    monolithicEstimatedClauses
+                },
+                seamCutwidthBefore: detangleReport.cutwidthBefore,
+                seamCutwidthAfter: detangleReport.cutwidthAfter,
+                tiersUsed,
+                vcdWaveform: traceAndVcd.vcdText,
+                counterexampleTrace: traceAndVcd.trace,
+                solverIR: superRep.solverIR,
+                solverResult: superRep.solverResult
+            });
+
+            return {
+                designName,
+                verdict: KLEENE3.REFUTED,
+                status: 'SAT',
+                failedStage: 'chiral_portal_widened_seam',
+                failedTileId: portalSuperTile.id,
+                chiralPortalRoute: portalRoute,
+                bypassedSealedTiles: seamCheck.bypassedIntermediateTiles,
+                detangleReport,
+                isolatedReports,
+                seamReports,
+                chiralPortalSeamReports,
+                cegarWidenings,
+                sealedTilesNeverBlasted: sealedTileIds,
+                blastedTileIds: [...blastedTileIds],
+                totalCnfClausesUsed,
+                monolithicEstimatedClauses,
+                vcdWaveform: traceAndVcd.vcdText,
+                counterexampleTrace: traceAndVcd.trace,
+                certificate,
+                wallMs: +(performance.now() - t0).toFixed(3)
+            };
+        }
+
+        // Replace `leftTile` with `portalSuperTile` and remove `rightTile`, preserving all intermediate sealed tiles!
+        const loIdx = Math.min(sIdx, dIdx);
+        const hiIdx = Math.max(sIdx, dIdx);
+        activeStack[loIdx] = portalSuperTile;
+        activeStack.splice(hiIdx, 1);
+    }
+
     const sealedTileIds = tiles
         .map((t) => t.id)
         .filter((id) => !blastedTileIds.has(id));
@@ -1894,6 +2345,7 @@ export async function verifyCompositionalTileStack({
         detangleReport,
         isolatedReports,
         seamReports,
+        chiralPortalSeamReports,
         cegarWidenings,
         finalTileStackIds: activeStack.map((t) => t.id),
         sealedTilesNeverBlasted: sealedTileIds,

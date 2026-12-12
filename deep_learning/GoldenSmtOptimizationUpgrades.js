@@ -2399,7 +2399,8 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
     bmcDepth = 6,
     resetCycles = 1,
     cdclBitCeiling = 32,
-    maxTheoryRounds = 16,
+    maxTheoryRounds = 32,
+    siqsFirstPreFactor = false, // true | 'auto' runs SIQS-First constant-leaf pre-factoring (`SIQS -> SMT`) before Round 1!
     preferNativeFortran = true,
     timeoutMs = 20_000,
     seed = 1
@@ -2473,14 +2474,102 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
     };
     for (let i = 0; i < combCellsAll.length; i++) visitComb(i);
 
-    // Learned Theory Blocking Lemmas from SIQS G-Tower back to SMT:
-    //   - `blockedProducts`: `[{ cellName, badProdVal }]` -> `for all cycles c: Y_abstract(c) != badProdVal`
-    //   - `pinnedCandidate`: optional `{ cycle, cellName, xVal, yVal, prodVal }` to verify bit-level side guards!
+    // Learned Theory Blocking Lemmas & SIQS-First Pre-Factored Constant Leaves:
+    //   - `blockedProducts`:   `[{ cellName, badProdVal }]` -> `for all cycles c: Y_abstract(c) != badProdVal`
+    //   - `preFactoredLeaves`: `[{ cellName, targetProd, validPairs: [{ x, y }] }]` ->
+    //                          `for all cycles c: (Y_abstract(c) == targetProd) => OR_j (A == x_j /\ B == y_j)`
     const blockedProducts = [];
+    const preFactoredLeaves = [];
+    const siqsFirstPrePassLog = [];
     const theoryExchangeLog = [];
+    const siqsFactorCache = new Map();
     let totalSmtClausesLastRound = 0;
     let totalMacroHolesFired = 0;
     let totalPolysSieved = 0;
+
+    // Helper: Inspect `$eq` cells attached to wide `$mul` output wires (including through `$mux` / constant `$add`/`$sub` trees!)
+    // so if static constant leaves `N_1, N_2, ...` are present in the RTL, SIQS can pre-factor them on Dawn WebGPU FIRST
+    // (`SIQS -> SMT`) before the multi-round `SMT <-> SIQS` ping-pong loop even begins!
+    const discoverStaticConstantMulLeaves = () => {
+        const bitArrayToConstBigInt = (bits) => {
+            if (!Array.isArray(bits) || bits.length === 0) return null;
+            if (!bits.every((b) => typeof b === 'string')) return null;
+            let v = 0n;
+            for (let i = 0; i < bits.length; i++) {
+                if (bits[i] === '1') v |= (1n << BigInt(i));
+                else if (bits[i] !== '0') return null; // 4-state x/z
+            }
+            return v;
+        };
+
+        // Recursively collect constant BigInt leaves driving a bit-vector `bits` across `$mux`, `$add` (with const), `$sub` (with const), `$pos`
+        const cellByOutKey = new Map();
+        for (const c of orderedComb) {
+            const yB = c.connections?.Y;
+            if (Array.isArray(yB) && yB.length > 0 && yB.some((b) => typeof b === 'number')) {
+                cellByOutKey.set(yB.join(','), c);
+            }
+        }
+
+        const collectConstLeaves = (bits, depth = 0) => {
+            if (depth > 6) return [];
+            const direct = bitArrayToConstBigInt(bits);
+            if (direct !== null) return [direct];
+            const driver = cellByOutKey.get((bits || []).join(','));
+            if (!driver) return [];
+            const wMask = (1n << BigInt(bits.length)) - 1n;
+            if (driver.type === '$pos' || driver.type === '$buf') {
+                return collectConstLeaves(driver.connections.A || [], depth + 1);
+            }
+            if (driver.type === '$mux') {
+                return [
+                    ...collectConstLeaves(driver.connections.A || [], depth + 1),
+                    ...collectConstLeaves(driver.connections.B || [], depth + 1)
+                ];
+            }
+            if (driver.type === '$add' || driver.type === '$sub') {
+                const aLeaves = collectConstLeaves(driver.connections.A || [], depth + 1);
+                const bLeaves = collectConstLeaves(driver.connections.B || [], depth + 1);
+                if (aLeaves.length > 0 && bLeaves.length > 0) {
+                    const out = [];
+                    for (const va of aLeaves) {
+                        for (const vb of bLeaves) {
+                            out.push((driver.type === '$add' ? (va + vb) : (va - vb)) & wMask);
+                        }
+                    }
+                    return out;
+                }
+            }
+            return [];
+        };
+
+        const discovered = []; // [{ cellName, aWidth, bWidth, yWidth, constTargets: [BigInt...] }]
+        for (const wm of classification.wideMulCells) {
+            if (wm.moduleName !== topName) continue;
+            const yKey = wm.yBits.join(',');
+            const targets = new Set();
+            for (const c of orderedComb) {
+                if (c.type !== '$eq' && c.type !== '$ne') continue;
+                const aB = c.connections.A || [];
+                const bB = c.connections.B || [];
+                if (aB.join(',') === yKey) {
+                    for (const lv of collectConstLeaves(bB)) if (lv > 1n) targets.add(lv);
+                } else if (bB.join(',') === yKey) {
+                    for (const lv of collectConstLeaves(aB)) if (lv > 1n) targets.add(lv);
+                }
+            }
+            if (targets.size > 0) {
+                discovered.push({
+                    cellName: wm.cellName,
+                    aWidth: wm.aWidth,
+                    bWidth: wm.bWidth,
+                    yWidth: wm.yWidth,
+                    constTargets: [...targets]
+                });
+            }
+        }
+        return discovered;
+    };
 
     const decodeBvFromAsgn = (asgn, vName, w) => {
         const raw = asgn?.[vName];
@@ -2590,6 +2679,23 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                     for (const blk of blockedProducts) {
                         if (blk.cellName === c.name) {
                             builder.assertFalse(builder.eqBits(yAbsBits, builder.constBits(blk.badProdVal, yW)));
+                        }
+                    }
+
+                    // Enforce any `SIQS-First` Pre-Factored Constant-Leaf Algebraic Axioms:
+                    //   `(Y_abstract == targetProd) => OR_j (A == x_j && B == y_j)`!
+                    for (const pf of preFactoredLeaves) {
+                        if (pf.cellName === c.name) {
+                            const yMatchesLeaf = builder.eqBits(yAbsBits, builder.constBits(pf.targetProd, yW));
+                            const pairMatches = pf.validPairs.map((pr) => builder.gate('and', [
+                                builder.eqBits(aBits, builder.constBits(pr.x, aBits.length)),
+                                builder.eqBits(bBits, builder.constBits(pr.y, bBits.length))
+                            ], 'siqs_root'));
+                            const anyRootOk = pairMatches.length === 0
+                                ? '0'
+                                : (pairMatches.length === 1 ? pairMatches[0] : builder.gate('or', pairMatches, 'siqs_roots_or'));
+                            const imp = builder.gate('or', [builder.gate('not', [yMatchesLeaf], 'ny_leaf'), anyRootOk], 'siqs_axiom');
+                            builder.assertTrue(imp);
                         }
                     }
 
@@ -2746,7 +2852,89 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
     const sieve = new GoldenHarmonicLogSieveWebGPU(device);
     const mathApi = new NumerakMathAPI();
 
+    const factorOrMemoizeGPU = async (prodVal) => {
+        const key = prodVal.toString();
+        if (siqsFactorCache.has(key)) {
+            return siqsFactorCache.get(key);
+        }
+        const fac = await factorCompletePrimePowersGPU(prodVal, sieve, { timeoutMs });
+        for (const st of fac.subSieveTelemetry) {
+            totalMacroHolesFired += st.macroHolesFired;
+            totalPolysSieved += st.polynomialsSieved;
+        }
+        siqsFactorCache.set(key, fac);
+        return fac;
+    };
+
     try {
+        // Optional `SIQS-First` Pre-Pass (`SIQS -> SMT`, Round 0):
+        // When `siqsFirstPreFactor` is enabled (`true` or `'auto'`), scan the RTL for static constant
+        // `$eq` / `$mux` leaves (`N_1, N_2, ...`) attached to wide `$mul` wires, pre-factor them on
+        // Dawn WebGPU FIRST, and inject their exact algebraic root axioms directly into the SMT cone!
+        if (siqsFirstPreFactor === true || siqsFirstPreFactor === 'auto') {
+            const staticCones = discoverStaticConstantMulLeaves();
+            for (const sc of staticCones) {
+                if (siqsFirstPreFactor === 'auto' && sc.constTargets.length > 4) continue;
+                const maxA = (1n << BigInt(sc.aWidth)) - 1n;
+                const maxB = (1n << BigInt(sc.bWidth)) - 1n;
+                for (const leafN of sc.constTargets) {
+                    if (isProbablePrimeBig(leafN)) {
+                        const unitPairs = [
+                            { x: 1n, y: leafN },
+                            { x: leafN, y: 1n }
+                        ].filter((pr) => pr.x <= maxA && pr.y <= maxB);
+                        if (unitPairs.length === 0) {
+                            blockedProducts.push({ cellName: sc.cellName, badProdVal: leafN });
+                            siqsFirstPrePassLog.push({
+                                cellName: sc.cellName,
+                                targetProd: leafN,
+                                isPrimeTarget: true,
+                                validWidthPairs: 0,
+                                action: 'PRE_BLOCKED_PRIME_LEAF_BEFORE_SMT'
+                            });
+                        } else {
+                            preFactoredLeaves.push({ cellName: sc.cellName, targetProd: leafN, validPairs: unitPairs });
+                            siqsFirstPrePassLog.push({
+                                cellName: sc.cellName,
+                                targetProd: leafN,
+                                isPrimeTarget: true,
+                                validWidthPairs: unitPairs.length,
+                                action: 'INJECTED_UNIT_AXIOM_BEFORE_SMT'
+                            });
+                        }
+                    } else {
+                        const fac = await factorOrMemoizeGPU(leafN);
+                        const validPairs = [];
+                        for (const pr of fac.allDivisorPairs) {
+                            if (pr.x <= maxA && pr.y <= maxB) {
+                                const gpuProd = await mathApi.int(pr.x).mul(pr.y).toBigInt();
+                                if (gpuProd === leafN) validPairs.push(pr);
+                            }
+                        }
+                        if (validPairs.length === 0) {
+                            blockedProducts.push({ cellName: sc.cellName, badProdVal: leafN });
+                            siqsFirstPrePassLog.push({
+                                cellName: sc.cellName,
+                                targetProd: leafN,
+                                isPrimeTarget: false,
+                                validWidthPairs: 0,
+                                action: 'PRE_BLOCKED_OVERWIDTH_COMPOSITE_BEFORE_SMT'
+                            });
+                        } else {
+                            preFactoredLeaves.push({ cellName: sc.cellName, targetProd: leafN, validPairs });
+                            siqsFirstPrePassLog.push({
+                                cellName: sc.cellName,
+                                targetProd: leafN,
+                                isPrimeTarget: false,
+                                validWidthPairs: validPairs.length,
+                                action: 'INJECTED_SIQS_FACTOR_DISJUNCTION_BEFORE_SMT'
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         for (let round = 1; round <= maxTheoryRounds; round++) {
             // 1. SMT Side solves the multi-cycle FSM / control / bitmask cone with 0 blasted wide multipliers!
             const smtCone = buildAbstractedControlIR();
@@ -2768,6 +2956,7 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                     tileStats: {
                         engine: 'Bidirectional_DPLL_SIQS_NelsonOppen',
                         autoSelectedStrategy: classification.strategy,
+                        siqsFirstPreFactoredLeaves: siqsFirstPrePassLog.length,
                         theoryRounds: round,
                         theoryBlockingLemmasLearned: blockedProducts.length,
                         smtControlCnfClauses: totalSmtClausesLastRound,
@@ -2777,6 +2966,7 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                     },
                     tiersUsed: [
                         'Tier0_MultiplicativeAutoClassifier',
+                        ...(siqsFirstPrePassLog.length > 0 ? ['Tier2_SIQS_First_ConstantConePreFactor'] : []),
                         'Tier3_SMT_ControlStateCone_CDCL',
                         'Tier3_SIQS_GTower_MultiplicativeTheoryOracle'
                     ],
@@ -2791,6 +2981,7 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                     autoClassification: classification,
                     verdict: KLEENE3.CONFIRMED,
                     status: 'UNSAT',
+                    siqsFirstPrePassLog,
                     theoryRounds: round,
                     theoryBlockingLemmasLearned: blockedProducts.length,
                     theoryExchangeLog,
@@ -2823,13 +3014,13 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
             const proposedB = decodeBvFromAsgn(smtRes.assignment, mulHook.bVarName, mulHook.bWidth);
             const targetProd = decodeBvFromAsgn(smtRes.assignment, mulHook.yVarName, mulHook.yWidth);
 
-            // Fast check: did SMT accidentally pick a consistent `(A, B)` (`A * B == targetProd`) on its own?
+            // Fast check: did SMT already pick an exact consistent `(A, B)` (`A * B == targetProd`, e.g. from `SIQS-First` pre-factoring)?
             if (((proposedA * proposedB) & ((1n << BigInt(mulHook.yWidth)) - 1n)) === targetProd) {
                 theoryExchangeLog.push({
                     round,
                     cycle: failCyc,
                     targetProd,
-                    outcome: 'DIRECT_SMT_CONSISTENT_WITNESS'
+                    outcome: 'DIRECT_SIQS_FIRST_OR_SMT_CONSISTENT_WITNESS'
                 });
             }
 
@@ -2840,6 +3031,8 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
             let candidatePairs = [];
             if (targetProd === 0n) {
                 candidatePairs = [{ x: 0n, y: proposedB }, { x: proposedA, y: 0n }];
+            } else if (((proposedA * proposedB) & ((1n << BigInt(mulHook.yWidth)) - 1n)) === targetProd) {
+                candidatePairs = [{ x: proposedA, y: proposedB }];
             } else if (isProbablePrimeBig(targetProd)) {
                 // `targetProd` is PRIME! Only `(1, targetProd)` and `(targetProd, 1)` can multiply to `targetProd`!
                 candidatePairs = [
@@ -2857,11 +3050,7 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                     outcome: candidatePairs.length === 0 ? 'THEORY_CONFLICT_PRIME_TARGET_UNFACTORABLE' : 'TESTING_TRIVIAL_UNIT_PAIRS'
                 });
             } else {
-                const fac = await factorCompletePrimePowersGPU(targetProd, sieve, { timeoutMs });
-                for (const st of fac.subSieveTelemetry) {
-                    totalMacroHolesFired += st.macroHolesFired;
-                    totalPolysSieved += st.polynomialsSieved;
-                }
+                const fac = await factorOrMemoizeGPU(targetProd);
                 candidatePairs = fac.allDivisorPairs.filter((pr) => pr.x <= maxA && pr.y <= maxB);
                 theoryExchangeLog.push({
                     round,
@@ -3042,6 +3231,7 @@ export async function verifyEntangledRtlWithDpllSiqs(verilogOrYosysJson, {
                 autoClassification: classification,
                 verdict: KLEENE3.REFUTED,
                 status: 'SAT',
+                siqsFirstPrePassLog,
                 failureCycle: firstFailCyc,
                 synthesizedFactors: confirmedPair,
                 targetProd,

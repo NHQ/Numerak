@@ -62,7 +62,10 @@ import {
     verifyMemoryArraySramSMT,
     verifySequentialYosysDesignPDR,
     MULTIPLICATIVE_NORM_STRATEGIES,
-    classifyRtlMultiplicativeStrategy
+    classifyRtlMultiplicativeStrategy,
+    detangleTileGraph,
+    createSealedTile,
+    verifyCompositionalTileStack
 } from '../../numerak.js';
 
 function logPass(title, detail = '') {
@@ -684,6 +687,292 @@ async function runSuite5ProductionAutoClassifierAndBidirectionalDpllSiqs(device)
         'Bidirectional DPLL(SIQS) 104-Bit Multi-Cycle FSM UNSAT Proof via Theory Blocking Lemmas',
         `verdict=${autoEntangledUnsat.verdict}, rounds=${autoEntangledUnsat.theoryRounds}, theoryLemmas=${autoEntangledUnsat.theoryBlockingLemmasLearned} (refuted 103b prime branch + XOR-masked 104b semiprime branch), smtClauses=${autoEntangledUnsat.smtControlCnfClauses}, avoided=${autoEntangledUnsat.wideMulCnfClausesAvoided} mul clauses (${autoEntangledUnsat.wallMs} ms)`
     );
+
+    // 5D. `SIQS-First` Constant-Cone Pre-Factoring (`SIQS -> SMT` Before Round 1!):
+    //     When `siqsFirstPreFactor: 'auto'` is enabled on the SAME vulnerable 5-cycle FSM (`vulnSV`),
+    //     SIQS inspects the static `$mux` / `$sub` constant target leaves BEFORE Round 1:
+    //       1. Pre-blocks `decoyPrime103` immediately (`0` 54-bit divisor pairs), AND
+    //       2. Pre-factors `n104 = p51 * q53` on Dawn WebGPU and injects `(Y == n104) => ((A==p51 && B==q53) || (A==q53 && B==p51))`
+    //          directly into the SMT control cone!
+    //     Result: `fortran_cdcl` solves the entire 5-cycle handshake + asymmetric XOR mask + prime factors in **1 single SMT round (`theoryRounds === 1`)**!
+    const siqsFirstSat = await verifyVerilogOrYosysDesign(vulnSV, {
+        device,
+        mode: 'auto',
+        bmcDepth: 5,
+        siqsFirstPreFactor: 'auto'
+    });
+    assert.equal(siqsFirstSat.verdict, KLEENE3.REFUTED);
+    assert.equal(siqsFirstSat.status, 'SAT');
+    assert.equal(siqsFirstSat.siqsFirstPrePassLog.length, 2, 'Expected SIQS-First pre-pass to pre-analyze both mux target leaves before SMT Round 1!');
+    assert.equal(siqsFirstSat.theoryRounds, 1, 'Expected SIQS-First axiom injection to collapse multi-round search into 1 single SMT round!');
+    assert.equal(siqsFirstSat.synthesizedFactors.x, p51);
+    assert.equal(siqsFirstSat.synthesizedFactors.y, q53);
+    logPass(
+        'SIQS-First Constant-Cone Pre-Factoring (SIQS -> SMT Round 0 Axiom Injection -> 1-Shot SMT Synthesis)',
+        `preFactoredLeaves=${siqsFirstSat.siqsFirstPrePassLog.length}, collapsed theoryRounds=2->${siqsFirstSat.theoryRounds} (${siqsFirstSat.wallMs} ms)`
+    );
+
+    // 5E. Automatic 7-Round Multi-Bounce Dynamic-Offset Ping-Pong (`SMT -> SIQS -> SMT -> SIQS -> ...` x 7 Rounds!):
+    //     A dynamic 3-bit slot selector (`slot_sel in 0..5`) computes `dynamic_target = baseBus98 + delta(slot_sel)`
+    //     across `4` distinct 98-bit primes (`Slots 0..3`) and `2` distinct 98-bit semiprimes (`Slot 4` decoy XOR nibble,
+    //     `Slot 5` valid XOR nibble):
+    const p49Decoy = nextPrimeBig((1n << 48n) + 111_222_333_441n);
+    const q49Decoy = nextPrimeBig((1n << 48n) + 222_333_444_553n);
+    const semiDecoy98 = p49Decoy * q49Decoy;
+
+    const p49Real = nextPrimeBig((1n << 48n) + 333_444_555_667n);
+    let q49RealAdj = nextPrimeBig((1n << 48n) + 444_555_666_779n);
+    while (((p49Real ^ q49RealAdj) & 0xFn) === ((p49Decoy ^ q49Decoy) & 0xFn)) {
+        q49RealAdj = nextPrimeBig(q49RealAdj + 2n);
+    }
+    const semiReal98 = p49Real * q49RealAdj;
+    const expectedXorNibble = Number((p49Real ^ q49RealAdj) & 0xFn);
+
+    const pr0 = nextPrimeBig((1n << 97n) + 10_001n);
+    const pr1 = nextPrimeBig(pr0 + 10_000n);
+    const pr2 = nextPrimeBig(pr1 + 10_000n);
+    const pr3 = nextPrimeBig(pr2 + 10_000n);
+
+    const baseBus98 = 1n << 96n;
+    const d0 = pr0 - baseBus98;
+    const d1 = pr1 - baseBus98;
+    const d2 = pr2 - baseBus98;
+    const d3 = pr3 - baseBus98;
+    const d4 = semiDecoy98 - baseBus98;
+    const d5 = semiReal98 - baseBus98;
+
+    const multiBounceVulnSV = `
+        module dynamic_six_bounce_bus_lock (
+            input wire [2:0] slot_sel,
+            input wire [49:0] key_a,
+            input wire [49:0] key_b,
+            output wire alarm
+        );
+            assume(slot_sel <= 3'd5);
+
+            reg [100:0] dyn_delta;
+            always_comb begin
+                case (slot_sel)
+                    3'd0: dyn_delta = 101'd${d0.toString()};
+                    3'd1: dyn_delta = 101'd${d1.toString()};
+                    3'd2: dyn_delta = 101'd${d2.toString()};
+                    3'd3: dyn_delta = 101'd${d3.toString()};
+                    3'd4: dyn_delta = 101'd${d4.toString()};
+                    default: dyn_delta = 101'd${d5.toString()};
+                endcase
+            end
+
+            wire [100:0] dynamic_target = 101'd${baseBus98.toString()} + dyn_delta;
+            wire [100:0] prod_ab = key_a * key_b;
+            wire ordered_ok = (key_a > 50'd1) && (key_a < key_b);
+            wire nibble_xor_ok = ((key_a[3:0] ^ key_b[3:0]) == 4'd${expectedXorNibble});
+
+            assign alarm = ordered_ok && nibble_xor_ok && (prod_ab == dynamic_target);
+            assert(!alarm);
+        endmodule
+    `;
+
+    // 5E-1 (`SAT` across 6-slot dynamic offset table): finds the unique valid `(slot_sel = 5, p49Real, q49RealAdj)`!
+    const sixSlotSat = await verifyVerilogOrYosysDesign(multiBounceVulnSV, {
+        device,
+        mode: 'auto'
+    });
+    assert.equal(sixSlotSat.mode, 'dpll_siqs');
+    assert.equal(sixSlotSat.verdict, KLEENE3.REFUTED);
+    assert.equal(sixSlotSat.status, 'SAT');
+    assert.ok(sixSlotSat.theoryBlockingLemmasLearned >= 1);
+    assert.equal(sixSlotSat.stimulusCycles[0].slot_sel, 5n);
+    assert.equal(sixSlotSat.synthesizedFactors.x, p49Real);
+    assert.equal(sixSlotSat.synthesizedFactors.y, q49RealAdj);
+
+    // 5E-2 (`UNSAT` 7-Round Guaranteed Multi-Bounce Ping-Pong):
+    // Set `nibble_xor_ok` to an impossible nibble (`expectedXorNibble ^ 0xF` avoiding both semiprimes' XOR nibbles!),
+    // so `SMT <-> SIQS` MUST bounce back-and-forth across ALL **6 distinct dynamic bus targets** (`4` 98-bit primes +
+    // `2` 98-bit semiprimes factored on Dawn WebGPU & rejected by SMT's XOR nibble guard) -> **6 Theory Blocking Lemmas**
+    // across **7 automatic `SMT <-> SIQS` rounds**!
+    let forbiddenNibble = (expectedXorNibble ^ 0xF) & 0xF;
+    if (forbiddenNibble === Number((p49Decoy ^ q49Decoy) & 0xFn)) {
+        forbiddenNibble = (forbiddenNibble ^ 0x1) & 0xF;
+    }
+    const multiBounceUnsatSV = multiBounceVulnSV.replace(
+        `4'd${expectedXorNibble}`,
+        `4'd${forbiddenNibble}`
+    );
+
+    const sixBounceUnsat = await verifyVerilogOrYosysDesign(multiBounceUnsatSV, {
+        device,
+        mode: 'auto' // ZERO HINTS! Bounces 6 times (`SMT -> SIQS -> SMT ...` x 7 rounds) until `UNSAT`!
+    });
+
+    assert.equal(sixBounceUnsat.mode, 'dpll_siqs');
+    assert.equal(sixBounceUnsat.verdict, KLEENE3.CONFIRMED);
+    assert.equal(sixBounceUnsat.status, 'UNSAT');
+    assert.equal(
+        sixBounceUnsat.theoryBlockingLemmasLearned,
+        6,
+        `Expected all 6 dynamic bus targets (4 primes + 2 XOR-rejected 98b semiprimes) to bounce across SMT<->SIQS, got ${sixBounceUnsat.theoryBlockingLemmasLearned}`
+    );
+    assert.equal(sixBounceUnsat.theoryRounds, 7);
+
+    logPass(
+        'Automatic 7-Round Multi-Bounce Dynamic-Offset Ping-Pong (SAT Slot-5 Synthesis + 6-Lemma UNSAT Closure Across 4 Primes & 2 Semiprimes)',
+        `satSlot=${sixSlotSat.stimulusCycles[0].slot_sel} (${sixSlotSat.wallMs} ms) | unsatRounds=${sixBounceUnsat.theoryRounds}, theoryLemmas=${sixBounceUnsat.theoryBlockingLemmasLearned} (${sixBounceUnsat.wallMs} ms)`
+    );
+}
+
+// ===========================================================================
+// Suite 6: Active Local QCSP + Dual-Sheet `Phyral <-> Chiral` Portal Detangling
+//          & Non-Adjacent Chiral Bypass Seam Fusion (Zero Intermediate Blasting!)
+// ===========================================================================
+async function runSuite6LocalQcspAndChiralPortalDualSheetUnknotting() {
+    console.log('\n=== Suite 6: Active Local QCSP + Dual-Sheet Phyral <-> Chiral Portal Unknotting & Non-Adjacent Seam Fusion ===');
+
+    // 6A. Adversarial Crossing Blossom Tile Graph (`6` tiles with non-planar intersecting bypass chords):
+    //     Linear spine `B0 -> B1 -> B2 -> B3 -> B4 -> B5` PLUS crossing bypass chords `(B0 -> B3)`, `(B1 -> B4)`, `(B2 -> B5)`
+    //     scrambled into `[B4, B0, B5, B2, B1, B3]`!
+    //     - In ANY 1D linear order on a single sheet, `(B0, B3)`, `(B1, B4)`, and `(B2, B5)` MUST intersect (`wireCrossingsAfter > 0`)!
+    //     - Routing across our **Dual-Sheet `Phyral (+1) <-> Chiral (-1)` Alice-in-Wonderland Portal** with active local
+    //       `GoldenProcessRunner` (`GoldenQCSPSolver` + Asymmetric Butterfly Wing Warps + Concave Torus Relief) collapses
+    //       same-sheet crossings dramatically!
+    const blossomScrambled = ['B4', 'B0', 'B5', 'B2', 'B1', 'B3'];
+    const blossomTiles = blossomScrambled.map((id) => ({
+        id,
+        name: `Blossom_${id}`,
+        inputs: [{ name: 'in', width: 16 }],
+        outputs: [{ name: 'out', width: 16 }]
+    }));
+    const blossomEdges = [
+        { from: 'B0', to: 'B1', weight: 16 },
+        { from: 'B1', to: 'B2', weight: 16 },
+        { from: 'B2', to: 'B3', weight: 16 },
+        { from: 'B3', to: 'B4', weight: 16 },
+        { from: 'B4', to: 'B5', weight: 16 },
+        // Intersecting adversarial bypass chords!
+        { from: 'B0', to: 'B3', weight: 16 },
+        { from: 'B1', to: 'B4', weight: 16 },
+        { from: 'B2', to: 'B5', weight: 16 }
+    ];
+
+    const chiralRep = detangleTileGraph({ tiles: blossomTiles, edges: blossomEdges });
+    assert.ok(chiralRep.qcspDetangleTelemetry?.invokedLocalQcsp, 'Expected active local GoldenProcessRunner (QCSP) to execute on non-planar crossing blossom!');
+    assert.ok(chiralRep.wireCrossingsAfter > 0, 'Expected non-planar chordal blossom to have unavoidable 1-sheet 1D crossings');
+    assert.ok(
+        chiralRep.twoSheetSameSheetCrossingsAfter < chiralRep.wireCrossingsAfter,
+        `Expected Dual-Sheet Phyral<->Chiral Portal to slash same-sheet crossings (${chiralRep.twoSheetSameSheetCrossingsAfter} < ${chiralRep.wireCrossingsAfter})`
+    );
+    assert.equal(chiralRep.twoSheetSameSheetCrossingsAfter, 0, 'Expected Dual-Sheet Phyral<->Chiral Portal to achieve ZERO same-sheet crossings on 3-chord blossom!');
+    assert.equal(chiralRep.chiralSheets.evenPortalParity, true);
+
+    logPass(
+        'Active Local QCSP + Dual-Sheet Phyral<->Chiral Portal Eliminated 100% of Adversarial Blossom Crossings',
+        `1D crossings: ${chiralRep.wireCrossingsBefore}->${chiralRep.wireCrossingsAfter}, 2-Sheet Portal crossings: ${chiralRep.twoSheetSameSheetCrossingsAfter} (0 collisions!), portalBridges=${chiralRep.portalBridgedEdges}, cutwidth=${chiralRep.cutwidthBefore}->${chiralRep.cutwidthAfter} (single-sheet=${chiralRep.maxSingleSheetCutwidthAfter})`
+    );
+
+    // 6B. Non-Adjacent Chiral Portal Seam Fusion Keeping Intermediate `16x16` Multiplier `100%` SEALED!
+    //     Pipeline `T0_ClampGen -> T1_HeavyMul (intermediate!) -> T2_BypassConsumer` PLUS a direct non-adjacent
+    //     bypass wire `bypass_tok` jumping directly from `T0_ClampGen` to `T2_BypassConsumer` OVER `T1_HeavyMul`!
+    //     - `T0_ClampGen` actually clamps `bypass_tok <= 120`, but its coarse post-contract says `bypass_tok in [0, 255]`.
+    //     - `T2_BypassConsumer` requires `bypass_tok <= 150`.
+    //     - `T1_HeavyMul` sits right in the middle (`T0 -> T1 -> T2`) with `4,800` internal multiplier clauses!
+    //     - Linear 1D CEGAR without Chiral Portal fusion would either miss the non-adjacent `T0 -> T2` seam OR merge
+    //       the entire contiguous range `T0 (+) T1 (+) T2`, blasting `T1_HeavyMul`!
+    //     - Our **Chiral Portal Non-Adjacent Fusion** checks `T0 -> T2` across the portal, detects the spurious `255 > 150`
+    //       clash, fuses **ONLY `T0 (+) T2`** across the portal while leaving intermediate **`T1_HeavyMul` `100%` SEALED (`0` gate emits)**,
+    //       and certifies **`CONFIRMED` (`UNSAT`)**!
+    let intermediateMulBlastedCount = 0;
+
+    const t0Gen = createSealedTile({
+        id: 'T0_ClampGen',
+        name: 'Upstream Clamp & Bypass Token Generator',
+        inputs: [{ name: 'raw_in', width: 8, range: [0n, 255n] }],
+        outputs: [
+            { name: 'stage0_bus', width: 8, range: [0n, 255n] },
+            { name: 'bypass_tok', width: 8, range: [0n, 255n] }
+        ],
+        preContract: { raw_in: [0n, 255n] },
+        postContract: { stage0_bus: [0n, 255n], bypass_tok: [0n, 255n] }, // coarse `255` even though hardware clamps `<= 120`!
+        estimatedInternalCnfClauses: 220,
+        evalBigInt: ({ raw_in }) => ({
+            stage0_bus: raw_in,
+            bypass_tok: raw_in > 120n ? 120n : raw_in
+        }),
+        emitTileGates: (b, inB) => {
+            const x = inB.get('raw_in');
+            const c120 = b.constBits(120n, 8);
+            const le = b.uleBits(x, c120);
+            return {
+                stage0_bus: x,
+                bypass_tok: b.muxBits(le, x, c120)
+            };
+        }
+    });
+
+    const t1HeavyMul = createSealedTile({
+        id: 'T1_HeavyIntermediateMul',
+        name: 'Bypassed Intermediate 12x12 Multiplier Tile',
+        inputs: [
+            { name: 'stage0_bus', width: 8, range: [0n, 255n] },
+            { name: 'coef_k', width: 8, range: [0n, 255n] }
+        ],
+        outputs: [{ name: 'mul_scaled', width: 8, range: [0n, 255n] }],
+        preContract: { stage0_bus: [0n, 255n], coef_k: [0n, 255n] },
+        postContract: { mul_scaled: [0n, 255n] },
+        estimatedInternalCnfClauses: 4800,
+        evalBigInt: ({ stage0_bus, coef_k }) => ({
+            mul_scaled: ((stage0_bus * coef_k) >> 8n) & 0xFFn
+        }),
+        emitTileGates: (b, inB) => {
+            intermediateMulBlastedCount++;
+            return { mul_scaled: b.mulBits(inB.get('stage0_bus'), inB.get('coef_k'), 16).slice(8, 16) };
+        }
+    });
+
+    const t2Consumer = createSealedTile({
+        id: 'T2_BypassConsumer',
+        name: 'Downstream Sink Receiving Both Intermediate Bus & Non-Adjacent Chiral Bypass Chord',
+        inputs: [
+            { name: 'mul_scaled', width: 8, range: [0n, 255n] },
+            { name: 'bypass_tok', width: 8, range: [0n, 150n] }
+        ],
+        outputs: [{ name: 'final_y', width: 8, range: [0n, 255n] }],
+        preContract: { mul_scaled: [0n, 255n], bypass_tok: [0n, 150n] },
+        postContract: { final_y: [0n, 255n] },
+        estimatedInternalCnfClauses: 200,
+        evalBigInt: ({ mul_scaled, bypass_tok }) => ({
+            final_y: (mul_scaled ^ bypass_tok) & 0xFFn
+        }),
+        emitTileGates: (b, inB) => {
+            const m = inB.get('mul_scaled');
+            const tk = inB.get('bypass_tok');
+            return {
+                final_y: Array.from({ length: 8 }, (_, i) => b.gate('xor', [m[i], tk[i]], 'fx'))
+            };
+        }
+    });
+
+    const portalStackRes = await verifyCompositionalTileStack({
+        designName: 'ChiralPortalBypassPipeline',
+        tiles: [t0Gen, t1HeavyMul, t2Consumer],
+        edges: [
+            { from: 'T0_ClampGen', to: 'T1_HeavyIntermediateMul', weight: 8, wires: ['stage0_bus'] },
+            { from: 'T1_HeavyIntermediateMul', to: 'T2_BypassConsumer', weight: 8, wires: ['mul_scaled'] },
+            { from: 'T0_ClampGen', to: 'T2_BypassConsumer', weight: 8, wires: ['bypass_tok'] }
+        ],
+        maxCpuSweepBits: 16 // `T1` (`16` input bits) sweeps cleanly; `T0 (+) T2` (`16` bits: `raw_in:8 + mul_scaled:8`) or CDCL fuses cleanly without `T1`!
+    });
+
+    assert.equal(portalStackRes.verdict, KLEENE3.CONFIRMED);
+    assert.equal(portalStackRes.status, 'UNSAT');
+    assert.equal(intermediateMulBlastedCount, 0, 'Bypassed intermediate T1_HeavyIntermediateMul must NEVER be bit-blasted during Chiral Portal fusion of T0 (+) T2!');
+    assert.ok(portalStackRes.sealedTilesNeverBlasted.includes('T1_HeavyIntermediateMul'));
+    assert.equal(portalStackRes.cegarWidenings.length, 1);
+    assert.deepEqual(portalStackRes.cegarWidenings[0].bypassedSealedTiles, ['T1_HeavyIntermediateMul']);
+    assert.equal(portalStackRes.cegarWidenings[0].resolution, 'SPURIOUS_PORTAL_ABSTRACTION_CLEARED');
+
+    logPass(
+        'Non-Adjacent Chiral Portal Fusion (Fused T0 (+) T2 directly over portal while keeping intermediate T1_HeavyMul 100% SEALED)',
+        `route=${portalStackRes.cegarWidenings[0].chiralPortalRoute}, bypassedSealed=[${portalStackRes.cegarWidenings[0].bypassedSealedTiles.join(',')}], intermediateMulBlasts=${intermediateMulBlastedCount} (${portalStackRes.wallMs} ms)`
+    );
 }
 
 async function main() {
@@ -694,7 +983,7 @@ async function main() {
     assert.ok(device, 'Expected active Dawn WebGPU device');
 
     console.log('================================================================================================');
-    console.log(' SMT UPGRADES: DUAL-PRIME + UNSAT, GRAY-CODE MULTI-HOLE, LAZY SRAM, IC3/PDR, & AUTO DPLL(SIQS)');
+    console.log(' SMT UPGRADES: DUAL-PRIME + UNSAT, GRAY-CODE, LAZY SRAM, IC3/PDR, DPLL(SIQS) & CHIRAL PORTAL QCSP');
     console.log('================================================================================================');
 
     await runSuite1DualPrimeCounterSolutionAndUnsatClosure(device);
@@ -702,9 +991,10 @@ async function main() {
     await runSuite3LazySramMemoryArrayTiles();
     await runSuite4Ic3PdrInductiveLemmaLearningAndGolayCache();
     await runSuite5ProductionAutoClassifierAndBidirectionalDpllSiqs(device);
+    await runSuite6LocalQcspAndChiralPortalDualSheetUnknotting();
 
     const elapsed = (performance.now() - t0).toFixed(1);
-    console.log(`\nALL 5 SMT UPGRADE, AUTO-CLASSIFIER & BIDIRECTIONAL DPLL(SIQS) SUITES PASSED (0 errors in ${elapsed} ms)`);
+    console.log(`\nALL 6 SMT UPGRADE, DPLL(SIQS) & CHIRAL PORTAL QCSP SUITES PASSED (0 errors in ${elapsed} ms)`);
     process.exit(0);
 }
 
