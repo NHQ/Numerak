@@ -8,6 +8,9 @@ import { isProbablePrimeEC } from './GoldenAutoScalingECCCracker.js';
 import {
   evalSemaevS3ModP,
   evalSemaevS4ModP,
+  semaevSplitMultiplicity,
+  oneShotSuperscaleAndIcingLaw,
+  analyzeUniversalSuperscaleAndIcingHorizon,
   tonelliShanksSquareRootModP,
   buildUnwrappedPinholeFactorBase,
   traceCurveSemaevPinholeCascade,
@@ -186,3 +189,44 @@ test('Cracks PURE ZERO-HINT-BIT 28-bit prime-order ECC key from deliberately und
   assert.ok(diagnoses.includes('SCALE_TOO_LOW_AT_LOG_HI_FLOOR'));
   assert.ok(diagnoses.includes('SMOOTH_SUPERCRITICAL_READY'));
 });
+
+test('Universal One-Shot Superscale & Icing Meta-Law promotes icing depth m*(b) = 3 -> 4 -> 5 and one-shots m=4 (2+2 S_8) pure 0-hint key', async () => {
+  assert.equal(semaevSplitMultiplicity(2), 3);
+  assert.equal(semaevSplitMultiplicity(3), 10);
+  assert.equal(semaevSplitMultiplicity(4), 35);
+  assert.equal(semaevSplitMultiplicity(5), 126);
+  assert.equal(semaevSplitMultiplicity(6), 462);
+
+  const horizon = analyzeUniversalSuperscaleAndIcingHorizon([28, 32, 48, 52]);
+  const r28 = horizon.find((r) => r.bits === 28);
+  const r32 = horizon.find((r) => r.bits === 32);
+  const r48 = horizon.find((r) => r.bits === 48);
+  const r52 = horizon.find((r) => r.bits === 52);
+
+  assert.equal(r28.oneShotIcingM, 3);
+  assert.equal(r32.oneShotIcingM, 4);
+  assert.ok(r48.oneShotIcingM >= 5, `Expected m* >= 5 at 48b, got ${r48.oneShotIcingM}`);
+  assert.ok(r48.opsReductionVsM3 > 25.0, `Expected >25x ops reduction at 48b vs fixed m=3, got ${r48.opsReductionVsM3}`);
+  assert.ok(r52.oneShotIcingM >= 5);
+
+  // Verify One-Shot `m = 4` (`2+2` split, `S_8` 8-point relations!) on a pure 0-hint 34-bit prime-order key
+  const { a, b, p, G, Q, secretK } = makePrimeOrderGLVCurve(34);
+  const cracker = new GoldenSemaevCurveSmoothingCrackerWebGPU(null);
+  const res4 = await cracker.crackPureZeroHintKeyGPU({
+    a,
+    b,
+    p,
+    G,
+    Q,
+    generatorOrder: null,
+    allowedDepths: [4],
+    forceCPU: true
+  });
+
+  assert.equal(res4.verified, true);
+  assert.equal(res4.oneShotSuccess, true);
+  assert.equal(res4.finalBlastingDepthM, 4);
+  assert.equal(res4.finalSplit, '2+2 (S_8)');
+  assert.equal(res4.privateKey, secretK);
+});
+

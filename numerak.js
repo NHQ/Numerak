@@ -203,12 +203,16 @@ export {
 export {
     GoldenSemaevCurveSmoothingCrackerWebGPU,
     analyzeCurveSmoothnessAndScaleDeficit,
+    analyzeUniversalSuperscaleAndIcingHorizon,
     buildUnwrappedPinholeFactorBase,
+    canonicalizeMontgomeryPointOrbit,
     canonicalizeUnwrappedPointOrbit,
     computeOptimalSemaevScaleForBits,
     evalSemaevS3ModP,
     evalSemaevS4ModP,
+    oneShotSuperscaleAndIcingLaw,
     semaevS3QuadraticCoeffsModP,
+    semaevSplitMultiplicity,
     solveSparseSemaevLinearSystemModN,
     tonelliShanksSquareRootModP,
     traceCurveSemaevPinholeCascade
