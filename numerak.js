@@ -200,6 +200,19 @@ export {
     fitZeroShotSnapMetaLaw,
     snapToMinimalOpsPolicy
 } from './math/GoldenECCOpsRegressionTrainer.js';
+export {
+    GoldenSemaevCurveSmoothingCrackerWebGPU,
+    analyzeCurveSmoothnessAndScaleDeficit,
+    buildUnwrappedPinholeFactorBase,
+    canonicalizeUnwrappedPointOrbit,
+    computeOptimalSemaevScaleForBits,
+    evalSemaevS3ModP,
+    evalSemaevS4ModP,
+    semaevS3QuadraticCoeffsModP,
+    solveSparseSemaevLinearSystemModN,
+    tonelliShanksSquareRootModP,
+    traceCurveSemaevPinholeCascade
+} from './math/GoldenSemaevCurveSmoothingCracker.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
