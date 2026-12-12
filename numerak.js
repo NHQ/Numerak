@@ -189,6 +189,17 @@ export {
     optimizeGoldenECCModel,
     solveAnomalousCurveSmartLift
 } from './math/GoldenAutoScalingECCCracker.js';
+export {
+    GoldenECCOpsRegressionTrainer,
+    buildTrainingKeyCohort,
+    buildZeroShotSnapFeatures,
+    classifyGeneralizableVsInSituComponents,
+    decodeSmoothQuantizedPolicy,
+    diagnoseOpsGapAtBitScale,
+    fitSmoothQuadraticOpsSurrogate,
+    fitZeroShotSnapMetaLaw,
+    snapToMinimalOpsPolicy
+} from './math/GoldenECCOpsRegressionTrainer.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
