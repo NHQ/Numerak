@@ -13,6 +13,7 @@
 import { parentPort } from 'node:worker_threads';
 import { foVerifyBatchSlice } from './GoldenIntegerLadderKEM.js';
 import { he128EncryptKeygenRowCPU } from './GoldenHE128.js';
+import { heRgswEncryptBitNTT, computeBalancedGadgetDigits } from './GoldenHomomorphicArithmetic.js';
 import { goldenSpongeXof, goldenAeadEncrypt } from './GoldenTransportChannel.js';
 
 parentPort.on('message', (msg) => {
@@ -64,6 +65,30 @@ parentPort.on('message', (msg) => {
       parentPort.postMessage(
         { type: 'ok', jobId, digitIndices, outA, outB },
         [outA.buffer, outB.buffer]
+      );
+      return;
+    }
+
+    if (msg.type === 'bsk_rgsw_slice') {
+      const { jobId, N, sHatSAB, gadgetBits, indices, bits } = msg;
+      const sHat = new Uint32Array(sHatSAB);
+      const skBrView = { N, sHat };
+      const digits = computeBalancedGadgetDigits(gadgetBits);
+      const count = indices.length;
+      const outFlat = new Uint32Array(count * digits * 4 * N);
+      for (let k = 0; k < count; k++) {
+        const rg = heRgswEncryptBitNTT(skBrView, bits[k], gadgetBits);
+        for (let l = 0; l < digits; l++) {
+          const base = (k * digits + l) * 4 * N;
+          outFlat.set(rg.rowAHatA[l], base);
+          outFlat.set(rg.rowAHatB[l], base + N);
+          outFlat.set(rg.rowBHatA[l], base + 2 * N);
+          outFlat.set(rg.rowBHatB[l], base + 3 * N);
+        }
+      }
+      parentPort.postMessage(
+        { type: 'ok', jobId, indices, digits, outFlat },
+        [outFlat.buffer]
       );
       return;
     }

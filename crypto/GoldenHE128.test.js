@@ -38,6 +38,12 @@ import {
   he128GenerateRelinKey,
   he128GenerateRelinKeyRns6,
   he128GenerateGaloisKey,
+  he128GenerateGaloisKeyRns6,
+  he128SimdGaloisElementForStep,
+  he128SimdEncode40961,
+  he128MulPlainCPU,
+  he128EstimateNoiseBits,
+  getHe128WgslShadersForAudit,
   he128EncryptPoly,
   he128DecryptPoly,
   he128Add,
@@ -394,6 +400,123 @@ describe('GoldenHE128: Full 128-Bit+ Post-Quantum Pure-Golden HE & L1-SRAM WebGP
         `4,096x K_7 bPhiAnd: Legacy=${legacyK7Ms.toFixed(1)}ms -> GPU-Resident=${k7Res.totalMs.toFixed(2)}ms (${k7Res.usPerGate.toFixed(2)}us/gate, ${(legacyK7Ms / k7Res.totalMs).toFixed(1)}x speedup!) | ` +
         `Batch-16 BFV Mul: ${res16.totalMs.toFixed(2)}ms (${mulsPerSec16.toFixed(0)} BFV-muls/s = ${(slotsPerSec16 / 1e6).toFixed(2)}M 128b-PQ slots/s) | ` +
         `50x phi-Shift: Eager=${eager50Ms.toFixed(2)}ms -> Lazy=${lazy50Ms.toFixed(3)}ms`
+    );
+  });
+
+  it('verifies Optimizations #7-#10: 59-NTT GPU BFV Square, 2-Dispatch GPU RNS-6 Galois, 3-Limb PlainMul, GoldenHE128GpuArena & Noise Telemetry', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const N = HE128_RING_N;
+    const B = 16;
+    const sk = he128Keygen();
+    const rlk6 = he128GenerateRelinKeyRns6(sk);
+    const g1 = he128SimdGaloisElementForStep(1);
+    const gsk6 = he128GenerateGaloisKeyRns6(sk, g1);
+
+    const gpuNtt = new GoldenRnsNttWebGPU(runtime.device);
+    gpuNtt.uploadRelinKeyRns6(rlk6);
+    gpuNtt.uploadGaloisKeyRns6(gsk6);
+
+    const ctsA = [];
+    const ctsB = [];
+    const plains = [];
+    for (let b = 0; b < B; b++) {
+      const sA = new Uint32Array(N);
+      const sB = new Uint32Array(N);
+      for (let i = 0; i < N; i++) {
+        sA[i] = (b * 17 + i * 7 + 1) % HE128_SIMD_T;
+        sB[i] = (b * 23 + i * 11 + 3) % HE128_SIMD_T;
+      }
+      ctsA.push(he128SimdEncrypt(sk, sA));
+      ctsB.push(he128SimdEncrypt(sk, sB));
+      plains.push(he128SimdEncode40961(sB));
+    }
+
+    // 1. Exact bit-for-bit GPU == CPU parity for Square, Galois RNS-6, and PlainMul
+    const sqRes = await gpuNtt.bfvSquareBatchResidentGPU(ctsA);
+    const galRes = await gpuNtt.applyGaloisBatchResidentGPU(ctsA, g1);
+    const pmRes = await gpuNtt.mulPlainBatchResidentGPU(ctsA, plains);
+
+    const sqCpu0 = he128MulCPU(ctsA[0], ctsA[0], rlk6);
+    const galCpu0 = he128ApplyGalois(ctsA[0], gsk6);
+    const pmCpu0 = he128MulPlainCPU(ctsA[0], plains[0]);
+    for (let l = 0; l < 3; l++) {
+      assert.deepEqual(sqRes.results[0].a[l], sqCpu0.a[l], `Square GPU!=CPU a[${l}]`);
+      assert.deepEqual(sqRes.results[0].b[l], sqCpu0.b[l], `Square GPU!=CPU b[${l}]`);
+      assert.deepEqual(galRes.results[0].a[l], galCpu0.a[l], `Galois GPU!=CPU a[${l}]`);
+      assert.deepEqual(galRes.results[0].b[l], galCpu0.b[l], `Galois GPU!=CPU b[${l}]`);
+      assert.deepEqual(pmRes.results[0].a[l], pmCpu0.a[l], `PlainMul GPU!=CPU a[${l}]`);
+      assert.deepEqual(pmRes.results[0].b[l], pmCpu0.b[l], `PlainMul GPU!=CPU b[${l}]`);
+    }
+
+    // 2. Noise telemetry sanity: fresh (~62b) > galois (~52b) > bfvSquare (~33b) > 0
+    const nbFresh = he128EstimateNoiseBits(sk, ctsA[0], HE128_SIMD_T);
+    const nbGal = he128EstimateNoiseBits(sk, galRes.results[0], HE128_SIMD_T);
+    const nbSq = he128EstimateNoiseBits(sk, sqRes.results[0], HE128_SIMD_T);
+    assert.ok(
+      nbFresh.remainingBits > 55 &&
+        nbGal.remainingBits > 45 &&
+        nbSq.remainingBits > 28 &&
+        nbFresh.remainingBits > nbSq.remainingBits,
+      `Unexpected noise budgets: fresh=${nbFresh.remainingBits}, gal=${nbGal.remainingBits}, sq=${nbSq.remainingBits}`
+    );
+
+    // 3. Pure-GPU Zero-Copy GoldenHE128GpuArena throughput (zero host readback per wave!)
+    const arena = gpuNtt.createArena(64, HE128_SIMD_T);
+    const hA = ctsA.map((c) => arena.uploadCiphertext(c));
+    const hB = ctsB.map((c) => arena.uploadCiphertext(c));
+    const hOut = Array.from({ length: B }, () => arena.allocSlot());
+    const mulTriples = hA.map((a, i) => [a, hB[i], hOut[i]]);
+    const sqPairs = hA.map((a, i) => [a, hOut[i]]);
+    const pmItems = hA.map((a, i) => [a, plains[i], hOut[i]]);
+
+    // Warmup
+    arena.mulBatchSlots(mulTriples);
+    arena.squareBatchSlots(sqPairs);
+    arena.galoisBatchSlots(sqPairs, g1);
+    arena.mulPlainBatchSlots(pmItems);
+    arena.addBatchSlots(mulTriples);
+    await runtime.device.queue.onSubmittedWorkDone();
+
+    const measureGpu = async (fn, iters = 10) => {
+      const t0 = performance.now();
+      for (let i = 0; i < iters; i++) fn();
+      await runtime.device.queue.onSubmittedWorkDone();
+      return (performance.now() - t0) / iters;
+    };
+    const mul16Ms = await measureGpu(() => arena.mulBatchSlots(mulTriples));
+    const sq16Ms = await measureGpu(() => arena.squareBatchSlots(sqPairs));
+    const gal16Ms = await measureGpu(() => arena.galoisBatchSlots(sqPairs, g1));
+    const pm16Ms = await measureGpu(() => arena.mulPlainBatchSlots(pmItems));
+    const add16Ms = await measureGpu(() => arena.addBatchSlots(mulTriples));
+
+    // Verify batched add output bit-exact
+    const addOut0 = await arena.downloadCiphertext(hOut[0]);
+    const addCpu0 = he128Add(ctsA[0], ctsB[0]);
+    for (let l = 0; l < 3; l++) {
+      assert.deepEqual(addOut0.a[l], addCpu0.a[l]);
+      assert.deepEqual(addOut0.b[l], addCpu0.b[l]);
+    }
+
+    // 4. Zero-float WGSL static audit on all 10 GoldenHE128 kernels
+    const shaders = getHe128WgslShadersForAudit();
+    assert.equal(shaders.length, 10);
+    for (const s of shaders) {
+      const stripped = s.code.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      assert.equal(/\b(f16|f32|f64|vec[234]<f\d+>)\b/.test(stripped), false, `Float in ${s.name}`);
+    }
+
+    arena.destroy();
+    gpuNtt.destroy();
+
+    console.log(
+      `  [Opt #7-#10 Arena Pure-GPU (B=16 = 65,536 128b-PQ slots)] ` +
+        `mul16=${mul16Ms.toFixed(2)}ms (${((B * N) / (mul16Ms / 1000) / 1e6).toFixed(1)}M slots/s) | ` +
+        `sq16=${sq16Ms.toFixed(2)}ms (${((B * N) / (sq16Ms / 1000) / 1e6).toFixed(1)}M slots/s) | ` +
+        `gal16=${gal16Ms.toFixed(2)}ms (${((B * N) / (gal16Ms / 1000) / 1e6).toFixed(1)}M slots/s) | ` +
+        `plainMul16=${pm16Ms.toFixed(2)}ms | add16=${add16Ms.toFixed(3)}ms | ` +
+        `noise(fresh=${nbFresh.remainingBits.toFixed(1)}b, sq=${nbSq.remainingBits.toFixed(1)}b)`
     );
   });
 });
