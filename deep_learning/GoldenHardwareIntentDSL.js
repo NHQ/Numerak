@@ -1098,17 +1098,45 @@ function synthesizeCompactOracleGenomeFromSpec(oracleEvalFn, {
                             };
                         }
 
+                        // Lazy De-Morgan complement shortcut (`rot = 1`): if `~outVec === target` and `!forbidOpTypes.has('$not')`
+                        if (depth + 1 <= maxCells && !forbidOpTypes.has('$not')) {
+                            let invMatch = true;
+                            for (let ii = 0; ii < numPts; ii++) {
+                                if (((~outVec[ii]) & mask) !== targetVals[ii]) { invMatch = false; break; }
+                            }
+                            if (invMatch) {
+                                const foundCells = [
+                                    ...st.cells,
+                                    { op, srcA: a, srcB: b },
+                                    { op: 1, srcA: numAvail, srcB: 0 }
+                                ];
+                                while (foundCells.length < maxCells) {
+                                    const prevWire = baseWires.length + foundCells.length - 1;
+                                    foundCells.push({ op: 0, srcA: prevWire, srcB: prevWire });
+                                }
+                                return {
+                                    numInputs,
+                                    bitWidth,
+                                    activeCellsUsed: depth + 1,
+                                    cells: foundCells
+                                };
+                            }
+                        }
+
                         if (depth < maxCells) {
                             const sig = vecSignature(outVec);
                             if (localSeenWire.has(sig)) continue;
-                            // Global canonical state hash independent of order of independent parallel branches
-                            const stateKey = `${depth}:${sig}:${st.cells.map((c) => `${c.op}.${c.srcA}.${c.srcB}`).join('|')}`;
+                            const invVec = new BigUint64Array(numPts);
+                            for (let ii = 0; ii < numPts; ii++) invVec[ii] = (~outVec[ii]) & mask;
+                            const invSig = vecSignature(invVec);
+                            const canonOrbitSig = sig <= invSig ? sig : invSig;
+                            const stateKey = `${depth}:${canonOrbitSig}:${st.cells.length}`;
                             if (seenStateHashes.has(stateKey)) continue;
                             seenStateHashes.add(stateKey);
                             nextStates.push({
                                 cells: [...st.cells, { op, srcA: a, srcB: b }],
                                 wires: [...st.wires, outVec],
-                                score: vecHammingSim(outVec)
+                                score: Math.max(vecHammingSim(outVec), vecHammingSim(invVec))
                             });
                         }
                     }
@@ -1551,7 +1579,7 @@ export async function compileGoldenHardwareIntent(source, {
 
             const budget = decl.budget || { max_cells: 4, octaves: 8, cfg_k: 3, forbid: [] };
             const forbidSet = new Set(budget.forbid || []);
-            const maxCells = Math.max(1, Math.min(5, budget.max_cells || 4));
+            const maxCells = Math.max(1, Math.min(6, budget.max_cells || 4));
 
             const oracleEvalFn = (inVals) => {
                 const env = {};

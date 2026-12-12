@@ -255,7 +255,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
             const opSpec = DIFFUSION_YOSYS_CELL_PALETTE[c.op];
 
             if (opSpec.type === '$pos' || opSpec.type === '$not') {
-                cells[`$${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
+                cells[`${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
                     hide_name: 0,
                     type: opSpec.type,
                     parameters: {
@@ -268,7 +268,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
                     connections: { A: aBits, Y: outBits }
                 };
             } else if (['$and', '$or', '$xor', '$add', '$sub'].includes(opSpec.type)) {
-                cells[`$${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
+                cells[`${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
                     hide_name: 0,
                     type: opSpec.type,
                     parameters: {
@@ -284,7 +284,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
                 };
             } else if (opSpec.type === '$lt' || opSpec.type === '$eq') {
                 const cmpBit = allocBits(1);
-                cells[`$${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
+                cells[`${tagPrefix}$cell_${s}_${opSpec.type.slice(1)}`] = {
                     hide_name: 0,
                     type: opSpec.type,
                     parameters: {
@@ -300,7 +300,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
                 };
                 // Zero-extend 1-bit comparison result to W-bit word `[cmpBit[0], "0", ..., "0"]`
                 const zext = [cmpBit[0], ...Array(Math.max(0, W - 1)).fill('0')];
-                cells[`$${tagPrefix}$cell_${s}_zext`] = {
+                cells[`${tagPrefix}$cell_${s}_zext`] = {
                     hide_name: 1,
                     type: '$pos',
                     parameters: {
@@ -315,7 +315,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
             } else if (opSpec.type === '$mux2') {
                 // Saturating clamp `min(A, B)` lowered to word-level `$lt(A, B)` + `$mux(B, A, S)`!
                 const ltBit = allocBits(1);
-                cells[`$${tagPrefix}$cell_${s}_clamp_lt`] = {
+                cells[`${tagPrefix}$cell_${s}_clamp_lt`] = {
                     hide_name: 0,
                     type: '$lt',
                     parameters: {
@@ -329,7 +329,7 @@ export function compileCircuitGenomeToYosysJson(genome, {
                     port_directions: { A: 'input', B: 'input', Y: 'output' },
                     connections: { A: aBits, B: bBits, Y: ltBit }
                 };
-                cells[`$${tagPrefix}$cell_${s}_clamp_mux`] = {
+                cells[`${tagPrefix}$cell_${s}_clamp_mux`] = {
                     hide_name: 0,
                     type: '$mux',
                     parameters: { WIDTH: encodeYosysParamBinary(W, 32) },
@@ -619,10 +619,14 @@ export function buildCircuitDiffusionTransformerTopology(numInputs, numCells) {
     const maxVocab = Math.max(NUM_DIFFUSION_OPS, maxAvailableSourceForSlot(numInputs, S - 1));
     const tokenNodes = 3 * S;
     const seqLen = Math.max(16, tokenNodes + 4);
-    if (64 + tokenNodes * maxVocab >= 198 || 200 + tokenNodes >= 256) {
-        throw new RangeError(
-            `Circuit size (numInputs=${numInputs}, numCells=${S}, maxVocab=${maxVocab}) exceeds 256-token single-window namespace`
-        );
+    const extended6CellNamespace = (64 + tokenNodes * maxVocab >= 198);
+
+    if (extended6CellNamespace) {
+        if (32 + tokenNodes * maxVocab >= 236 || 237 + tokenNodes > 256) {
+            throw new RangeError(
+                `Circuit size (numInputs=${numInputs}, numCells=${S}, maxVocab=${maxVocab}) exceeds 256-token single-window namespace`
+            );
+        }
     }
 
     return {
@@ -632,13 +636,14 @@ export function buildCircuitDiffusionTransformerTopology(numInputs, numCells) {
         maxVocab,
         seqLen,
         vocabSize: 256,
-        numClasses: Math.max(12, maxVocab)
+        numClasses: Math.max(12, maxVocab),
+        extended6CellNamespace
     };
 }
 
 /**
  * Encodes a noisy circuit state `(noisyGenome, octaveT, focusSiteIdx, specId, specGolay24)` into a
- * discrete 16-token `Uint32Array(seqLen)` + `mask8Words` legal DAG domain mask for `GoldenCausalTransformerWebGPU`!
+ * discrete `Uint32Array(seqLen)` + `mask8Words` legal DAG domain mask for `GoldenCausalTransformerWebGPU`!
  */
 export function encodeDiffusedCircuitSample({
     topology,
@@ -650,26 +655,40 @@ export function encodeDiffusedCircuitSample({
     specGolay24 = 0,
     unconditional = false
 }) {
-    const { numInputs, numCells: S, tokenNodes, maxVocab, seqLen } = topology;
+    const { numInputs, numCells: S, maxVocab, seqLen, extended6CellNamespace } = topology;
     const tokens = new Uint32Array(seqLen);
-    tokens.fill(198); // neutral pad token for any slack positions
 
-    tokens[0] = unconditional ? 0 : (1 + ((specId - 1) % 15));
-    tokens[1] = unconditional ? 16 : (17 + (((specGolay24 >>> 7) ^ (specGolay24 & 0x1F)) % 31));
-    tokens[2] = 48 + (Math.max(1, octaveT) & 15);
-
-    for (let s = 0; s < S; s++) {
-        const cell = noisyGenome.cells[s];
-        const vals = [cell.op, cell.srcA, cell.srcB];
-        for (let r = 0; r < 3; r++) {
-            const u = s * 3 + r;
-            const clampedVal = Math.max(0, Math.min(maxVocab - 1, vals[r] | 0));
-            tokens[3 + u] = 64 + u * maxVocab + clampedVal;
+    if (!extended6CellNamespace) {
+        tokens.fill(198);
+        tokens[0] = unconditional ? 0 : (1 + ((specId - 1) % 15));
+        tokens[1] = unconditional ? 16 : (17 + (((specGolay24 >>> 7) ^ (specGolay24 & 0x1F)) % 31));
+        tokens[2] = 48 + (Math.max(1, octaveT) & 15);
+        for (let s = 0; s < S; s++) {
+            const cell = noisyGenome.cells[s];
+            const vals = [cell.op, cell.srcA, cell.srcB];
+            for (let r = 0; r < 3; r++) {
+                const u = s * 3 + r;
+                const clampedVal = Math.max(0, Math.min(maxVocab - 1, vals[r] | 0));
+                tokens[3 + u] = 64 + u * maxVocab + clampedVal;
+            }
         }
+        tokens[seqLen - 1] = 200 + focusSiteIdx;
+    } else {
+        tokens.fill(236);
+        tokens[0] = unconditional ? 0 : (1 + ((specId - 1) % 7));
+        tokens[1] = unconditional ? 8 : (9 + (((specGolay24 >>> 7) ^ (specGolay24 & 0x1F)) % 15));
+        tokens[2] = 24 + ((Math.max(1, Math.min(8, octaveT)) - 1) & 7);
+        for (let s = 0; s < S; s++) {
+            const cell = noisyGenome.cells[s];
+            const vals = [cell.op, cell.srcA, cell.srcB];
+            for (let r = 0; r < 3; r++) {
+                const u = s * 3 + r;
+                const clampedVal = Math.max(0, Math.min(maxVocab - 1, vals[r] | 0));
+                tokens[3 + u] = 32 + u * maxVocab + clampedVal;
+            }
+        }
+        tokens[seqLen - 1] = 237 + focusSiteIdx;
     }
-
-    // Final causal position holds the focused denoising site query (`200 + focusSiteIdx`)
-    tokens[seqLen - 1] = 200 + focusSiteIdx;
 
     const focusSlot = Math.floor(focusSiteIdx / 3);
     const focusRole = focusSiteIdx % 3;
