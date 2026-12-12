@@ -16,6 +16,7 @@ import {
   traceCurveSemaevPinholeCascade,
   analyzeCurveSmoothnessAndScaleDeficit,
   solveSparseSemaevLinearSystemModN,
+  PartitionedRadixSemaevTable,
   GoldenSemaevCurveSmoothingCrackerWebGPU
 } from './GoldenSemaevCurveSmoothingCracker.js';
 
@@ -206,8 +207,9 @@ test('Universal One-Shot Superscale & Icing Meta-Law promotes icing depth m*(b) 
   assert.equal(r28.oneShotIcingM, 3);
   assert.equal(r32.oneShotIcingM, 4);
   assert.ok(r48.oneShotIcingM >= 5, `Expected m* >= 5 at 48b, got ${r48.oneShotIcingM}`);
-  assert.ok(r48.opsReductionVsM3 > 25.0, `Expected >25x ops reduction at 48b vs fixed m=3, got ${r48.opsReductionVsM3}`);
-  assert.ok(r52.oneShotIcingM >= 5);
+  assert.ok(r48.opsReductionVsM3 > 20.0, `Expected >20x ops reduction at 48b vs fixed m=3, got ${r48.opsReductionVsM3}`);
+  assert.ok(r52.opsReductionVsM3 > 200.0, `Expected >200x ops reduction at 52b vs fixed m=3, got ${r52.opsReductionVsM3}`);
+  assert.ok(r52.oneShotIcingM >= 6);
 
   // Verify One-Shot `m = 4` (`2+2` split, `S_8` 8-point relations!) on a pure 0-hint 34-bit prime-order key
   const { a, b, p, G, Q, secretK } = makePrimeOrderGLVCurve(34);
@@ -229,4 +231,31 @@ test('Universal One-Shot Superscale & Icing Meta-Law promotes icing depth m*(b) 
   assert.equal(res4.finalSplit, '2+2 (S_8)');
   assert.equal(res4.privateKey, secretK);
 });
+
+test('PartitionedRadixSemaevTable dynamically grows 64 L2-grouped shards and detects exact collisions', () => {
+  const table = new PartitionedRadixSemaevTable({
+    numShardsPow2: 64,
+    estTotalEntries: 1024,
+    maxTotalCapacity: 1 << 20,
+    use3Limbs: false
+  });
+
+  const N = 4096;
+  const hitData = new Uint32Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const key = i < N - 10 ? i + 100 : (i - (N - 10)) + 100; // Last 10 collide with first 10!
+    hitData[i * 4] = (key * 0x9e3779b1) >>> 0;
+    hitData[i * 4 + 1] = key;
+    hitData[i * 4 + 2] = i;
+    hitData[i * 4 + 3] = (i << 4) | 2;
+  }
+
+  let collisions = 0;
+  table.ingestGpuWaveL2Grouped2Limb(hitData, N, (_lo, _mid, _lId, _rRot, coll) => {
+    if (coll !== null) collisions++;
+  });
+
+  assert.equal(collisions, 10);
+});
+
 

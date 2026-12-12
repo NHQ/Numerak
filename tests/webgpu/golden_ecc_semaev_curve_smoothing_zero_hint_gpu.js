@@ -70,7 +70,9 @@ async function main() {
   const device = runtime.device;
   console.log('======================================================================================================');
   console.log(' EXTREME METAL WEBGPU: UNIVERSAL ONE-SHOT SUPERSCALE & ICING ON PURE ZERO-HINT-BIT ECC KEYS');
-  console.log(` Backend: ${device ? 'Apple Metal WebGPU (B=8 L1-SRAM + 2D 512-Strip Broadcast + 2-Slot Ping-Pong)' : 'CPU Fallback'}`);
+  console.log(
+    ` Backend: ${device ? 'Apple Metal WebGPU (B=32 L1-SRAM + On-GPU VRAM Split Builder + 64-Shard 134M L2 Radix)' : 'CPU Fallback'}`
+  );
   console.log('======================================================================================================\n');
 
   const cracker = new GoldenSemaevCurveSmoothingCrackerWebGPU(device);
@@ -79,7 +81,7 @@ async function main() {
   // PART 0: Universal Smooth Scaling Meta-Law Horizon (`m*(b) = 3 -> 4 -> 5 -> 6 -> 7 -> 8`)
   // ------------------------------------------------------------------------------------------
   console.log('--- [PART 0] Universal One-Shot Superscale & Icing Meta-Law (28b -> 60b) ---');
-  const horizon = analyzeUniversalSuperscaleAndIcingHorizon([28, 32, 36, 40, 44, 48, 50, 52, 54, 56, 60]);
+  const horizon = analyzeUniversalSuperscaleAndIcingHorizon([28, 32, 36, 40, 44, 48, 50, 52, 54, 56, 58, 60]);
   console.log(
     'Bits | Icing Split  | H_B*(logHi) | K*(1Shot) | K(Fixed m3) | Mask d* | Cap%  | 1-Shot Ops  | Ops Gain vs m=3 | Slope(nats/b)'
   );
@@ -135,15 +137,15 @@ async function main() {
   );
 
   // ------------------------------------------------------------------------------------------
-  // EXPERIMENT 2: LIVE ONE-SHOT SUPERSCALE & ICING LADDER (`28b -> 54b` PURE ZERO-HINT ECC!)
+  // EXPERIMENT 2: LIVE ONE-SHOT SUPERSCALE & ICING LADDER (`28b -> 56b` PURE ZERO-HINT ECC!)
   // ------------------------------------------------------------------------------------------
-  const skip52 = process.argv.includes('--quick');
-  const include54 = process.argv.includes('--54b');
-  const ladderBits = skip52
+  const isQuick = process.argv.includes('--quick');
+  const include56 = process.argv.includes('--56b');
+  const ladderBits = isQuick
     ? [28, 32, 36, 40, 44, 46, 48]
-    : include54
-      ? [28, 32, 36, 40, 44, 46, 48, 50, 52, 54]
-      : [28, 32, 36, 40, 44, 46, 48, 50, 52];
+    : include56
+      ? [28, 32, 36, 40, 44, 46, 48, 50, 52, 54, 56]
+      : [28, 32, 36, 40, 44, 46, 48, 50, 52, 54];
 
   console.log('--- [EXPERIMENT 2] Live One-Shot Superscale & Icing Ladder (100% Pure 0-Hint Prime-Order ECC) ---');
   console.log(
