@@ -258,4 +258,63 @@ test('PartitionedRadixSemaevTable dynamically grows 64 L2-grouped shards and det
   assert.equal(collisions, 10);
 });
 
+test('Wide Macro-Hole Ice-Sheet Meta-Law correlates Superscale H_sheet* linearly with bitscale (R^2 = 1.0) and eliminates ops mushrooming', async () => {
+  const {
+    oneShotWideIceSheetLaw,
+    compareNarrowVsWideIceSheetHorizon
+  } = await import('./GoldenSemaevCurveSmoothingCracker.js');
+
+  const cmp = compareNarrowVsWideIceSheetHorizon([28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68]);
+  assert.ok(
+    cmp.narrowSuperscaleBitCorrelationR2 < 0.35,
+    `Expected narrow factor-base superscale R^2 < 0.35, got ${cmp.narrowSuperscaleBitCorrelationR2}`
+  );
+  assert.ok(
+    cmp.wideSuperscaleBitCorrelationR2 >= 0.9999,
+    `Expected wide ice-sheet superscale R^2 >= 0.9999, got ${cmp.wideSuperscaleBitCorrelationR2}`
+  );
+
+  // Verify monotonic growth of Macro-Hole Basin Area ("ice bigger holes") AND Frozen Hole Count ("wider ice sheet")
+  for (let i = 1; i < cmp.rows.length; i++) {
+    assert.ok(cmp.rows[i].wideSuperscaleLogHi > cmp.rows[i - 1].wideSuperscaleLogHi);
+    assert.ok(cmp.rows[i].wideMacroHoleAreaPts > cmp.rows[i - 1].wideMacroHoleAreaPts);
+    assert.ok(cmp.rows[i].wideFrozenHoles > cmp.rows[i - 1].wideFrozenHoles);
+  }
+
+  const r56 = cmp.rows.find((r) => r.bits === 56);
+  const r60 = cmp.rows.find((r) => r.bits === 60);
+  assert.ok(r56.opsAntiMushroomFactor > 140.0, `Expected >140x ops reduction at 56b, got ${r56.opsAntiMushroomFactor}`);
+  assert.ok(r60.opsAntiMushroomFactor > 450.0, `Expected >450x ops reduction at 60b, got ${r60.opsAntiMushroomFactor}`);
+
+  const w64 = oneShotWideIceSheetLaw(64);
+  assert.equal(w64.limbCount, 3);
+  assert.equal(w64.batchSize, 7);
+});
+
+test('Wide Macro-Hole Ice-Sheet Crystallizer one-shots pure 0-hint 32-bit GLV6 (F=6) key with blind order discovery', async () => {
+  const { a, b, p, l, G, Q, secretK } = makePrimeOrderGLVCurve(32);
+  const cracker = new GoldenSemaevCurveSmoothingCrackerWebGPU(null);
+
+  const res = await cracker.crackPureZeroHintKeyGPU({
+    a,
+    b,
+    p,
+    G,
+    Q,
+    generatorOrder: null,
+    forceCPU: true
+  });
+
+  assert.equal(res.verified, true);
+  assert.equal(res.oneShotSuccess, true);
+  assert.equal(res.icingMode, 'wide_macro_ice_sheet');
+  assert.equal(res.hintBitsUsed, 0);
+  assert.equal(res.symmetryFold, 6);
+  assert.equal(res.discoveredOrder, l);
+  assert.equal(res.privateKey, secretK);
+  assert.ok(res.macroHoleAreaPts >= 24);
+  assert.ok(res.frozenMacroHoles >= 1);
+});
+
+
 

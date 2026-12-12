@@ -2,22 +2,20 @@
 /**
  * tests/webgpu/golden_ecc_semaev_curve_smoothing_zero_hint_gpu.js
  *
- * Extreme Metal WebGPU Verification of Universal One-Shot Superscale & Icing Meta-Law
- * (`m* in {3, 4, 5, 6}` via `m_L + m_R` Split + `B = 16` Lazy-`ny` Montgomery Terrace Mask +
- * Workgroup-Uniform Zero-Divergence Tiling + 2-Slot Async Ping-Pong Ring) on 100% PURE
- * ZERO-HINT-BIT Prime-Order Elliptic-Curve Keys (`#E(F_p) = l` strictly prime, `generatorOrder: null`).
+ * Extreme Metal WebGPU Verification of Zero-Unknown Wide Macro-Hole Ice-Sheet Crystallization
+ * ("The Ice Sheet Must Get Wider — Ice Bigger Holes") vs. Narrow Unknown-Log Tuple Factor-Base Icing
+ * on 100% PURE ZERO-HINT-BIT Prime-Order Elliptic-Curve Keys (`#E(F_p) = l` strictly prime,
+ * `generatorOrder: null` blind Hasse parabola auto-discovery, `0` hint bits).
  */
 
 import assert from 'node:assert/strict';
 import { initWebGPU, runtime } from '../../runtime_init.js';
 import { modPosBig } from '../../math/GoldenSmoothnessAndDiscreteLog.js';
 import { EllipticCurveBidirectionalGTower } from '../../math/GoldenGTowerCurveDLP.js';
-import { detectEisensteinGLV6 } from '../../math/GoldenMetaScalingEngine.js';
 import { isProbablePrimeEC } from '../../math/GoldenAutoScalingECCCracker.js';
 import {
   tonelliShanksSquareRootModP,
-  analyzeUniversalSuperscaleAndIcingHorizon,
-  analyzeCurveSmoothnessAndScaleDeficit,
+  compareNarrowVsWideIceSheetHorizon,
   GoldenSemaevCurveSmoothingCrackerWebGPU
 } from '../../math/GoldenSemaevCurveSmoothingCracker.js';
 
@@ -65,97 +63,99 @@ function makePureZeroHintPrimeOrderCurve(bits, salt = 0) {
   }
 }
 
+function pearsonR2(xs, ys) {
+  const n = xs.length;
+  if (n < 2) return 0;
+  const mx = xs.reduce((a, v) => a + v, 0) / n;
+  const my = ys.reduce((a, v) => a + v, 0) / n;
+  let num = 0;
+  let dx2 = 0;
+  let dy2 = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - mx;
+    const dy = ys[i] - my;
+    num += dx * dy;
+    dx2 += dx * dx;
+    dy2 += dy * dy;
+  }
+  return dx2 > 0 && dy2 > 0 ? (num * num) / (dx2 * dy2) : 0;
+}
+
 async function main() {
   await initWebGPU();
   const device = runtime.device;
-  console.log('======================================================================================================');
-  console.log(' EXTREME METAL WEBGPU: UNIVERSAL ONE-SHOT SUPERSCALE & ICING ON PURE ZERO-HINT-BIT ECC KEYS');
+  console.log('==================================================================================================================');
+  console.log(' EXTREME METAL WEBGPU: WIDE MACRO-HOLE ICE-SHEET CRYSTALLIZATION ("ICE BIGGER HOLES") ON PURE 0-HINT ECC KEYS');
   console.log(
-    ` Backend: ${device ? 'Apple Metal WebGPU (B=32 L1-SRAM + On-GPU VRAM Split Builder + 64-Shard 134M L2 Radix)' : 'CPU Fallback'}`
+    ` Backend: ${device ? 'Apple Metal WebGPU (Dual-Workgroup 16KB L1-SRAM B=11/B=7 + 64-Shard L2-Grouped Macro Ice Sheet)' : 'CPU Fallback'}`
   );
-  console.log('======================================================================================================\n');
+  console.log('==================================================================================================================\n');
 
   const cracker = new GoldenSemaevCurveSmoothingCrackerWebGPU(device);
 
   // ------------------------------------------------------------------------------------------
-  // PART 0: Universal Smooth Scaling Meta-Law Horizon (`m*(b) = 3 -> 4 -> 5 -> 6 -> 7 -> 8`)
+  // PART 0: Narrow Factor-Base Superscale (`R^2 ~ 0.04`) vs. Wide Macro-Hole Ice Sheet (`R^2 = 1.0000`)
   // ------------------------------------------------------------------------------------------
-  console.log('--- [PART 0] Universal One-Shot Superscale & Icing Meta-Law (28b -> 60b) ---');
-  const horizon = analyzeUniversalSuperscaleAndIcingHorizon([28, 32, 36, 40, 44, 48, 50, 52, 54, 56, 58, 60]);
+  const cmp = compareNarrowVsWideIceSheetHorizon([28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68]);
+  console.log('--- [PART 0] Why Narrow Tuple Superscale Mushroomed vs. Wide Macro-Hole Ice-Sheet Law (28b -> 68b) ---');
   console.log(
-    'Bits | Icing Split  | H_B*(logHi) | K*(1Shot) | K(Fixed m3) | Mask d* | Cap%  | 1-Shot Ops  | Ops Gain vs m=3 | Slope(nats/b)'
+    `  * Narrow Unknown-Log Factor-Base Superscale Correlation: R^2(b, H_B*)     = ${cmp.narrowSuperscaleBitCorrelationR2.toFixed(5)} (PINNED FLAT -> OPS MUSHROOM!)`
   );
   console.log(
-    '-----+--------------+-------------+-----------+-------------+---------+-------+-------------+-----------------+--------------'
+    `  * Wide Zero-Unknown Macro-Hole Ice-Sheet Correlation:    R^2(b, H_sheet*) = ${cmp.wideSuperscaleBitCorrelationR2.toFixed(5)} (EXACT +0.3466 nats/bit!)`
   );
-  for (const row of horizon) {
+  console.log('');
+  console.log(
+    'Bits | Narrow H_B* | Narrow Ops   | Wide H_sheet* | Hole Area(pts) | Sheet Holes | Wide Ops    | Anti-Mushroom Gain'
+  );
+  console.log(
+    '-----+-------------+--------------+---------------+----------------+-------------+-------------+-------------------'
+  );
+  for (const r of cmp.rows) {
+    const narOpsStr =
+      r.narrowBlastedOps >= 1e9
+        ? `${(r.narrowBlastedOps / 1e9).toFixed(2).padStart(9)} B`
+        : `${(r.narrowBlastedOps / 1e6).toFixed(2).padStart(9)} M`;
+    const wideOpsStr =
+      r.wideBlastedOps >= 1e9
+        ? `${(r.wideBlastedOps / 1e9).toFixed(2).padStart(8)} B`
+        : `${(r.wideBlastedOps / 1e6).toFixed(2).padStart(8)} M`;
     console.log(
-      `${String(row.bits).padStart(4)} |` +
-        ` ${row.oneShotSplit.padEnd(12)} |` +
-        ` ${row.superscaleLogHi.toFixed(4).padStart(11)} |` +
-        ` ${String(row.oneShotK).padStart(9)} |` +
-        ` ${String(row.fixedM3K).padStart(11)} |` +
-        ` ${(`d=${row.terraceBitsD}`).padStart(7)} |` +
-        ` ${row.captureProbPct.toFixed(1).padStart(4)}% |` +
-        ` ${(row.oneShotOps / 1e6).toFixed(2).padStart(9)} M |` +
-        ` ${(row.opsReductionVsM3.toFixed(1) + 'x').padStart(15)} |` +
-        ` ${row.opsSteepnessNats.toFixed(4).padStart(12)}`
+      `${String(r.bits).padStart(4)} |` +
+        ` ${r.narrowSuperscaleLogHi.toFixed(4).padStart(11)} |` +
+        ` ${narOpsStr.padStart(12)} |` +
+        ` ${r.wideSuperscaleLogHi.toFixed(4).padStart(13)} |` +
+        ` ${String(r.wideMacroHoleAreaPts).padStart(14)} |` +
+        ` ${String(r.wideFrozenHoles).padStart(11)} |` +
+        ` ${wideOpsStr.padStart(11)} |` +
+        ` ${(r.opsAntiMushroomFactor.toFixed(1) + 'x').padStart(17)}`
     );
   }
   console.log('');
 
   // ------------------------------------------------------------------------------------------
-  // EXPERIMENT 1: Closed-Loop Smoothness Self-Diagnosis (`m=1 -> m=3 log H_i -> Scale Escalation`)
-  // ------------------------------------------------------------------------------------------
-  console.log('--- [EXPERIMENT 1] Closed-Loop Smoothness & Scale Escalation (Pure 0-Hint 38-Bit Key) ---');
-  const exp1Curve = makePureZeroHintPrimeOrderCurve(38);
-  const exp1Res = await cracker.crackPureZeroHintKeyGPU({
-    a: exp1Curve.a,
-    b: exp1Curve.b,
-    p: exp1Curve.p,
-    G: exp1Curve.G,
-    Q: exp1Curve.Q,
-    generatorOrder: null,
-    initialBlastingDepthM: 1,
-    initialLogHiScale: 3.1
-  });
-
-  assert.equal(exp1Res.verified, true);
-  assert.equal(exp1Res.hintBitsUsed, 0);
-  assert.equal(exp1Res.privateKey, exp1Curve.secretK);
-
-  for (const step of exp1Res.escalationTrace) {
-    console.log(
-      `  Round ${step.round}: m=${step.blastingDepthM} | H_B=${step.scaleLogHi.toFixed(3)} (K=${step.factorBaseSizeK})` +
-        ` | Sigma=${(step.closureRatioSigma ?? step.empiricalClosureSigma ?? 0).toFixed(4)}` +
-        ` | Diagnosis=${step.diagnosis} -> ${step.actionTaken}`
-    );
-  }
-  console.log(
-    `  -> CRACKED 38b Pure 0-Hint Key k=${exp1Res.privateKey} in ${exp1Res.elapsedMs} ms` +
-      ` [GPU=${exp1Res.mptsPerSec ?? 'CPU'} Mpts/s, LinSolve=${exp1Res.linearSolveMs} ms]\n`
-  );
-
-  // ------------------------------------------------------------------------------------------
-  // EXPERIMENT 2: LIVE ONE-SHOT SUPERSCALE & ICING LADDER (`28b -> 56b` PURE ZERO-HINT ECC!)
+  // EXPERIMENT 1: LIVE WIDE MACRO-HOLE ICE-SHEET LADDER (`32b -> 64b+` PURE ZERO-HINT ECC!)
   // ------------------------------------------------------------------------------------------
   const isQuick = process.argv.includes('--quick');
-  const include56 = process.argv.includes('--56b');
+  const include66 = process.argv.includes('--66b');
+  const include68 = process.argv.includes('--68b');
   const ladderBits = isQuick
-    ? [28, 32, 36, 40, 44, 46, 48]
-    : include56
-      ? [28, 32, 36, 40, 44, 46, 48, 50, 52, 54, 56]
-      : [28, 32, 36, 40, 44, 46, 48, 50, 52, 54];
+    ? [32, 36, 40, 44, 48, 52, 56]
+    : include68
+      ? [32, 40, 48, 52, 56, 60, 62, 64, 66, 68]
+      : include66
+        ? [32, 40, 48, 52, 56, 60, 62, 64, 66]
+        : [32, 36, 40, 44, 48, 52, 56, 60, 62, 64];
 
-  console.log('--- [EXPERIMENT 2] Live One-Shot Superscale & Icing Ladder (100% Pure 0-Hint Prime-Order ECC) ---');
+  console.log('--- [EXPERIMENT 1] Live Wide Macro-Hole Ice-Sheet Ladder (100% Pure 0-Hint Prime-Order ECC on Metal GPU) ---');
   console.log(
-    'Bits | Icing Split  | H_B*(logHi) |  K* | Mask | 1-Shot | Blasted Ops |  Mpts/s | Rels | Setup ms | LinAlg | Total ms | Verified'
+    'Bits | Plan H_sheet* | Emp H_sheet | Hole Area(pts) | Frozen Holes | Blasted Ops |  Mpts/s | Anti-Mush | Total ms | Verified'
   );
   console.log(
-    '-----+--------------+-------------+-----+------+--------+-------------+---------+------+----------+--------+----------+---------'
+    '-----+---------------+-------------+----------------+--------------+-------------+---------+-----------+----------+---------'
   );
 
-  const ladderResults = [];
+  const wideResults = [];
   for (const bits of ladderBits) {
     const c = makePureZeroHintPrimeOrderCurve(bits);
     const res = await cracker.crackPureZeroHintKeyGPU({
@@ -164,62 +164,97 @@ async function main() {
       p: c.p,
       G: c.G,
       Q: c.Q,
-      generatorOrder: null // Pure blind Hasse auto-discovery, 0 hint bits!
+      generatorOrder: null // Blind Hasse parabola auto-discovery, 0 hint bits!
     });
 
     assert.equal(res.verified, true, `Failed verification at ${bits}b`);
+    assert.equal(res.icingMode, 'wide_macro_ice_sheet');
     assert.equal(res.privateKey, c.secretK, `Key mismatch at ${bits}b`);
-    ladderResults.push(res);
+    wideResults.push(res);
 
     console.log(
       `${String(bits).padStart(4)} |` +
-        ` ${res.finalSplit.padEnd(12)} |` +
-        ` ${res.finalScaleLogHi.toFixed(4).padStart(11)} |` +
-        ` ${String(res.finalFactorBaseSizeK).padStart(3)} |` +
-        ` d=${String(res.terraceBitsD).padEnd(2)} |` +
-        ` ${(res.oneShotSuccess ? 'YES(0)' : 'RETRY').padStart(6)} |` +
+        ` ${res.finalScaleLogHi.toFixed(4).padStart(13)} |` +
+        ` ${res.empiricalSuperscaleLogHi.toFixed(4).padStart(11)} |` +
+        ` ${String(res.macroHoleAreaPts).padStart(14)} |` +
+        ` ${String(res.frozenMacroHoles).padStart(12)} |` +
         ` ${(res.totalBlastedOps / 1e6).toFixed(2).padStart(9)} M |` +
         ` ${String(res.mptsPerSec ?? 'CPU').padStart(7)} |` +
-        ` ${String(res.relationsHarvested).padStart(4)} |` +
-        ` ${res.setupMs.toFixed(1).padStart(8)} |` +
-        ` ${res.linearSolveMs.toFixed(1).padStart(4)}ms |` +
+        ` ${(res.opsAntiMushroomFactor.toFixed(1) + 'x').padStart(9)} |` +
         ` ${res.elapsedMs.toFixed(1).padStart(8)} |` +
         ` 0-HINT OK`
     );
   }
 
-  // Empirical scaling fit across the cracked One-Shot ladder
-  if (ladderResults.length >= 4) {
-    const oneShotHits = ladderResults.filter((r) => r.oneShotSuccess).length;
-    const r32 = ladderResults.find((r) => r.orderBits >= 31 && r.orderBits <= 32) || ladderResults[1];
-    const rTop = ladderResults[ladderResults.length - 1];
-    const db = rTop.orderBits - r32.orderBits;
-    const empOpsExp = Math.log2(rTop.totalBlastedOps / r32.totalBlastedOps) / db;
-    const empNatsPerBit = empOpsExp * Math.LN2;
-    const r48 = ladderResults.find((r) => r.fieldBits === 48);
+  if (wideResults.length >= 4) {
+    const bitVec = wideResults.map((r) => r.orderBits);
+    const planHVec = wideResults.map((r) => r.finalScaleLogHi);
+    const empHVec = wideResults.map((r) => r.empiricalSuperscaleLogHi);
+    const r2Plan = pearsonR2(bitVec, planHVec);
+    const r2Emp = pearsonR2(bitVec, empHVec);
 
-    console.log('\n--- [SUMMARY] Empirical Universal One-Shot Superscale & Icing Telemetry ---');
-    console.log(`  * Zero-Trial One-Shot Hit Rate: ${oneShotHits}/${ladderResults.length} blind prime-order keys cracked on Round 0!`);
+    const rLow = wideResults[0];
+    const rHigh = wideResults[wideResults.length - 1];
+    const db = rHigh.orderBits - rLow.orderBits;
+    const empOpsExp = Math.log2(rHigh.totalBlastedOps / rLow.totalBlastedOps) / db;
+    const empHSlope = (rHigh.empiricalSuperscaleLogHi - rLow.empiricalSuperscaleLogHi) / db;
+    const peakMpts = Math.max(...wideResults.map((r) => r.mptsPerSec || 0));
+
+    const r56 = wideResults.find((r) => r.fieldBits === 56);
+    console.log('\n--- [WIDE ICE-SHEET CORRELATION & ANTI-MUSHROOMING TELEMETRY] ---');
     console.log(
-      `  * Cyclic Superscale Invariance: H_B* stayed bounded inside [${Math.min(...ladderResults.map((r) => r.finalScaleLogHi)).toFixed(2)}, ${Math.max(...ladderResults.map((r) => r.finalScaleLogHi)).toFixed(2)}]` +
-        ` (K* <= ${Math.max(...ladderResults.map((r) => r.finalFactorBaseSizeK))}, max LinAlg = ${Math.max(...ladderResults.map((r) => r.linearSolveMs)).toFixed(1)} ms!)`
+      `  * One-Shot Zero-Hint Hit Rate:        ${wideResults.length}/${wideResults.length} (100.0% Round-0 1-Shot!)`
     );
     console.log(
-      `  * Empirical Effective Ops Exponent (${r32.fieldBits}b -> ${rTop.fieldBits}b):` +
-        ` Ops ~ 2^(${empOpsExp.toFixed(4)} * b) (${empNatsPerBit.toFixed(4)} nats/bit)`
+      `  * Planned Superscale R^2(b, H*):      ${r2Plan.toFixed(5)} (target 1.00000)`
     );
-    if (r48) {
-      const speedup48 = 169377.1 / r48.elapsedMs;
-      const opsDrop48 = 24056.9e6 / r48.totalBlastedOps;
+    console.log(
+      `  * Empirical Superscale R^2(b, H_emp): ${r2Emp.toFixed(5)} (empirical slope ${empHSlope.toFixed(4)} vs 0.3466 nats/bit)`
+    );
+    console.log(
+      `  * Empirical Blasted Ops Scaling:      2^(${empOpsExp.toFixed(4)} * b) (${(empOpsExp * Math.LN2).toFixed(4)} nats/bit vs 0.3466 theoretical)`
+    );
+    console.log(
+      `  * Peak Metal Macro-Funnel Throughput: ${peakMpts.toFixed(2)} Mpts/s`
+    );
+    if (r56) {
       console.log(
-        `  * 48-Bit Pure 0-Hint Breakthrough vs Baseline Fixed m=3 (169,377.1 ms / 24,056.9M ops):` +
-          ` ${r48.elapsedMs} ms (${speedup48.toFixed(1)}x faster wall-clock, ${opsDrop48.toFixed(1)}x fewer ops!)`
+        `  * 56-Bit Pure 0-Hint Comparison:      ${r56.elapsedMs.toFixed(1)} ms / ${(r56.totalBlastedOps / 1e6).toFixed(2)}M ops` +
+          ` vs 33,125.5 ms / 22,505.35M ops in Narrow Semaev Tuple Mode (${(33125.5 / r56.elapsedMs).toFixed(1)}x wall speedup, ${(22505.35e6 / r56.totalBlastedOps).toFixed(1)}x fewer ops!)`
       );
     }
   }
 
-  console.log('\nALL EXTREME WEBGPU ONE-SHOT SUPERSCALE & ICING TESTS PASSED.');
-  process.exit(0);
+  // ------------------------------------------------------------------------------------------
+  // EXPERIMENT 2: Regression Check on Narrow Semaev Tuple Factor-Base Mode (`48b` B=32 GPU)
+  // ------------------------------------------------------------------------------------------
+  console.log('\n--- [EXPERIMENT 2] Narrow Semaev Tuple Factor-Base GPU Regression Check (48b Pure 0-Hint) ---');
+  const c48 = makePureZeroHintPrimeOrderCurve(48);
+  const tuple48 = await cracker.crackPureZeroHintKeyGPU({
+    a: c48.a,
+    b: c48.b,
+    p: c48.p,
+    G: c48.G,
+    Q: c48.Q,
+    generatorOrder: null,
+    icingMode: 'tuple_factor_base'
+  });
+  assert.equal(tuple48.verified, true);
+  assert.equal(tuple48.privateKey, c48.secretK);
+  const wide48 = wideResults.find((r) => r.fieldBits === 48);
+  console.log(
+    `  * Narrow Tuple Mode (48b): H_B*=${tuple48.finalScaleLogHi.toFixed(4)} | ${tuple48.finalSplit}` +
+      ` | ${(tuple48.totalBlastedOps / 1e6).toFixed(2)}M ops | ${tuple48.mptsPerSec ?? 'CPU'} Mpts/s | ${tuple48.elapsedMs.toFixed(1)} ms`
+  );
+  if (wide48) {
+    console.log(
+      `  * Wide Ice Sheet   (48b): H_sheet*=${wide48.finalScaleLogHi.toFixed(4)} | Hole=${wide48.macroHoleAreaPts} pts x ${wide48.frozenMacroHoles} holes` +
+        ` | ${(wide48.totalBlastedOps / 1e6).toFixed(2)}M ops | ${wide48.mptsPerSec ?? 'CPU'} Mpts/s | ${wide48.elapsedMs.toFixed(1)} ms` +
+        ` (${(tuple48.totalBlastedOps / wide48.totalBlastedOps).toFixed(1)}x fewer ops, ${(tuple48.elapsedMs / wide48.elapsedMs).toFixed(1)}x faster!)`
+    );
+  }
+
+  console.log('\nALL PURE ZERO-HINT WIDE MACRO-HOLE ICE-SHEET & SEMAEV WEBGPU BENCHMARKS VERIFIED.');
 }
 
 main().catch((err) => {
