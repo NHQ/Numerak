@@ -375,6 +375,7 @@ export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './crypto/GoldenIntegerLadderKEM.js';
 export * from './crypto/GoldenTransportChannel.js';
 export * from './crypto/GoldenHomomorphicArithmetic.js';
+export * from './crypto/GoldenCryptoWorkerPool.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';

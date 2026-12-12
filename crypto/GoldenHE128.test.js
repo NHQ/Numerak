@@ -36,6 +36,7 @@ import {
   he128NttInverseCPU,
   he128Keygen,
   he128GenerateRelinKey,
+  he128GenerateRelinKeyRns6,
   he128GenerateGaloisKey,
   he128EncryptPoly,
   he128DecryptPoly,
@@ -49,6 +50,8 @@ import {
   he128DirtyAdd,
   he128DirtySub,
   he128DirtyShiftPhi,
+  he128DirtyShiftPhiLazy,
+  he128DirtyMaterialize,
   he128DirtyMul,
   he128SimdEncrypt,
   he128SimdDecrypt,
@@ -286,6 +289,111 @@ describe('GoldenHE128: Full 128-Bit+ Post-Quantum Pure-Golden HE & L1-SRAM WebGP
         `4,096x K_7 bPhiAnd GPU-NTT=${k7GpuNttOnlyMs.toFixed(2)}ms (${(k7GpuNttOnlyMs * 1000 / N).toFixed(2)}us/gate GPU-NTT, ` +
         `total incl. JS CRT=${k7GpuTotalMs.toFixed(1)}ms = ${(k7GpuTotalMs * 1000 / N).toFixed(1)}us/gate) | ` +
         `4,096x Kleene-3=${k3Ms.toFixed(1)}ms (${(k3Ms * 1000 / N).toFixed(1)}us/gate)`
+    );
+  });
+
+  it('verifies Optimization #1 & #4: 100% GPU-Resident Garner + RNS-6 BFV Multiply, Single-Submit K_7 bPhiAnd, & Lazy phi-Shift Frames', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const N = HE128_RING_N;
+    const sk128 = he128Keygen({ N });
+
+    const tRlk10 = performance.now();
+    const rlk10 = he128GenerateRelinKey(sk128);
+    const rlk10Ms = performance.now() - tRlk10;
+
+    const tRlk6 = performance.now();
+    const rlkRns6 = he128GenerateRelinKeyRns6(sk128);
+    const rlk6Ms = performance.now() - tRlk6;
+
+    const gpuNtt = new GoldenRnsNttWebGPU(runtime.device);
+    gpuNtt.uploadRelinKeyRns6(rlkRns6);
+
+    // 1. 100% BIT-EXACT GPU == CPU ciphertext parity on RNS-6 BFV multiply (zero JS BigInt on GPU!)
+    const x = 12.625, y = -4.25, z = 2.5;
+    const ctX = he128DirtyEncrypt(sk128, x);
+    const ctY = he128DirtyEncrypt(sk128, y);
+    const ctZ = he128DirtyEncrypt(sk128, z);
+
+    const cpuRns6XY = he128DirtyMul(ctX, ctY, rlkRns6);
+    const gpuRes1 = await gpuNtt.bfvMulBatchResidentGPU([ctX], [ctY]);
+    const gpuRns6XY = { ...gpuRes1.results[0], bias: ctX.bias + ctY.bias, scaleQ: ctX.scaleQ * ctY.scaleQ };
+    for (let l = 0; l < 3; l++) {
+      assert.deepEqual(gpuRns6XY.a[l], cpuRns6XY.a[l], `Resident GPU vs CPU RNS-6 BFV a[${l}] mismatch`);
+      assert.deepEqual(gpuRns6XY.b[l], cpuRns6XY.b[l], `Resident GPU vs CPU RNS-6 BFV b[${l}] mismatch`);
+    }
+    assert.ok(Math.abs(he128DirtyDecrypt(sk128, gpuRns6XY) - (x * y)) < 1e-2);
+
+    // Depth-2 triple product entirely via GPU-resident RNS-6!
+    const gpuRes2 = await gpuNtt.bfvMulBatchResidentGPU([gpuRns6XY], [ctZ]);
+    const gpuRns6XYZ = { ...gpuRes2.results[0], bias: gpuRns6XY.bias + ctZ.bias, scaleQ: gpuRns6XY.scaleQ * ctZ.scaleQ };
+    assert.ok(Math.abs(he128DirtyDecrypt(sk128, gpuRns6XYZ) - (x * y * z)) < 1e-1);
+
+    // 2. Optimization #4: O(1) Lazy phi-Shift Frame Tracking (50 chained shifts fuse into 1, opposite shifts cancel!)
+    let ctEager = ctX;
+    const tEager0 = performance.now();
+    for (let k = 0; k < 50; k++) ctEager = he128DirtyShiftPhi(ctEager, k % 2 === 0 ? 1 : -1);
+    const eager50Ms = performance.now() - tEager0;
+
+    let ctLazy = ctX;
+    const tLazy0 = performance.now();
+    for (let k = 0; k < 50; k++) ctLazy = he128DirtyShiftPhiLazy(ctLazy, k % 2 === 0 ? 1 : -1);
+    ctLazy = he128DirtyMaterialize(ctLazy);
+    const lazy50Ms = performance.now() - tLazy0;
+    assert.equal(ctLazy.lazyShift, 0);
+    for (let l = 0; l < 3; l++) {
+      assert.deepEqual(ctLazy.a[l], ctEager.a[l]);
+      assert.deepEqual(ctLazy.b[l], ctEager.b[l]);
+    }
+    // Non-canceling chain of 50 lazy shifts (+1 each, then -45 => net +5)
+    let ctLazyNet = ctX;
+    for (let k = 0; k < 50; k++) ctLazyNet = he128DirtyShiftPhiLazy(ctLazyNet, 1);
+    ctLazyNet = he128DirtyShiftPhiLazy(ctLazyNet, -45);
+    assert.ok(Math.abs(he128DirtyDecrypt(sk128, ctLazyNet) - x * (HE128_PHI ** 5)) < 1e-3);
+
+    // 3. Full 4,096-Lane Depth-2 K_7 bPhiAnd in ONE Single Metal Command Buffer (ZERO JS BigInt!)
+    const k7A = new Uint32Array(N);
+    const k7B = new Uint32Array(N);
+    for (let i = 0; i < N; i++) {
+      k7A[i] = K7_STATES[(i >>> 2) & 3];
+      k7B[i] = K7_STATES[i & 3];
+    }
+    const ctK7A = he128EncryptK7Vector(sk128, k7A);
+    const ctK7B = he128EncryptK7Vector(sk128, k7B);
+
+    // Warmup both resident K7 and batch-16 pools
+    await gpuNtt.evalK7BPhiAndResidentGPU(ctK7A, ctK7B);
+    const k7Res = await gpuNtt.evalK7BPhiAndResidentGPU(ctK7A, ctK7B);
+    const decK7 = he128DecryptK7Vector(sk128, k7Res.result);
+    for (let i = 0; i < N; i++) {
+      assert.equal(decK7[i], bPhiAnd(k7A[i], k7B[i]), `Resident GPU K_7 bPhiAnd mismatch lane ${i}`);
+    }
+
+    // Compare against legacy hybrid JS-BigInt+GPU K_7 path
+    const tLeg0 = performance.now();
+    const d1L = await gpuNtt.bfvMulBatchGPU([ctK7A.ctHi, ctK7A.ctLo], [ctK7B.ctHi, ctK7B.ctLo], rlk10);
+    const p11L = d1L.results[0], p00L = d1L.results[1];
+    const eEqL = he128Add(he128Sub(he128SubFromConst(1, ctK7A.ctHi), ctK7B.ctHi), he128Add(p11L, p11L));
+    const d2L = await gpuNtt.bfvMulBatchGPU([eEqL, he128Sub(ctK7B.ctHi, p11L), he128Sub(ctK7A.ctHi, p11L)], [p00L, ctK7A.ctLo, ctK7B.ctLo], rlk10);
+    const legacyK7Ms = performance.now() - tLeg0;
+    assert.equal(d2L.results.length, 3);
+
+    // 4. Batched B = 16 GPU-Resident 128-Bit+ PQ BFV Multiplies (65,536 encrypted slots in ONE submit!)
+    const batch16A = Array.from({ length: 16 }, () => ctK7A.ctHi);
+    const batch16B = Array.from({ length: 16 }, () => ctK7B.ctHi);
+    await gpuNtt.bfvMulBatchResidentGPU(batch16A, batch16B); // warmup pool
+    const res16 = await gpuNtt.bfvMulBatchResidentGPU(batch16A, batch16B);
+    const mulsPerSec16 = 16 / (res16.totalMs / 1000);
+    const slotsPerSec16 = (16 * N) / (res16.totalMs / 1000);
+
+    gpuNtt.destroy();
+
+    console.log(
+      `  [Opt #1 GPU-Resident 128b PQ BFV & K_7] RLK Keygen: 10-digit=${rlk10Ms.toFixed(1)}ms -> 6-digit RNS6=${rlk6Ms.toFixed(1)}ms (${(rlk10Ms / rlk6Ms).toFixed(2)}x) | ` +
+        `4,096x K_7 bPhiAnd: Legacy=${legacyK7Ms.toFixed(1)}ms -> GPU-Resident=${k7Res.totalMs.toFixed(2)}ms (${k7Res.usPerGate.toFixed(2)}us/gate, ${(legacyK7Ms / k7Res.totalMs).toFixed(1)}x speedup!) | ` +
+        `Batch-16 BFV Mul: ${res16.totalMs.toFixed(2)}ms (${mulsPerSec16.toFixed(0)} BFV-muls/s = ${(slotsPerSec16 / 1e6).toFixed(2)}M 128b-PQ slots/s) | ` +
+        `50x phi-Shift: Eager=${eager50Ms.toFixed(2)}ms -> Lazy=${lazy50Ms.toFixed(3)}ms`
     );
   });
 });
