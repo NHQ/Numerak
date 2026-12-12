@@ -328,6 +328,8 @@ export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './crypto/GoldenIntegerLadderKEM.js';
+export * from './crypto/GoldenTransportChannel.js';
+export * from './crypto/GoldenHomomorphicArithmetic.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './deep_learning/GoldenYosysVerilogFrontend.js';
