@@ -584,12 +584,12 @@ export function sampleCenteredBinomialPoly(seedBytes, eta = 2, q = 3329) {
 /**
  * Unbiased rejection sampling of a uniform NTT polynomial in R_q from SHAKE-256(rho || col || row).
  */
-function sampleUniformNTTPoly(rho, colByte, rowByte, q = 3329) {
+function sampleUniformNTTPoly(rho, colByte, rowByte, q = 3329, xof = shake256) {
   const poly = new Int32Array(RING_DEGREE);
   let ctr = 0;
   let block = 0;
   while (ctr < RING_DEGREE) {
-    const stream = shake256([rho, Uint8Array.of(colByte & 0xff, rowByte & 0xff, block & 0xff)], 504);
+    const stream = xof([rho, Uint8Array.of(colByte & 0xff, rowByte & 0xff, block & 0xff)], 504);
     for (let i = 0; i + 2 < stream.length && ctr < RING_DEGREE; i += 3) {
       const d1 = stream[i] | ((stream[i + 1] & 0x0f) << 8);
       const d2 = (stream[i + 1] >>> 4) | (stream[i + 2] << 4);
@@ -601,12 +601,12 @@ function sampleUniformNTTPoly(rho, colByte, rowByte, q = 3329) {
   return poly;
 }
 
-function expandPublicMatrixA(rho, k, q = 3329) {
+function expandPublicMatrixA(rho, k, q = 3329, xof = shake256) {
   const A = new Array(k);
   for (let i = 0; i < k; i++) {
     A[i] = new Array(k);
     for (let j = 0; j < k; j++) {
-      A[i][j] = sampleUniformNTTPoly(rho, j, i, q);
+      A[i][j] = sampleUniformNTTPoly(rho, j, i, q, xof);
     }
   }
   return A;
@@ -761,16 +761,16 @@ function addPolysModQ(a, b, q) {
   return out;
 }
 
-function mlwePkeEncryptDeterministic(publicKey, seed32, coins32) {
+function mlwePkeEncryptDeterministic(publicKey, seed32, coins32, xof = shake256) {
   const prof = MODULE_LWE_PROFILES[publicKey.profile];
   const { k, q, eta1, eta2 } = prof;
-  const A = expandPublicMatrixA(publicKey.rho, k, q);
+  const A = expandPublicMatrixA(publicKey.rho, k, q, xof);
   const bHatCols = unpackPolyArray12(publicKey.bPacked, 2 * k, q);
 
   let nonce = 0;
   const rHat = new Array(k);
   for (let i = 0; i < k; i++) {
-    const rBytes = shake256([coins32, Uint8Array.of(nonce++)], 64 * eta1);
+    const rBytes = xof([coins32, Uint8Array.of(nonce++)], 64 * eta1);
     rHat[i] = nttForward(sampleCenteredBinomialPoly(rBytes, eta1, q), q);
   }
 
@@ -780,7 +780,7 @@ function mlwePkeEncryptDeterministic(publicKey, seed32, coins32) {
     for (let i = 0; i < k; i++) {
       accHat = addPolysModQ(accHat, nttBaseMul(A[i][j], rHat[i], q), q);
     }
-    const e1Bytes = shake256([coins32, Uint8Array.of(nonce++)], 64 * eta2);
+    const e1Bytes = xof([coins32, Uint8Array.of(nonce++)], 64 * eta2);
     const e1 = sampleCenteredBinomialPoly(e1Bytes, eta2, q);
     uPolys[j] = addPolysModQ(nttInverse(accHat, q), e1, q);
   }
@@ -793,7 +793,7 @@ function mlwePkeEncryptDeterministic(publicKey, seed32, coins32) {
     for (let i = 0; i < k; i++) {
       accHat = addPolysModQ(accHat, nttBaseMul(bHatCols[col * k + i], rHat[i], q), q);
     }
-    const e2Bytes = shake256([coins32, Uint8Array.of(nonce++)], 64 * eta2);
+    const e2Bytes = xof([coins32, Uint8Array.of(nonce++)], 64 * eta2);
     const e2 = sampleCenteredBinomialPoly(e2Bytes, eta2, q);
     const base = addPolysModQ(nttInverse(accHat, q), e2, q);
     vPolys[col] = addPolysModQ(base, mPair[col], q);
@@ -829,8 +829,9 @@ function mlwePkeDecryptConstTime(secretKey, ctBytes) {
 /**
  * Hardened Post-Quantum Module-LWE Key Generation (defaults to MLWE_768 / NIST Level 3).
  * Uses OS CSPRNG (`randomBytes`) by default; optional `seed96` is for deterministic test vectors only.
+ * Optional `xof` defaults to `shake256`; pass `goldenSpongeXof` for 100% pure-Golden mode.
  */
-export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null } = {}) {
+export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof = shake256 } = {}) {
   const prof = MODULE_LWE_PROFILES[profileName];
   if (!prof) throw new RangeError(`Unknown Module-LWE profile '${profileName}'`);
   const { k, q, eta1 } = prof;
@@ -845,14 +846,14 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null } = {}
   const sigma = entropy.slice(32, 64);
   const z = entropy.slice(64, 96);
 
-  const A = expandPublicMatrixA(rho, k, q);
+  const A = expandPublicMatrixA(rho, k, q, xof);
   let nonce = 0;
   const sHatCols = new Array(2 * k);
   const bHatCols = new Array(2 * k);
 
   for (let col = 0; col < 2; col++) {
     for (let i = 0; i < k; i++) {
-      const sBytes = shake256([sigma, Uint8Array.of(nonce++)], 64 * eta1);
+      const sBytes = xof([sigma, Uint8Array.of(nonce++)], 64 * eta1);
       sHatCols[col * k + i] = nttForward(sampleCenteredBinomialPoly(sBytes, eta1, q), q);
     }
     for (let i = 0; i < k; i++) {
@@ -860,14 +861,14 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null } = {}
       for (let j = 0; j < k; j++) {
         accHat = addPolysModQ(accHat, nttBaseMul(A[i][j], sHatCols[col * k + j], q), q);
       }
-      const eBytes = shake256([sigma, Uint8Array.of(nonce++)], 64 * eta1);
+      const eBytes = xof([sigma, Uint8Array.of(nonce++)], 64 * eta1);
       const eHat = nttForward(sampleCenteredBinomialPoly(eBytes, eta1, q), q);
       bHatCols[col * k + i] = addPolysModQ(accHat, eHat, q);
     }
   }
 
   const bPacked = packPolyArray12(bHatCols);
-  const pkHash = shake256([Buffer.from(prof.name), rho, bPacked], 32);
+  const pkHash = xof([Buffer.from(prof.name), rho, bPacked], 32);
 
   const publicKey = Object.freeze({
     format: 'numerak-mlwe-pk-v1',
@@ -893,7 +894,7 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null } = {}
  * IND-CCA2 Fujisaki-Okamoto Module-LWE Key Encapsulation.
  * Returns `{ sharedSecret: Uint8Array(32), ciphertext: { format, profile, bytes } }`.
  */
-export function moduleLweEncapsulate(publicKey, { message32 = null } = {}) {
+export function moduleLweEncapsulate(publicKey, { message32 = null, xof = shake256 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-mlwe-pk-v1') {
     throw new TypeError('moduleLweEncapsulate requires a valid numerak-mlwe-pk-v1 publicKey');
   }
@@ -903,13 +904,13 @@ export function moduleLweEncapsulate(publicKey, { message32 = null } = {}) {
       : (() => { throw new RangeError('message32 must be Uint8Array(32)'); })())
     : new Uint8Array(randomBytes(32));
 
-  const gOut = shake256([m, publicKey.pkHash], 64);
+  const gOut = xof([m, publicKey.pkHash], 64);
   const kBar = gOut.slice(0, 32);
   const coins = gOut.slice(32, 64);
 
-  const ctBytes = mlwePkeEncryptDeterministic(publicKey, m, coins);
-  const ctHash = shake256(ctBytes, 32);
-  const sharedSecret = shake256([kBar, ctHash], 32);
+  const ctBytes = mlwePkeEncryptDeterministic(publicKey, m, coins, xof);
+  const ctHash = xof(ctBytes, 32);
+  const sharedSecret = xof([kBar, ctHash], 32);
 
   return {
     sharedSecret,
@@ -926,7 +927,7 @@ export function moduleLweEncapsulate(publicKey, { message32 = null } = {}) {
  * Any tampered ciphertext deterministically returns a pseudorandom rejection key bound to `z`
  * without leaking Golay-24 failure oracles or timing information.
  */
-export function moduleLweDecapsulate(secretKey, ciphertext) {
+export function moduleLweDecapsulate(secretKey, ciphertext, { xof = shake256 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-mlwe-sk-v1') {
     throw new TypeError('moduleLweDecapsulate requires a valid numerak-mlwe-sk-v1 secretKey');
   }
@@ -936,14 +937,14 @@ export function moduleLweDecapsulate(secretKey, ciphertext) {
 
   const ctBytes = ciphertext.bytes;
   const mPrime = mlwePkeDecryptConstTime(secretKey, ctBytes);
-  const gPrime = shake256([mPrime, secretKey.publicKey.pkHash], 64);
+  const gPrime = xof([mPrime, secretKey.publicKey.pkHash], 64);
   const kBarPrime = gPrime.slice(0, 32);
   const coinsPrime = gPrime.slice(32, 64);
 
-  const ctPrime = mlwePkeEncryptDeterministic(secretKey.publicKey, mPrime, coinsPrime);
-  const ctHash = shake256(ctBytes, 32);
-  const kOk = shake256([kBarPrime, ctHash], 32);
-  const kRej = shake256([secretKey.z, ctHash], 32);
+  const ctPrime = mlwePkeEncryptDeterministic(secretKey.publicKey, mPrime, coinsPrime, xof);
+  const ctHash = xof(ctBytes, 32);
+  const kOk = xof([kBarPrime, ctHash], 32);
+  const kRej = xof([secretKey.z, ctHash], 32);
 
   const isMatch = ctEqualBytes(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);

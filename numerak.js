@@ -328,8 +328,14 @@ export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './crypto/GoldenIntegerLadderKEM.js';
+export * from './crypto/GoldenTransportChannel.js';
+export * from './crypto/GoldenHomomorphicArithmetic.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
+export * from './math/GoldenGTowerCurveDLP.js';
+export * from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
+export * from './math/GoldenMetaScalingEngine.js';
+export * from './math/GoldenAutoScalingECCCracker.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);

@@ -189,17 +189,17 @@ function ctSelectBytes(condBit, whenOne, whenZero) {
  * Deterministically expands a uniform generator F_pub in [1, Q - 1] from 32-byte seed `rho`.
  * Uses 64 extra bits over `byteLen` before mod Q so statistical bias is < 2^-64.
  */
-function expandPublicGeneratorF(ctx, rho) {
-  const raw = shake256([Buffer.from(`numerak-int-ladder-F-${ctx.name}`), rho], ctx.byteLen + 8);
+function expandPublicGeneratorF(ctx, rho, xof = shake256) {
+  const raw = xof([Buffer.from(`numerak-int-ladder-F-${ctx.name}`), rho], ctx.byteLen + 8);
   const v = bytesLEToBigInt(raw) % (ctx.Q - 1n);
   return v + 1n;
 }
 
 /**
  * Samples a constructive sparse +/-1 Lucas ladder integer of exact weight `h` in F_{L_p}
- * from SHAKE-256(seed || domainTag), using unbiased rejection sampling over indices `[0 .. p - 1]`.
+ * from XOF(seed || domainTag), using unbiased rejection sampling over indices `[0 .. p - 1]`.
  */
-function sampleSparseLucasLadder(ctx, seedBytes, domainTag) {
+function sampleSparseLucasLadder(ctx, seedBytes, domainTag, xof = shake256) {
   const { p, h, L, Q } = ctx;
   const used = new Set();
   let acc = 0n;
@@ -208,7 +208,7 @@ function sampleSparseLucasLadder(ctx, seedBytes, domainTag) {
   const limit16 = Math.floor(65536 / p) * p;
 
   while (used.size < h) {
-    const stream = shake256([Buffer.from(domainTag), seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
+    const stream = xof([Buffer.from(domainTag), seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
     for (let i = 0; i + 2 < stream.length && used.size < h; i += 3) {
       const raw16 = stream[i] | (stream[i + 1] << 8);
       if (raw16 >= limit16) continue;
@@ -298,14 +298,14 @@ function decodeGolay22BitsToSeed256ConstTime(coded528) {
   return { seed32, ok: allOkBit === 1, totalErrorsCorrected };
 }
 
-function pkeEncryptDeterministic(ctx, publicKey, seed32, coins32) {
+function pkeEncryptDeterministic(ctx, publicKey, seed32, coins32, xof = shake256) {
   const { Q, rep, codedBits, usedSlots, maskByteLen, byteLen, slotPositions } = ctx;
-  const Fpub = expandPublicGeneratorF(ctx, publicKey.rho);
+  const Fpub = expandPublicGeneratorF(ctx, publicKey.rho, xof);
   const H = bytesLEToBigInt(publicKey.hBytes);
 
-  const R = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-R');
-  const E1 = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-E1');
-  const E2 = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-E2');
+  const R = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-R', xof);
+  const E1 = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-E1', xof);
+  const E2 = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-E2', xof);
 
   const U = (Fpub * R + E1) % Q;
   const T = (H * R + E2) % Q;
@@ -362,8 +362,9 @@ function pkeDecryptCPUConstTime(ctx, secretKey, ctBytes) {
 /**
  * Generates an IND-CCA2 Golden Integer Ladder keypair (zero per-user prime generation).
  * Defaults to `STANDARD_128` (verified 13,517-bit Lucas prime L_19469, ~132.8-bit MITM).
+ * Optional `xof` defaults to `shake256`; pass `goldenSpongeXof` for 100% pure-Golden mode.
  */
-export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { seed96 = null } = {}) {
+export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { seed96 = null, xof = shake256 } = {}) {
   const ctx = getProfileContext(profileName);
   const entropy = seed96
     ? (seed96 instanceof Uint8Array && seed96.length === 96
@@ -375,13 +376,13 @@ export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { see
   const sigma = entropy.slice(32, 64);
   const z = entropy.slice(64, 96);
 
-  const Fpub = expandPublicGeneratorF(ctx, rho);
-  const S = sampleSparseLucasLadder(ctx, sigma, 'numerak-int-ladder-S');
-  const Ekey = sampleSparseLucasLadder(ctx, sigma, 'numerak-int-ladder-Ekey');
+  const Fpub = expandPublicGeneratorF(ctx, rho, xof);
+  const S = sampleSparseLucasLadder(ctx, sigma, 'numerak-int-ladder-S', xof);
+  const Ekey = sampleSparseLucasLadder(ctx, sigma, 'numerak-int-ladder-Ekey', xof);
   const H = (Fpub * S + Ekey) % ctx.Q;
 
   const hBytes = bigIntToFixedBytesLE(H, ctx.byteLen);
-  const pkHash = shake256([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
+  const pkHash = xof([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
 
   const publicKey = Object.freeze({
     format: 'numerak-int-ladder-pk-v1',
@@ -424,7 +425,7 @@ export function exportIntegerLadderPublicKey(publicKey) {
   return out;
 }
 
-export function importIntegerLadderPublicKey(bytes) {
+export function importIntegerLadderPublicKey(bytes, { xof = shake256 } = {}) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (b.length < 42 || Buffer.from(b.subarray(0, 8)).toString('utf8') !== 'NMKILPK1') {
     throw new Error('Invalid GoldenIntegerLadder public key header');
@@ -438,7 +439,7 @@ export function importIntegerLadderPublicKey(bytes) {
   }
   const rho = b.slice(off, off + 32);
   const hBytes = b.slice(off + 32);
-  const pkHash = shake256([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
+  const pkHash = xof([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
   return Object.freeze({
     format: 'numerak-int-ladder-pk-v1',
     profile: ctx.name,
@@ -453,7 +454,7 @@ export function importIntegerLadderPublicKey(bytes) {
 /**
  * IND-CCA2 Fujisaki-Okamoto Encapsulation over a verified Lucas prime L_p.
  */
-export function encapsulateIntegerLadder(publicKey, { message32 = null } = {}) {
+export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = shake256 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-int-ladder-pk-v1') {
     throw new TypeError('encapsulateIntegerLadder requires a valid numerak-int-ladder-pk-v1 publicKey');
   }
@@ -464,13 +465,13 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null } = {}) {
       : (() => { throw new RangeError('message32 must be Uint8Array(32)'); })())
     : new Uint8Array(randomBytes(32));
 
-  const gOut = shake256([m, publicKey.pkHash], 64);
+  const gOut = xof([m, publicKey.pkHash], 64);
   const kBar = gOut.slice(0, 32);
   const coins = gOut.slice(32, 64);
 
-  const ctBytes = pkeEncryptDeterministic(ctx, publicKey, m, coins);
-  const ctHash = shake256(ctBytes, 32);
-  const sharedSecret = shake256([kBar, ctHash], 32);
+  const ctBytes = pkeEncryptDeterministic(ctx, publicKey, m, coins, xof);
+  const ctHash = xof(ctBytes, 32);
+  const sharedSecret = xof([kBar, ctHash], 32);
 
   return {
     sharedSecret,
@@ -485,7 +486,7 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null } = {}) {
 /**
  * IND-CCA2 Fujisaki-Okamoto Decapsulation with Constant-Time Implicit Rejection.
  */
-export function decapsulateIntegerLadder(secretKey, ciphertext) {
+export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = shake256 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-int-ladder-sk-v1') {
     throw new TypeError('decapsulateIntegerLadder requires a valid numerak-int-ladder-sk-v1 secretKey');
   }
@@ -496,14 +497,14 @@ export function decapsulateIntegerLadder(secretKey, ciphertext) {
   const ctBytes = ciphertext.bytes;
   const { seed32: mPrime } = pkeDecryptCPUConstTime(ctx, secretKey, ctBytes);
 
-  const gPrime = shake256([mPrime, secretKey.publicKey.pkHash], 64);
+  const gPrime = xof([mPrime, secretKey.publicKey.pkHash], 64);
   const kBarPrime = gPrime.slice(0, 32);
   const coinsPrime = gPrime.slice(32, 64);
 
-  const ctPrime = pkeEncryptDeterministic(ctx, secretKey.publicKey, mPrime, coinsPrime);
-  const ctHash = shake256(ctBytes, 32);
-  const kOk = shake256([kBarPrime, ctHash], 32);
-  const kRej = shake256([secretKey.z, ctHash], 32);
+  const ctPrime = pkeEncryptDeterministic(ctx, secretKey.publicKey, mPrime, coinsPrime, xof);
+  const ctHash = xof(ctBytes, 32);
+  const kOk = xof([kBarPrime, ctHash], 32);
+  const kRej = xof([secretKey.z, ctHash], 32);
 
   const isMatch = ctEqualBytes(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);
@@ -878,7 +879,7 @@ export class GoldenIntegerLadderKEMWebGPU {
    * Batch-reconciles `B` ciphertexts on WebGPU (MWN Zeckendorf + Majority + Constant-Time Golay-24)
    * and completes the IND-CCA2 Fujisaki-Okamoto verification to return `B` 32-byte shared secrets.
    */
-  async decapsulateBatchGPU(secretKey, ciphertexts) {
+  async decapsulateBatchGPU(secretKey, ciphertexts, { xof = shake256 } = {}) {
     if (!secretKey || secretKey.format !== 'numerak-int-ladder-sk-v1' || secretKey.profile !== this.ctx.name) {
       throw new TypeError(`Expected numerak-int-ladder-sk-v1 secretKey for profile ${this.ctx.name}`);
     }
@@ -972,13 +973,13 @@ export class GoldenIntegerLadderKEMWebGPU {
       recoveredSeeds[b] = { seed32: mPrime, golayOk: outWords[base + 8] === 1 };
 
       const ctBytes = ciphertexts[b].bytes;
-      const gPrime = shake256([mPrime, secretKey.publicKey.pkHash], 64);
+      const gPrime = xof([mPrime, secretKey.publicKey.pkHash], 64);
       const kBarPrime = gPrime.slice(0, 32);
       const coinsPrime = gPrime.slice(32, 64);
-      const ctPrime = pkeEncryptDeterministic(this.ctx, secretKey.publicKey, mPrime, coinsPrime);
-      const ctHash = shake256(ctBytes, 32);
-      const kOk = shake256([kBarPrime, ctHash], 32);
-      const kRej = shake256([secretKey.z, ctHash], 32);
+      const ctPrime = pkeEncryptDeterministic(this.ctx, secretKey.publicKey, mPrime, coinsPrime, xof);
+      const ctHash = xof(ctBytes, 32);
+      const kOk = xof([kBarPrime, ctHash], 32);
+      const kRej = xof([secretKey.z, ctHash], 32);
 
       const isMatch = ctEqualBytes(ctBytes, ctPrime);
       sharedSecrets[b] = ctSelectBytes(isMatch, kOk, kRej);
