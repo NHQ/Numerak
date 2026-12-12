@@ -144,6 +144,51 @@ export {
     solveCascadeBranchPinhole,
     GoldenCascadePinholeWebGPU
 } from './math/GoldenCascadePinholeHunter.js';
+export {
+    EllipticCurveBidirectionalGTower,
+    GoldenTowerScalar,
+    IteratedPisanoTower,
+    buildZPhiAlgebraicFactorBase,
+    computePisanoPeriod,
+    decodeZeckendorfBitmask,
+    encodeZeckendorfBitmask,
+    factorProjectiveZPhiElement,
+    fibBigAt,
+    fibPairMod,
+    mulFpPhi,
+    normalizeZeckendorfCarryXor,
+    powFpPhi,
+    sameProjectiveGoldenPoint,
+    solveGAdicOrderBlindDLP,
+    solveLucasTorusGAdicDLP,
+    zeckendorfCarryXorAdd
+} from './math/GoldenGTowerCurveDLP.js';
+export {
+    analyzeEllipticCurveFactorialTowerSmoothness,
+    analyzeGTowerSmoothnessVsWallSteepness,
+    computeFactorialBaseHiSweetSpot,
+    computeNumeralBaseElasticity,
+    cyclicFactorialDecode,
+    cyclicFactorialEncode,
+    polygammaFactorialCascade,
+    regressSweetSpotFromEmpiricalRungs,
+    solveSuperRatioForTargetSteepness
+} from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
+export {
+    GoldenSteepnessObservatory,
+    computeBitScaleSmoothnessProfile,
+    detectEisensteinGLV6,
+    generateScaledMWNMontgomeryECCWGSL,
+    planMetaScaledECCExecution
+} from './math/GoldenMetaScalingEngine.js';
+export {
+    GoldenAutoScalingECCCrackerWebGPU,
+    discoverCurveGeneratorOrderHasse,
+    factorPrimePowersBig,
+    isProbablePrimeEC,
+    optimizeGoldenECCModel,
+    solveAnomalousCurveSmartLift
+} from './math/GoldenAutoScalingECCCracker.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
