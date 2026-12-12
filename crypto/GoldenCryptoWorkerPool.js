@@ -155,6 +155,59 @@ export class GoldenCryptoWorkerPool {
   }
 
   /**
+   * Parallel multi-core TFHE Bootstrapping Key (RGSW) generation using zero-copy `SharedArrayBuffer`
+   * for `sHatBr` and contiguous transferable RGSW output slices.
+   */
+  async generateBootstrappingRgswRows(sHatBr, sLwe, gadgetBits = 2) {
+    const N = sHatBr.length;
+    const nLwe = sLwe.length;
+    const sHatSAB = new SharedArrayBuffer(N * 4);
+    new Uint32Array(sHatSAB).set(sHatBr);
+
+    const W = Math.min(this.numWorkers, nLwe);
+    const idxBuckets = Array.from({ length: W }, () => []);
+    const bitBuckets = Array.from({ length: W }, () => []);
+    for (let i = 0; i < nLwe; i++) {
+      const b = i % W;
+      idxBuckets[b].push(i);
+      bitBuckets[b].push(sLwe[i] ? 1 : 0);
+    }
+
+    const jobs = idxBuckets.map((indices, b) =>
+      this._dispatch(this._nextWorkerIdx(), {
+        type: 'bsk_rgsw_slice',
+        N,
+        sHatSAB,
+        gadgetBits,
+        indices,
+        bits: bitBuckets[b]
+      })
+    );
+
+    const responses = await Promise.all(jobs);
+    const bskRgsw = new Array(nLwe);
+    for (const resp of responses) {
+      const { indices, digits, outFlat } = resp;
+      for (let k = 0; k < indices.length; k++) {
+        const idx = indices[k];
+        const rowAHatA = new Array(digits);
+        const rowAHatB = new Array(digits);
+        const rowBHatA = new Array(digits);
+        const rowBHatB = new Array(digits);
+        for (let l = 0; l < digits; l++) {
+          const base = (k * digits + l) * 4 * N;
+          rowAHatA[l] = outFlat.slice(base, base + N);
+          rowAHatB[l] = outFlat.slice(base + N, base + 2 * N);
+          rowBHatA[l] = outFlat.slice(base + 2 * N, base + 3 * N);
+          rowBHatB[l] = outFlat.slice(base + 3 * N, base + 4 * N);
+        }
+        bskRgsw[idx] = { rowAHatA, rowAHatB, rowBHatA, rowBHatB, N, gadgetBits, digits };
+      }
+    }
+    return bskRgsw;
+  }
+
+  /**
    * Parallel multi-core CPU Pure-Golden AEAD encryption across `frames`
    * (`[{ nonce12, plaintext, aad }]`) using zero-copy `SharedArrayBuffer` input packing.
    */

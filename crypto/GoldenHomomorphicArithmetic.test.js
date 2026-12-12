@@ -26,16 +26,25 @@ import {
   applyGaloisPoly,
   generateGaloisKey,
   heApplyGaloisAutomorphism,
+  GOLDEN_PHI,
   goldenSoftplusSub252,
+  GOLDEN_PBS_LUTS,
+  buildGoldenLutTestPoly,
+  extractLweFromRlwe,
+  lweDecryptLog,
   generateGoldenBootstrappingKeys,
+  generateGoldenBootstrappingKeysParallel,
+  heProgrammableBootstrapCPU,
   heGloatAddPositive,
   heDecryptLweGloatPositive,
+  getHeHomomorphicWgslShadersForAudit,
   HE_GPU_OP_MUL,
   HE_GPU_OP_DIV,
   HE_GPU_OP_POW,
   GoldenHomomorphicWebGPU,
   GoldenBlindRotationWebGPU
 } from './GoldenHomomorphicArithmetic.js';
+import { GoldenCryptoWorkerPool } from './GoldenCryptoWorkerPool.js';
 
 function schoolbookNegacyclicMul(a, b, q) {
   const N = a.length;
@@ -512,5 +521,99 @@ describe('GoldenHomomorphicArithmetic: 100% Pure-Golden SIMD Gloat HE, Chiral Au
         `CPU=${cpuMsPerAdd.toFixed(1)}ms/add -> GPU=${gpuRes.msPerAdd.toFixed(2)}ms/add (${gpuRes.totalMs.toFixed(1)}ms for ${B} adds = ${gpuRes.addsPerSec.toFixed(1)} adds/s, ${(cpuMsPerAdd / gpuRes.msPerAdd).toFixed(1)}x GPU speedup, mean err=${(meanRelErr * 100).toFixed(2)}%, max err=${(maxRelErr * 100).toFixed(2)}%, 100% bit-exact parity!) | ` +
         `2x Chiral Mirror: Eager=${eagerDoubleCMs.toFixed(2)}ms -> Lazy=${lazyDoubleCMs.toFixed(4)}ms (0 noise!)`
     );
+  });
+
+  it('verifies Optimization #11: Radix-4 Shoup30 Turbo PBS (gadgetBits=3 & 4), Parallel BSK Keygen, Arbitrary 1D LUTs (ReLU/Threshold) & Zero-Float Audit', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const N = 256;
+    const B = 64;
+    const sk = heKeygen({ N });
+    const pool = new GoldenCryptoWorkerPool();
+    const gpuBr = new GoldenBlindRotationWebGPU(runtime.device);
+
+    try {
+      const vecX = new Float64Array(N).fill(1.0);
+      const vecY = new Float64Array(N).fill(1.0);
+      for (let i = 0; i < B; i++) {
+        vecX[i] = 0.5 + (i % 16) * 0.6;
+        vecY[i] = 0.7 + ((i * 5) % 15) * 0.55;
+      }
+      const ctX = heEncryptGloatVector(sk, vecX);
+      const ctY = heEncryptGloatVector(sk, vecY);
+      const slots64 = Array.from({ length: B }, (_, i) => i);
+
+      // Verify both gadgetBits=3 (L=11) and gadgetBits=4 (L=8) parallel BSK keygen + bit-exact GPU == CPU parity!
+      const summaryParts = [];
+      let bsk4 = null;
+      for (const gb of [3, 4]) {
+        const tKg0 = performance.now();
+        const bsk = await generateGoldenBootstrappingKeysParallel(sk, pool, { nBr: 1024, nLwe: 64, gadgetBits: gb });
+        const kgMs = performance.now() - tKg0;
+        if (gb === 4) bsk4 = bsk;
+
+        gpuBr.uploadBootstrappingKey(bsk);
+        await gpuBr.addPositiveBatchGPU(ctX, ctY, [0, 1, 2, 3]); // warmup
+        const res = await gpuBr.addPositiveBatchGPU(ctX, ctY, slots64);
+
+        const cpu0 = heGloatAddPositive(ctX, ctY, 0, bsk);
+        assert.deepEqual(res.results[0].lweLog.a, cpu0.lweLog.a, `gadgetBits=${gb} GPU!=CPU a`);
+        assert.equal(res.results[0].lweLog.b, cpu0.lweLog.b, `gadgetBits=${gb} GPU!=CPU b`);
+
+        let sumErr = 0;
+        let maxErr = 0;
+        for (let i = 0; i < B; i++) {
+          const dec = heDecryptLweGloatPositive(sk, res.results[i]).value;
+          const exact = vecX[i] + vecY[i];
+          const e = relErr(dec, exact);
+          sumErr += e;
+          if (e > maxErr) maxErr = e;
+        }
+        assert.ok(sumErr / B < 0.015 && maxErr < 0.05, `gadgetBits=${gb} err too high`);
+        summaryParts.push(
+          `gb=${gb}(L=${bsk.gadgetDigits}): keygen=${kgMs.toFixed(1)}ms, B=64=${res.totalMs.toFixed(1)}ms (${res.msPerAdd.toFixed(3)}ms/add = ${res.addsPerSec.toFixed(0)} adds/s, meanErr=${(sumErr / B * 100).toFixed(2)}%)`
+        );
+      }
+
+      // Arbitrary 1D PBS LUTs: ReLU + Threshold using bsk4 (L=8) with bit-exact GPU == CPU parity
+      const reluLut = buildGoldenLutTestPoly(GOLDEN_PBS_LUTS.relu, { nBr: 1024, maxDiffSub252: 2048 });
+      const thrLut = buildGoldenLutTestPoly(GOLDEN_PBS_LUTS.threshold(0, 504, 0), { nBr: 1024, maxDiffSub252: 2048 });
+      const signedVals = new Float64Array(N).fill(1.0);
+      for (let i = 0; i < B; i++) signedVals[i] = Math.pow(GOLDEN_PHI, ((i - 32) * 32) / 252);
+      const ctSigned = heEncryptGloatVector(sk, signedVals);
+      const lweList = Array.from({ length: B }, (_, i) => extractLweFromRlwe(ctSigned.ctLog, i));
+
+      const reluRes = await gpuBr.programmableBootstrapBatchGPU(lweList, bsk4, reluLut);
+      const reluCpu40 = heProgrammableBootstrapCPU(lweList[40], bsk4, reluLut);
+      assert.deepEqual(reluRes.results[40].a, reluCpu40.a, 'PBS ReLU GPU!=CPU a');
+      assert.equal(reluRes.results[40].b, reluCpu40.b, 'PBS ReLU GPU!=CPU b');
+
+      const thrRes = await gpuBr.programmableBootstrapBatchGPU(lweList, bsk4, thrLut);
+      let thrOk = 0;
+      for (let i = 0; i < B; i++) {
+        const gIn = (i - 32) * 32;
+        if (Math.abs(gIn) < 16) { thrOk++; continue; }
+        const exp = gIn >= 0 ? 504 : 0;
+        const dec = lweDecryptLog(sk.s, thrRes.results[i]);
+        const diff = Math.abs(dec - exp);
+        const circDiff = Math.min(diff, HE_TLOG - diff);
+        if (circDiff <= 8) thrOk++;
+      }
+      assert.equal(thrOk, B, `Expected 100% PBS Threshold accuracy, got ${thrOk}/${B}`);
+
+      // Zero-float WGSL static audit on all 6 GoldenHomomorphicArithmetic shaders
+      const shaders = getHeHomomorphicWgslShadersForAudit();
+      assert.equal(shaders.length, 6);
+      for (const s of shaders) {
+        const stripped = s.code.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+        assert.equal(/\b(f16|f32|f64|vec[234]<f\d+>)\b/.test(stripped), false, `Float in ${s.name}`);
+      }
+
+      console.log(`  [Opt #11 Turbo Radix-4 Shoup30 PBS] ${summaryParts.join(' | ')} | PBS ReLU=bit-exact | Threshold=${thrOk}/${B}`);
+    } finally {
+      gpuBr.destroy();
+      await pool.destroy();
+    }
   });
 });
