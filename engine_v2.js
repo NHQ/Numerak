@@ -1,12 +1,13 @@
 // Numerak/engine_v2.js
 import { GraphCompiler, isControlFlowNode, getControlFlowOpName } from './engine/GraphCompiler.js';
 import { processRegistry } from './engine/ProcessRegistry.js';
+import { executeInstructionsOnCpuHeap, writeInputsToCpuHeap } from './engine/CpuGraphInterpreter.js';
 
 export class NumerakEngineV2 {
     constructor(runtime, options = {}) {
-        this.runtime = runtime;
-        this.device = runtime.device;
-        this.compiler = new GraphCompiler(runtime, options);
+        this.runtime = runtime || { device: null, mode: 'js', log: () => {} };
+        this.device = (options && options.mode === 'js') ? null : (this.runtime.device || null);
+        this.compiler = new GraphCompiler(this.runtime, options);
         this.listeners = new Map();
         this.job_counter = 0;
         this.graphCache = new Map();
@@ -142,6 +143,113 @@ export class NumerakEngineV2 {
             const { device } = this;
             const nodesList = Array.isArray(graph) ? graph : (graph.nodes || []);
             const cacheKey = this._hashGraph(nodesList, batch_size);
+
+            if (!device) {
+                await Promise.resolve();
+                let cached = this.graphCache.get(cacheKey);
+                if (!cached) {
+                    const opcodeMap = new Map(this.compiler.buildOpcodeMap(nodesList));
+                    const compiled = this.compiler.compile(nodesList, batch_size, output_node_id);
+                    const totalHeapPerJob = Math.max(1, compiled.heap_gen_id) * this.compiler.options.limbCount;
+                    const cpuHeap = new Uint32Array(totalHeapPerJob * batch_size);
+                    cached = {
+                        isCpu: true,
+                        compiled,
+                        baseCompiled: compiled,
+                        wasStreamed: false,
+                        cpuHeap,
+                        opcodeMap,
+                        allocatedBatchSize: batch_size,
+                        lastBatchSize: batch_size,
+                        allocatedHeapGenId: compiled.heap_gen_id,
+                        instructionBufferSize: Math.max(compiled.instructions.byteLength, 65536),
+                        totalHeapPerJob,
+                        wgsl: null
+                    };
+                    this.graphCache.set(cacheKey, cached);
+                } else if (cached.wasStreamed) {
+                    cached.compiled = cached.baseCompiled;
+                    cached.lastBatchSize = batch_size;
+                    cached.wasStreamed = false;
+                }
+
+                this.jobCache.set(job_id, cached);
+                const { compiled, cpuHeap, opcodeMap, totalHeapPerJob } = cached;
+                const { heap_map } = compiled;
+                const limbCount = this.compiler.options.limbCount;
+                const fpBits = this.compiler.options.fpBits;
+
+                let final_output_var = compiled.final_output_var;
+                if (output_node_id) {
+                    if (heap_map.has(output_node_id)) {
+                        const h = heap_map.get(output_node_id);
+                        final_output_var = { external_id: output_node_id, heap_index: h.heap_index, size: h.size || 1 };
+                    } else {
+                        const target_node = nodesList.find(n => n.id === output_node_id);
+                        if (target_node) {
+                            for (const [ext_id, h] of heap_map.entries()) {
+                                if (h.logical_names && h.logical_names.some(ln => ln.startsWith(target_node.id + '.'))) {
+                                    final_output_var = { external_id: ext_id, heap_index: h.heap_index, size: h.size || 1 };
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                writeInputsToCpuHeap(cpuHeap, heap_map, inputs, batch_size, totalHeapPerJob, limbCount);
+                executeInstructionsOnCpuHeap({
+                    heap: cpuHeap,
+                    instructions: compiled.instructions,
+                    instructionCount: compiled.instruction_count,
+                    opcodeMap,
+                    heapMap: heap_map,
+                    exp2LutBuffer: compiled.exp2_lut_buffer,
+                    options: this.compiler.options,
+                    batchSize: batch_size,
+                    totalHeapPerJob
+                });
+
+                if (!do_readback) {
+                    this.emit(job_id, null, { status: 'dispatched', backend: 'cpu' });
+                    return;
+                }
+
+                const full_heap_array = cpuHeap.slice();
+                const results = [];
+                const finalSize = final_output_var ? (final_output_var.size || 1) : 1;
+                for (let i = 0; i < batch_size; i++) {
+                    if (final_output_var) {
+                        const elementOffset = i * totalHeapPerJob + final_output_var.heap_index * limbCount;
+                        const single_result = full_heap_array.slice(elementOffset, elementOffset + finalSize * limbCount);
+                        single_result.limbCount = limbCount;
+                        single_result.fpBits = fpBits;
+                        results.push({
+                            [final_output_var.external_id]: single_result,
+                            results: single_result,
+                            limbCount,
+                            fpBits,
+                            backend: 'cpu'
+                        });
+                    } else {
+                        results.push({
+                            results: new Uint32Array(0),
+                            limbCount,
+                            fpBits,
+                            backend: 'cpu'
+                        });
+                    }
+                }
+                results.fullHeap = full_heap_array;
+                results.heapMap = heap_map;
+                results.instructions = compiled.instructions;
+                results.limbCount = limbCount;
+                results.fpBits = fpBits;
+                results.backend = 'cpu';
+
+                this.emit(job_id, null, results);
+                return;
+            }
             
             const getProcessName = n => typeof n.process === 'string' ? n.process : n.process.constructor.name;
             const used_opcodes =
@@ -411,6 +519,37 @@ export class NumerakEngineV2 {
                 throw new Error(`Streamed instruction stream (${compiled.instructions.byteLength} B) exceeds buffer capacity (${cached.instructionBufferSize} B)`);
             }
             
+            if (cached.isCpu || !device) {
+                const limbCount = this.compiler.options.limbCount;
+                cached.lastBatchSize = effectiveBatch;
+                if (new_inputs) {
+                    writeInputsToCpuHeap(cached.cpuHeap, compiled.heap_map, new_inputs, effectiveBatch, cached.totalHeapPerJob, limbCount);
+                }
+                cached.compiled = compiled;
+                cached.wasStreamed = true;
+                const tDispatch = performance.now();
+                executeInstructionsOnCpuHeap({
+                    heap: cached.cpuHeap,
+                    instructions: compiled.instructions,
+                    instructionCount: compiled.instruction_count,
+                    opcodeMap: cached.opcodeMap,
+                    heapMap: compiled.heap_map,
+                    exp2LutBuffer: compiled.exp2_lut_buffer,
+                    options: this.compiler.options,
+                    batchSize: effectiveBatch,
+                    totalHeapPerJob: cached.totalHeapPerJob
+                });
+                const tEnd = performance.now();
+                this.lastStreamStats = {
+                    compileAndWriteMs: tDispatch - t0,
+                    gpuDispatchMs: tEnd - tDispatch,
+                    totalMs: tEnd - t0,
+                    instructionCount: compiled.instruction_count,
+                    backend: 'cpu'
+                };
+                return true;
+            }
+            
             device.queue.writeBuffer(cached.instructionBuffer, 0, compiled.instructions);
             const countArray = new Uint32Array([compiled.instruction_count]);
             device.queue.writeBuffer(cached.countBuffer, 0, countArray);
@@ -455,7 +594,9 @@ export class NumerakEngineV2 {
         
         const effectiveBatch = batch_size ?? cached.lastBatchSize ?? 1;
         const { compiled, heapBuffer, totalHeapPerJob } = cached;
-        const full_heap_array = await this.runtime.readback(heapBuffer, Uint32Array);
+        const full_heap_array = cached.isCpu
+            ? cached.cpuHeap.slice()
+            : await this.runtime.readback(heapBuffer, Uint32Array);
         
         let final_output_var = compiled.final_output_var;
         if (output_node_id && compiled.heap_map.has(output_node_id)) {

@@ -75,11 +75,13 @@ const libraryFiles = [
     'wgsl/pba_subtract_parallel.wgsl'
 ];
 
-export const wgsl_stdlib = {};
-let isStdlibLoaded = false;
+import { WGSL_STDLIB_BUNDLE } from './wgsl_bundle.js';
 
-export async function load_wgsl_stdlib() {
-    if (isStdlibLoaded && Object.keys(wgsl_stdlib).length > 0) {
+export const wgsl_stdlib = { ...WGSL_STDLIB_BUNDLE };
+let isStdlibLoaded = true;
+
+export async function load_wgsl_stdlib({ reloadFromDisk = false } = {}) {
+    if (!reloadFromDisk && isStdlibLoaded && Object.keys(wgsl_stdlib).length > 0) {
         return wgsl_stdlib;
     }
 
