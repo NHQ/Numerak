@@ -1566,3 +1566,4 @@ export class GoldenHomomorphicWebGPU {
 }
 
 export * from './GoldenSymbolicShiftHE.js';
+export * from './GoldenHE128.js';
