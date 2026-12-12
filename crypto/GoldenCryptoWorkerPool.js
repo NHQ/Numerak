@@ -1,0 +1,211 @@
+import os from 'node:os';
+import { Worker } from 'node:worker_threads';
+
+/**
+ * GoldenCryptoWorkerPool — Persistent Multi-Core `worker_threads` + `SharedArrayBuffer` Pool
+ * for Pure-Golden Cryptography (modeled on `math/GoldenHarmonicVerifyWorker.js`).
+ *
+ * Accelerates CPU-bound cryptographic stages across all physical CPU cores with zero-copy
+ * `SharedArrayBuffer` key sharing and transferable output buffers:
+ *  - `verifyKemFoBatch`: parallel IND-CCA2 FO re-encryption for `GoldenIntegerLadderKEMWebGPU`
+ *  - `generateHe128KeyRows`: parallel 128-bit+ PQ RLK / RLK-RNS6 / Galois Key generation
+ *  - `aeadEncryptFramesParallel`: parallel multi-core CPU Pure-Golden AEAD for no-GPU servers
+ */
+export class GoldenCryptoWorkerPool {
+  constructor({ numWorkers = null } = {}) {
+    const cpuCount = typeof os.availableParallelism === 'function'
+      ? os.availableParallelism()
+      : os.cpus().length;
+    this.numWorkers = Math.max(1, numWorkers ?? Math.min(8, Math.max(2, cpuCount)));
+    this._workerUrl = new URL('./GoldenCryptoWorker.js', import.meta.url);
+    this._workers = [];
+    this._pending = new Map();
+    this._nextJobId = 1;
+    this._rrCursor = 0;
+    this._destroyed = false;
+
+    for (let i = 0; i < this.numWorkers; i++) {
+      const w = new Worker(this._workerUrl);
+      w.on('message', (msg) => {
+        const entry = this._pending.get(msg.jobId);
+        if (!entry) return;
+        this._pending.delete(msg.jobId);
+        if (msg.type === 'ok') entry.resolve(msg);
+        else entry.reject(new Error(msg.error || 'GoldenCryptoWorker error'));
+      });
+      w.on('error', (err) => {
+        for (const [id, entry] of this._pending.entries()) {
+          if (entry.workerIdx === i) {
+            this._pending.delete(id);
+            entry.reject(err);
+          }
+        }
+      });
+      this._workers.push(w);
+    }
+  }
+
+  _nextWorkerIdx() {
+    const idx = this._rrCursor;
+    this._rrCursor = (this._rrCursor + 1) % this.numWorkers;
+    return idx;
+  }
+
+  _dispatch(workerIdx, payload, transferList = []) {
+    if (this._destroyed) throw new Error('GoldenCryptoWorkerPool has been destroyed');
+    const jobId = this._nextJobId++;
+    return new Promise((resolve, reject) => {
+      this._pending.set(jobId, { resolve, reject, workerIdx });
+      this._workers[workerIdx].postMessage({ ...payload, jobId }, transferList);
+    });
+  }
+
+  /**
+   * Parallel IND-CCA2 Fujisaki-Okamoto deterministic re-encryption verification across all workers.
+   */
+  async verifyKemFoBatch(profileName, publicKey, zBytes, mPrimes, ctBytesList, xofKind = 'shake256') {
+    const B = mPrimes.length;
+    const W = Math.min(this.numWorkers, B);
+    const pkWire = {
+      rho: publicKey.rho,
+      hBytes: publicKey.hBytes,
+      pkHash: publicKey.pkHash
+    };
+
+    const jobs = [];
+    const sliceRanges = [];
+    const baseChunk = Math.floor(B / W);
+    const extra = B % W;
+    let cursor = 0;
+    for (let w = 0; w < W; w++) {
+      const len = baseChunk + (w < extra ? 1 : 0);
+      const start = cursor;
+      const end = start + len;
+      cursor = end;
+      sliceRanges.push([start, end]);
+      jobs.push(
+        this._dispatch(this._nextWorkerIdx(), {
+          type: 'kem_fo_verify_slice',
+          profileName,
+          publicKey: pkWire,
+          zBytes,
+          mPrimes: mPrimes.slice(start, end),
+          ctBytesList: ctBytesList.slice(start, end),
+          xofKind
+        })
+      );
+    }
+
+    const responses = await Promise.all(jobs);
+    const sharedSecrets = new Array(B);
+    for (let w = 0; w < W; w++) {
+      const [start, end] = sliceRanges[w];
+      const flat = responses[w].flat;
+      for (let i = 0; i < end - start; i++) {
+        sharedSecrets[start + i] = flat.slice(i * 32, (i + 1) * 32);
+      }
+    }
+    return sharedSecrets;
+  }
+
+  /**
+   * Parallel 128-bit+ PQ HE key-switching gadget row generation using zero-copy `SharedArrayBuffer`
+   * key state (`sHat` and `targetLimbs`).
+   */
+  async generateHe128KeyRows(kind, N, sHat, targetLimbs, numDigits) {
+    const sHatSAB = new SharedArrayBuffer(3 * N * 4);
+    const targetLimbsSAB = new SharedArrayBuffer(3 * N * 4);
+    const sHatView = new Uint32Array(sHatSAB);
+    const targetView = new Uint32Array(targetLimbsSAB);
+    for (let l = 0; l < 3; l++) {
+      sHatView.set(sHat[l], l * N);
+      targetView.set(targetLimbs[l], l * N);
+    }
+
+    const W = Math.min(this.numWorkers, numDigits);
+    const buckets = Array.from({ length: W }, () => []);
+    for (let d = 0; d < numDigits; d++) buckets[d % W].push(d);
+
+    const jobs = buckets.map((digitIndices) =>
+      this._dispatch(this._nextWorkerIdx(), {
+        type: 'he128_keygen_rows',
+        kind,
+        N,
+        sHatSAB,
+        targetLimbsSAB,
+        digitIndices
+      })
+    );
+
+    const responses = await Promise.all(jobs);
+    const aHatRows = Array.from({ length: numDigits }, () => new Array(3));
+    const bHatRows = Array.from({ length: numDigits }, () => new Array(3));
+    for (const resp of responses) {
+      const { digitIndices, outA, outB } = resp;
+      for (let r = 0; r < digitIndices.length; r++) {
+        const d = digitIndices[r];
+        for (let l = 0; l < 3; l++) {
+          const off = (r * 3 + l) * N;
+          aHatRows[d][l] = outA.slice(off, off + N);
+          bHatRows[d][l] = outB.slice(off, off + N);
+        }
+      }
+    }
+    return { aHatRows, bHatRows };
+  }
+
+  /**
+   * Parallel multi-core CPU Pure-Golden AEAD encryption across `frames`
+   * (`[{ nonce12, plaintext, aad }]`) using zero-copy `SharedArrayBuffer` input packing.
+   */
+  async aeadEncryptFramesParallel(key32, frames) {
+    const total = frames.length;
+    if (total === 0) return { frames: [], totalMs: 0, throughputMBs: 0 };
+    const t0 = performance.now();
+    const W = Math.min(this.numWorkers, total);
+    let totalBytes = 0;
+    for (let i = 0; i < total; i++) totalBytes += frames[i].plaintext.length;
+
+    const ptSAB = new SharedArrayBuffer(Math.max(1, totalBytes));
+    const ptShared = new Uint8Array(ptSAB);
+    const buckets = Array.from({ length: W }, () => []);
+    let off = 0;
+    for (let i = 0; i < total; i++) {
+      const f = frames[i];
+      ptShared.set(f.plaintext, off);
+      buckets[i % W].push({
+        idx: i,
+        nonce12: f.nonce12,
+        ptOff: off,
+        ptLen: f.plaintext.length,
+        aad: f.aad || new Uint8Array(0)
+      });
+      off += f.plaintext.length;
+    }
+
+    const jobs = buckets.map((slice) =>
+      this._dispatch(this._nextWorkerIdx(), { type: 'aead_encrypt_slice', key32, ptSAB, frames: slice })
+    );
+    const responses = await Promise.all(jobs);
+    const out = new Array(total);
+    for (const resp of responses) {
+      for (const item of resp.results) {
+        out[item.idx] = { ciphertext: item.ciphertext, tag: item.tag };
+      }
+    }
+    const totalMs = performance.now() - t0;
+    return {
+      frames: out,
+      totalMs,
+      throughputMBs: (totalBytes / (1024 * 1024)) / (totalMs / 1000)
+    };
+  }
+
+  async destroy() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    await Promise.all(this._workers.map((w) => w.terminate()));
+    this._workers = [];
+    this._pending.clear();
+  }
+}

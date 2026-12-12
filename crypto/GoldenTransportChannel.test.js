@@ -17,7 +17,8 @@ import {
   initiateGoldenClientHandshake,
   acceptGoldenServerHandshake,
   completeGoldenClientMutualHandshake,
-  GoldenStreamCipherWebGPU
+  GoldenStreamCipherWebGPU,
+  GoldenAeadWebGPU
 } from './GoldenTransportChannel.js';
 
 function popcount32(x) {
@@ -235,11 +236,92 @@ describe('GoldenTransportChannel: 100% Pure-Golden Bidirectional PQ Transport (P
     const oddCpu = goldenArx512XorStream(key, nonce, 99, oddPt);
     const oddGpu = await gpuCipher.xorStreamGPU(key, nonce, 99, oddPt);
     assert.deepEqual(oddGpu.output, oddCpu);
+    gpuCipher.destroy();
 
     console.log(
       `  [Path 1 Pure-Golden 4 MiB Benchmark] CPU Golden-ARX-512 stream=${cpuStreamMBs.toFixed(1)} MB/s (${cpuStreamMs.toFixed(2)}ms) | ` +
         `CPU Full AEAD (+L_313 MAC)=${aeadMBs.toFixed(1)} MB/s (${aeadEncMs.toFixed(2)}ms) | ` +
         `WebGPU Golden-ARX-512=${gpuRes.throughputMBs.toFixed(1)} MB/s (gpu=${gpuRes.gpuMs.toFixed(2)}ms, 100% bit-exact parity)`
+    );
+  });
+
+  it('verifies Optimization #2 & #3: WebGPU L=7 CIOS Montgomery Striped F_{L_313} Poly-MAC AEAD & 2-Slot Async Ping-Pong (32 MiB)', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const key = new Uint8Array(randomBytes(32));
+    const nonce = new Uint8Array(randomBytes(12));
+    const gpuAead = new GoldenAeadWebGPU(runtime.device, { numStripes: 1024 });
+
+    // 1. 100% BIT-EXACT GPU == CPU parity across ALL edge sizes (0B, <24B, exact 24B, <W blocks, exact W blocks, >W blocks, odd tails, empty & non-empty AAD)
+    const edgeSizes = [0, 1, 23, 24, 25, 63, 64, 65, 24 * 1024 - 1, 24 * 1024, 24 * 1024 + 1, 24 * 1024 + 19, 24 * 2500 + 7];
+    for (const sz of edgeSizes) {
+      const pt = new Uint8Array(randomBytes(sz));
+      const aad = sz % 2 === 0 ? Buffer.from(`edge-aad-${sz}`) : new Uint8Array(0);
+      const cpuRes = goldenAeadEncrypt(key, nonce, pt, aad);
+      const gpuRes = await gpuAead.aeadEncryptGPU(key, nonce, pt, aad);
+
+      assert.deepEqual(gpuRes.ciphertext, cpuRes.ciphertext, `GPU==CPU AEAD ciphertext mismatch at size ${sz}`);
+      assert.deepEqual(gpuRes.tag, cpuRes.tag, `GPU==CPU L_313 28B MAC tag mismatch at size ${sz}`);
+
+      const decGpu = await gpuAead.aeadDecryptGPU(key, nonce, gpuRes.ciphertext, gpuRes.tag, aad);
+      assert.deepEqual(decGpu, pt, `GPU AEAD decrypt mismatch at size ${sz}`);
+
+      if (sz > 0) {
+        const badCt = new Uint8Array(gpuRes.ciphertext);
+        badCt[sz >>> 1] ^= 0x01;
+        await assert.rejects(() => gpuAead.aeadDecryptGPU(key, nonce, badCt, gpuRes.tag, aad), /MAC mismatch/);
+      }
+      const badTag = new Uint8Array(gpuRes.tag);
+      badTag[13] ^= 0x40;
+      await assert.rejects(() => gpuAead.aeadDecryptGPU(key, nonce, gpuRes.ciphertext, badTag, aad), /MAC mismatch/);
+    }
+
+    // 2. Single 4 MiB Full Pure-Golden AEAD GPU vs CPU benchmark
+    const chunkSize = 4 * 1024 * 1024; // 4 MiB
+    const buf4 = new Uint8Array(chunkSize);
+    for (let i = 0; i < chunkSize; i++) buf4[i] = (i * 131 + 17) & 0xff;
+    const aad4 = Buffer.from('gpu-aead-4MiB');
+
+    const tCpu0 = performance.now();
+    const cpu4 = goldenAeadEncrypt(key, nonce, buf4, aad4);
+    const cpu4Ms = performance.now() - tCpu0;
+    const cpu4MBs = 4 / (cpu4Ms / 1000);
+
+    // Warmup pool on 4 MiB, then time pooled single-frame GPU AEAD
+    await gpuAead.aeadEncryptGPU(key, nonce, buf4, aad4);
+    const gpu4 = await gpuAead.aeadEncryptGPU(key, nonce, buf4, aad4);
+    assert.deepEqual(gpu4.tag, cpu4.tag);
+    assert.equal(gpu4.ciphertext[0], cpu4.ciphertext[0]);
+    assert.equal(gpu4.ciphertext[chunkSize - 1], cpu4.ciphertext[chunkSize - 1]);
+
+    // 3. 2-Slot Async Ping-Pong over 8 x 4 MiB = 32 MiB (Full Pure-Golden AEAD + Stream-Only!)
+    const frames = Array.from({ length: 8 }, (_, idx) => {
+      const n = new Uint8Array(12);
+      n[0] = idx + 1;
+      n[11] = 0xa5;
+      return { nonce12: n, plaintext: buf4, aad: Buffer.from(`frame-${idx}`) };
+    });
+
+    const ppAead = await gpuAead.aeadEncryptFramesPingPongGPU(key, frames);
+    // Spot-verify frame 0 and frame 7 against CPU goldenAeadDecrypt (wire-compatible!)
+    const dec0 = goldenAeadDecrypt(key, frames[0].nonce12, ppAead.frames[0].ciphertext, ppAead.frames[0].tag, frames[0].aad);
+    const dec7 = goldenAeadDecrypt(key, frames[7].nonce12, ppAead.frames[7].ciphertext, ppAead.frames[7].tag, frames[7].aad);
+    assert.equal(dec0[0], buf4[0]);
+    assert.equal(dec7[chunkSize - 1], buf4[chunkSize - 1]);
+
+    const gpuStream = new GoldenStreamCipherWebGPU(runtime.device);
+    await gpuStream.xorStreamGPU(key, nonce, 1, buf4); // warmup
+    const ppStream = await gpuStream.xorChunksPingPongGPU(key, nonce, 1, frames.map((f) => f.plaintext));
+    assert.equal(ppStream.outputs[0][0], cpu4.ciphertext[0]);
+
+    gpuStream.destroy();
+    gpuAead.destroy();
+
+    console.log(
+      `  [Opt #2 & #3 WebGPU Fused AEAD (ARX-512 + L=7 CIOS F_{L_313} MAC)] ` +
+        `4 MiB Full AEAD: CPU=${cpu4MBs.toFixed(1)} MB/s (${cpu4Ms.toFixed(1)}ms) -> GPU=${gpu4.throughputMBs.toFixed(1)} MB/s (${gpu4.totalMs.toFixed(2)}ms, ${(gpu4.throughputMBs / cpu4MBs).toFixed(1)}x speedup!) | ` +
+        `32 MiB 2-Slot Ping-Pong: Full AEAD=${ppAead.throughputMBs.toFixed(1)} MB/s (${ppAead.totalMs.toFixed(1)}ms), Stream-Only=${ppStream.throughputMBs.toFixed(1)} MB/s (${ppStream.totalMs.toFixed(1)}ms)`
     );
   });
 });

@@ -298,10 +298,10 @@ function decodeGolay22BitsToSeed256ConstTime(coded528) {
   return { seed32, ok: allOkBit === 1, totalErrorsCorrected };
 }
 
-function pkeEncryptDeterministic(ctx, publicKey, seed32, coins32, xof = shake256) {
+function pkeEncryptDeterministic(ctx, publicKey, seed32, coins32, xof = shake256, precomp = null) {
   const { Q, rep, codedBits, usedSlots, maskByteLen, byteLen, slotPositions } = ctx;
-  const Fpub = expandPublicGeneratorF(ctx, publicKey.rho, xof);
-  const H = bytesLEToBigInt(publicKey.hBytes);
+  const Fpub = precomp ? precomp.Fpub : expandPublicGeneratorF(ctx, publicKey.rho, xof);
+  const H = precomp ? precomp.H : bytesLEToBigInt(publicKey.hBytes);
 
   const R = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-R', xof);
   const E1 = sampleSparseLucasLadder(ctx, coins32, 'numerak-int-ladder-E1', xof);
@@ -327,6 +327,34 @@ function pkeEncryptDeterministic(ctx, publicKey, seed32, coins32, xof = shake256
   ctBytes.set(bigIntToFixedBytesLE(U, byteLen), 0);
   ctBytes.set(maskBytes, byteLen);
   return ctBytes;
+}
+
+/**
+ * Verifies a slice of recovered 256-bit seeds via exact IND-CCA2 Fujisaki-Okamoto
+ * deterministic re-encryption and constant-time implicit rejection (shared by main thread & workers).
+ */
+export function foVerifyBatchSlice(profileName, publicKey, zBytes, mPrimes, ctBytesList, xof = shake256) {
+  const ctx = getProfileContext(profileName);
+  const precomp = {
+    Fpub: expandPublicGeneratorF(ctx, publicKey.rho, xof),
+    H: bytesLEToBigInt(publicKey.hBytes)
+  };
+  const count = mPrimes.length;
+  const sharedSecrets = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const mPrime = mPrimes[i];
+    const ctBytes = ctBytesList[i];
+    const gPrime = xof([mPrime, publicKey.pkHash], 64);
+    const kBarPrime = gPrime.slice(0, 32);
+    const coinsPrime = gPrime.slice(32, 64);
+    const ctPrime = pkeEncryptDeterministic(ctx, publicKey, mPrime, coinsPrime, xof, precomp);
+    const ctHash = xof(ctBytes, 32);
+    const kOk = xof([kBarPrime, ctHash], 32);
+    const kRej = xof([zBytes, ctHash], 32);
+    const isMatch = ctEqualBytes(ctBytes, ctPrime);
+    sharedSecrets[i] = ctSelectBytes(isMatch, kOk, kRej);
+  }
+  return sharedSecrets;
 }
 
 function pkeDecryptCPUConstTime(ctx, secretKey, ctBytes) {
@@ -879,12 +907,12 @@ export class GoldenIntegerLadderKEMWebGPU {
    * Batch-reconciles `B` ciphertexts on WebGPU (MWN Zeckendorf + Majority + Constant-Time Golay-24)
    * and completes the IND-CCA2 Fujisaki-Okamoto verification to return `B` 32-byte shared secrets.
    */
-  async decapsulateBatchGPU(secretKey, ciphertexts, { xof = shake256 } = {}) {
+  async decapsulateBatchGPU(secretKey, ciphertexts, { xof = shake256, workerPool = null } = {}) {
     if (!secretKey || secretKey.format !== 'numerak-int-ladder-sk-v1' || secretKey.profile !== this.ctx.name) {
       throw new TypeError(`Expected numerak-int-ladder-sk-v1 secretKey for profile ${this.ctx.name}`);
     }
     const B = ciphertexts.length;
-    if (B === 0) return { sharedSecrets: [], gpuMs: 0, totalMs: 0, recoveredSeeds: [] };
+    if (B === 0) return { sharedSecrets: [], gpuMs: 0, foVerifyMs: 0, totalMs: 0, recoveredSeeds: [] };
 
     const tTotal0 = performance.now();
     const { Q, p, rep, usedSlots, invStride, byteLen, maskByteLen, limbCount, codedBits } = this.ctx;
@@ -957,9 +985,10 @@ export class GoldenIntegerLadderKEMWebGPU {
 
     for (const buf of [uniBuf, remBuf, maskBuf, votesBuf, outBuf, readBuf]) buf.destroy();
 
-    // Complete FO IND-CCA2 re-encryption verification & constant-time implicit rejection for each item
-    const sharedSecrets = new Array(B);
+    // Unpack recovered 256-bit seeds from GPU output
     const recoveredSeeds = new Array(B);
+    const mPrimes = new Array(B);
+    const ctBytesList = new Array(B);
     for (let b = 0; b < B; b++) {
       const mPrime = new Uint8Array(32);
       const base = b * 9;
@@ -971,24 +1000,41 @@ export class GoldenIntegerLadderKEMWebGPU {
         mPrime[w * 4 + 3] = (word >>> 24) & 0xff;
       }
       recoveredSeeds[b] = { seed32: mPrime, golayOk: outWords[base + 8] === 1 };
-
-      const ctBytes = ciphertexts[b].bytes;
-      const gPrime = xof([mPrime, secretKey.publicKey.pkHash], 64);
-      const kBarPrime = gPrime.slice(0, 32);
-      const coinsPrime = gPrime.slice(32, 64);
-      const ctPrime = pkeEncryptDeterministic(this.ctx, secretKey.publicKey, mPrime, coinsPrime, xof);
-      const ctHash = xof(ctBytes, 32);
-      const kOk = xof([kBarPrime, ctHash], 32);
-      const kRej = xof([secretKey.z, ctHash], 32);
-
-      const isMatch = ctEqualBytes(ctBytes, ctPrime);
-      sharedSecrets[b] = ctSelectBytes(isMatch, kOk, kRej);
+      mPrimes[b] = mPrime;
+      ctBytesList[b] = ciphertexts[b].bytes;
     }
+
+    // Complete FO IND-CCA2 re-encryption verification & constant-time implicit rejection
+    // (dispatched across multi-core workerPool when provided!)
+    const tFo0 = performance.now();
+    let sharedSecrets;
+    const xofKind = xof === shake256 ? 'shake256' : (xof && xof.name === 'goldenSpongeXof' ? 'golden' : null);
+    if (workerPool && xofKind && B >= 2) {
+      sharedSecrets = await workerPool.verifyKemFoBatch(
+        this.ctx.name,
+        secretKey.publicKey,
+        secretKey.z,
+        mPrimes,
+        ctBytesList,
+        xofKind
+      );
+    } else {
+      sharedSecrets = foVerifyBatchSlice(
+        this.ctx.name,
+        secretKey.publicKey,
+        secretKey.z,
+        mPrimes,
+        ctBytesList,
+        xof
+      );
+    }
+    const foVerifyMs = performance.now() - tFo0;
 
     return {
       sharedSecrets,
       recoveredSeeds,
       gpuMs,
+      foVerifyMs,
       totalMs: performance.now() - tTotal0
     };
   }

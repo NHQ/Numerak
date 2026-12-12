@@ -812,6 +812,53 @@ export function heApplyGaloisAutomorphism(ctGloat, gsk) {
   };
 }
 
+/**
+ * O(1) Dihedral D_{2N} Lazy Frame Tracking for Mode 1 Gloat Ciphertexts
+ * (analogue of GoldenMetaScalingEngine Lazy mu_6-Frame):
+ * Tracks `(lazyChiral in {0, 1}, lazyShift in [0, 2N))` representing operator `X^{lazyShift} * C^{lazyChiral}(ct)`.
+ *   - Chaining K slot shifts fuses into 1 shift in O(1) (~0 ns).
+ *   - Applying TWO Chiral Mirrors cancels in O(1) with ZERO key-switching noise and ZERO Galois NTTs!
+ *   - Exact dihedral relation: `C(X^s * C^c(ct)) = X^{-s} * C^{c ^ 1}(ct)`.
+ */
+export function heGloatShiftLazy(ctGloat, k) {
+  const twoN = ctGloat.N << 1;
+  const curS = ctGloat.lazyShift || 0;
+  const nextS = (((curS + k) % twoN) + twoN) % twoN;
+  return {
+    ...ctGloat,
+    lazyShift: nextS,
+    lazyChiral: ctGloat.lazyChiral ? 1 : 0
+  };
+}
+
+export function heGloatChiralMirrorLazy(ctGloat) {
+  const twoN = ctGloat.N << 1;
+  const curS = ctGloat.lazyShift || 0;
+  const curC = ctGloat.lazyChiral ? 1 : 0;
+  return {
+    ...ctGloat,
+    lazyShift: (twoN - curS) % twoN,
+    lazyChiral: curC ^ 1
+  };
+}
+
+export function heGloatMaterialize(ctGloat, gskChiral = null) {
+  const s = ctGloat.lazyShift || 0;
+  const c = ctGloat.lazyChiral ? 1 : 0;
+  if (s === 0 && c === 0) return ctGloat;
+  let out = ctGloat;
+  if (c === 1) {
+    if (!gskChiral) {
+      throw new TypeError('heGloatMaterialize requires gskChiral (g = 2N - 1) when lazyChiral === 1');
+    }
+    out = heApplyGaloisAutomorphism(out, gskChiral);
+  }
+  if (s !== 0) {
+    out = heGloatShiftSlots(out, s);
+  }
+  return { ...out, lazyShift: 0, lazyChiral: 0 };
+}
+
 // ============================================================================
 // 5. CAPABILITY C — ENCRYPTED GOLDEN ADDITION (x + y) VIA NEGACYCLIC CHIRAL
 //    BLIND ROTATION (`CMux` RGSW TOUR OVER `goldenSoftplus` 1D LUT)
@@ -1376,27 +1423,24 @@ export class GoldenHomomorphicWebGPU {
       layout: 'auto',
       compute: { module: this.module, entryPoint: 'main' }
     });
+    this._batchPool = null;
   }
 
-  async _dispatchBatch(opCode, ctListA, ctListB, kInt = 1) {
-    const packedA = packGloatCiphertextBatch(ctListA);
-    const { B, N, tot } = packedA;
-    const packedBFlat = ctListB ? packGloatCiphertextBatch(ctListB).flat : new Uint32Array(4);
-
-    const k = Math.trunc(kInt);
-    const uniWords = new Uint32Array([tot, opCode, modPosQ(k), modPosQ(Math.abs(k))]);
-
+  _ensureBatchPool(byteLen) {
+    const cap = Math.max(256, byteLen);
+    if (this._batchPool && this._batchPool.cap >= cap) return this._batchPool;
+    if (this._batchPool) {
+      for (const b of [
+        this._batchPool.uniBuf, this._batchPool.aBuf, this._batchPool.bBuf,
+        this._batchPool.outBuf, this._batchPool.readBuf
+      ]) b.destroy();
+    }
     const dev = this.device;
-    const uniBuf = dev.createBuffer({ size: uniWords.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const aBuf = dev.createBuffer({ size: packedA.flat.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const bBuf = dev.createBuffer({ size: Math.max(16, packedBFlat.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const outBuf = dev.createBuffer({ size: packedA.flat.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    const readBuf = dev.createBuffer({ size: packedA.flat.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-
-    dev.queue.writeBuffer(uniBuf, 0, uniWords);
-    dev.queue.writeBuffer(aBuf, 0, packedA.flat);
-    dev.queue.writeBuffer(bBuf, 0, packedBFlat);
-
+    const uniBuf = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const aBuf = dev.createBuffer({ size: cap, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const bBuf = dev.createBuffer({ size: cap, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const outBuf = dev.createBuffer({ size: cap, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const readBuf = dev.createBuffer({ size: cap, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const bindGroup = dev.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
       entries: [
@@ -1406,23 +1450,39 @@ export class GoldenHomomorphicWebGPU {
         { binding: 3, resource: { buffer: outBuf } }
       ]
     });
+    this._batchPool = { cap, uniBuf, aBuf, bBuf, outBuf, readBuf, bindGroup };
+    return this._batchPool;
+  }
+
+  async _dispatchBatch(opCode, ctListA, ctListB, kInt = 1) {
+    const packedA = packGloatCiphertextBatch(ctListA);
+    const { B, N, tot } = packedA;
+    const packedBFlat = ctListB ? packGloatCiphertextBatch(ctListB).flat : null;
+    const byteLen = packedA.flat.byteLength;
+
+    const k = Math.trunc(kInt);
+    const uniWords = new Uint32Array([tot, opCode, modPosQ(k), modPosQ(Math.abs(k))]);
+    const dev = this.device;
+    const pool = this._ensureBatchPool(byteLen);
+
+    dev.queue.writeBuffer(pool.uniBuf, 0, uniWords);
+    dev.queue.writeBuffer(pool.aBuf, 0, packedA.flat);
+    if (packedBFlat) dev.queue.writeBuffer(pool.bBuf, 0, packedBFlat);
 
     const tGpu0 = performance.now();
     const enc = dev.createCommandEncoder();
     const pass = enc.beginComputePass();
     pass.setPipeline(this.pipeline);
-    pass.setBindGroup(0, bindGroup);
+    pass.setBindGroup(0, pool.bindGroup);
     pass.dispatchWorkgroups(Math.ceil(tot / 256));
     pass.end();
-    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, packedA.flat.byteLength);
+    enc.copyBufferToBuffer(pool.outBuf, 0, pool.readBuf, 0, byteLen);
     dev.queue.submit([enc.finish()]);
 
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const flatOut = new Uint32Array(readBuf.getMappedRange().slice(0));
-    readBuf.unmap();
+    await pool.readBuf.mapAsync(GPUMapMode.READ, 0, byteLen);
+    const flatOut = new Uint32Array(pool.readBuf.getMappedRange(0, byteLen).slice(0));
+    pool.readBuf.unmap();
     const gpuMs = performance.now() - tGpu0;
-
-    for (const buf of [uniBuf, aBuf, bBuf, outBuf, readBuf]) buf.destroy();
 
     const results = unpackGloatCiphertextBatch(flatOut, B, N, ctListA[0].slots);
     return {
@@ -1431,6 +1491,16 @@ export class GoldenHomomorphicWebGPU {
       totalSlots: tot,
       mOpsPerSec: (tot / 1e6) / (gpuMs / 1000)
     };
+  }
+
+  destroy() {
+    if (this._batchPool) {
+      for (const b of [
+        this._batchPool.uniBuf, this._batchPool.aBuf, this._batchPool.bBuf,
+        this._batchPool.outBuf, this._batchPool.readBuf
+      ]) b.destroy();
+      this._batchPool = null;
+    }
   }
 
   mulBatchGPU(ctListA, ctListB) {
@@ -1562,6 +1632,677 @@ export class GoldenHomomorphicWebGPU {
       gOpsPerSec,
       bandwidthGBs
     };
+  }
+}
+
+// ============================================================================
+// 7. CAPABILITY E — WEBGPU L1-SRAM BATCHED TFHE NEGACYCLIC BLIND ROTATION
+//    (`GoldenBlindRotationWebGPU` — Pure-u32, 4 KiB L1-SRAM N=1024 NTT,
+//     ALL nLwe CMux steps + Sample-Extract + kskOut in ONE Metal command buffer!)
+// ============================================================================
+
+const BR_WGSL_MOD_Q = /* wgsl */ `
+const Q: u32 = 1073479681u;
+const C_RED: u32 = 262143u;
+
+fn add_mod_q(a: u32, b: u32) -> u32 {
+  let s = a + b;
+  return select(s, s - Q, s >= Q);
+}
+
+fn sub_mod_q(a: u32, b: u32) -> u32 {
+  return select(a + Q - b, a - b, a >= b);
+}
+
+fn mul_pow2_10(x: u32) -> u32 {
+  let s = ((x & 0xfffffu) << 10u) + ((x >> 20u) * C_RED);
+  return select(s, s - Q, s >= Q);
+}
+
+fn mul_small10(c: u32, b: u32) -> u32 {
+  var p0 = c * (b & 0xfffffu);
+  p0 = select(p0, p0 - Q, p0 >= Q);
+  let t = c * (b >> 20u);
+  let p1_raw = ((t & 0x3ffu) << 20u) + ((t >> 10u) * C_RED);
+  let p1 = select(p1_raw, p1_raw - Q, p1_raw >= Q);
+  return add_mod_q(p0, p1);
+}
+
+fn mul_mod_q(a: u32, b: u32) -> u32 {
+  var acc = mul_small10((a >> 20u) & 0x3ffu, b);
+  acc = add_mod_q(mul_pow2_10(acc), mul_small10((a >> 10u) & 0x3ffu, b));
+  acc = add_mod_q(mul_pow2_10(acc), mul_small10(a & 0x3ffu, b));
+  return acc;
+}
+`;
+
+function buildBrInitAcc1024WGSL() {
+  return /* wgsl */ `
+struct InitUniforms {
+  batch: u32,
+  _p0: u32,
+  _p1: u32,
+  _p2: u32,
+};
+
+@group(0) @binding(0) var<uniform> uni: InitUniforms;
+@group(0) @binding(1) var<storage, read> test_poly: array<u32, 1024>;
+@group(0) @binding(2) var<storage, read> b_tildes: array<u32>;
+@group(0) @binding(3) var<storage, read_write> acc: array<u32>;
+
+const Q: u32 = 1073479681u;
+
+@compute @workgroup_size(256)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let b = wgid.x;
+  if (b >= uni.batch) {
+    return;
+  }
+  let lid = lid_v.x;
+  let rot = (2048u - (b_tildes[b] & 2047u)) & 2047u;
+  let neg_outer = rot >= 1024u;
+  let s = select(rot, rot - 1024u, neg_outer);
+  let base_a = (b * 2u) * 1024u;
+  let base_b = (b * 2u + 1u) * 1024u;
+
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    acc[base_a + idx] = 0u;
+
+    let wrap = idx < s;
+    let src_i = select(idx - s, idx + 1024u - s, wrap);
+    let do_neg = select(neg_outer, !neg_outer, wrap);
+    let v = test_poly[src_i];
+    let v_neg = select(0u, Q - v, v != 0u);
+    acc[base_b + idx] = select(v, v_neg, do_neg);
+  }
+}
+`;
+}
+
+function buildBrStepPrepFwdNtt1024WGSL() {
+  return /* wgsl */ `
+var<workgroup> smem: array<u32, 1024>; // Exact 4 KiB L1-SRAM (8 concurrent workgroups/core on Metal!)
+
+struct StepUniforms {
+  batch: u32,
+  n_lwe: u32,
+  step: u32,
+  inv_n: u32,
+};
+
+@group(0) @binding(0) var<uniform> uni: StepUniforms;
+@group(0) @binding(1) var<storage, read> a_tildes: array<u32>;
+@group(0) @binding(2) var<storage, read> acc: array<u32>;
+@group(0) @binding(3) var<storage, read> psi_pows: array<u32, 1024>;
+@group(0) @binding(4) var<storage, read> fwd_tw: array<u32, 1024>;
+@group(0) @binding(5) var<storage, read_write> digits_hat: array<u32>;
+
+${BR_WGSL_MOD_Q}
+
+@compute @workgroup_size(256)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let wg = wgid.x;
+  let b = wg >> 5u;
+  if (b >= uni.batch) {
+    return;
+  }
+  let a_tilde = a_tildes[b * uni.n_lwe + uni.step] & 2047u;
+  if (a_tilde == 0u) {
+    return;
+  }
+
+  let lid = lid_v.x;
+  let d_ab = wg & 31u;
+  let ab = d_ab >> 4u;    // 0 = a, 1 = b
+  let digit = d_ab & 15u; // 0..15
+
+  let neg_outer = a_tilde >= 1024u;
+  let s = select(a_tilde, a_tilde - 1024u, neg_outer);
+  let acc_base = (b * 2u + ab) * 1024u;
+  let half_q = Q >> 1u;
+
+  // 1. On-the-fly (X^{a_tilde} - 1)*ACC + balanced base-4 digit extraction + psi twist into L1-SRAM!
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    let wrap = idx < s;
+    let src_i = select(idx - s, idx + 1024u - s, wrap);
+    let do_neg = select(neg_outer, !neg_outer, wrap);
+    let v = acc[acc_base + src_i];
+    let rot_v = select(v, select(0u, Q - v, v != 0u), do_neg);
+    let diff_v = sub_mod_q(rot_v, acc[acc_base + idx]);
+
+    var sval: i32 = select(i32(diff_v), i32(diff_v) - i32(Q), diff_v > half_q);
+    var d_signed: i32 = 0;
+    for (var ll: u32 = 0u; ll <= digit; ll = ll + 1u) {
+      var d = sval & 3;
+      if (d >= 2) { d = d - 4; }
+      d_signed = d;
+      sval = (sval - d) >> 2u;
+    }
+    let d_mod = u32(select(d_signed, i32(Q) + d_signed, d_signed < 0));
+    let br = reverseBits(idx) >> 22u;
+    smem[br] = mul_mod_q(d_mod, psi_pows[idx]);
+  }
+  workgroupBarrier();
+
+  // 2. All 10 Cooley-Tukey butterfly stages inside 4 KiB L1-SRAM
+  for (var st: u32 = 0u; st < 10u; st = st + 1u) {
+    let half = 1u << st;
+    let len = half << 1u;
+    let mask = half - 1u;
+    for (var k: u32 = 0u; k < 2u; k = k + 1u) {
+      let b_idx = lid + k * 256u;
+      let blk = b_idx >> st;
+      let j = b_idx & mask;
+      let i_u = blk * len + j;
+      let i_v = i_u + half;
+      let u = smem[i_u];
+      let v = mul_mod_q(smem[i_v], fwd_tw[mask + j]);
+      smem[i_u] = add_mod_q(u, v);
+      smem[i_v] = sub_mod_q(u, v);
+    }
+    workgroupBarrier();
+  }
+
+  let out_base = wg * 1024u;
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    digits_hat[out_base + idx] = smem[idx];
+  }
+}
+`;
+}
+
+function buildBrStepDotInvNtt1024AccumWGSL() {
+  return /* wgsl */ `
+var<workgroup> smem: array<u32, 1024>;
+
+struct StepUniforms {
+  batch: u32,
+  n_lwe: u32,
+  step: u32,
+  inv_n: u32,
+};
+
+@group(0) @binding(0) var<uniform> uni: StepUniforms;
+@group(0) @binding(1) var<storage, read> a_tildes: array<u32>;
+@group(0) @binding(2) var<storage, read> digits_hat: array<u32>;
+@group(0) @binding(3) var<storage, read> bsk_buf: array<u32>;
+@group(0) @binding(4) var<storage, read> inv_psi_pows: array<u32, 1024>;
+@group(0) @binding(5) var<storage, read> inv_tw: array<u32, 1024>;
+@group(0) @binding(6) var<storage, read_write> acc: array<u32>;
+
+${BR_WGSL_MOD_Q}
+
+@compute @workgroup_size(256)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let wg = wgid.x;
+  let b = wg >> 1u;
+  if (b >= uni.batch) {
+    return;
+  }
+  let a_tilde = a_tildes[b * uni.n_lwe + uni.step] & 2047u;
+  if (a_tilde == 0u) {
+    return;
+  }
+
+  let lid = lid_v.x;
+  let out_ab = wg & 1u; // 0 = outA (rAA, rBA), 1 = outB (rAB, rBB)
+  let step_bsk_base = uni.step * 64u * 1024u;
+  let b_dig_base = b * 32u * 1024u;
+
+  // 1. Fused RGSW 16-digit dot product straight into bit-reversed L1-SRAM
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    var dot = 0u;
+    for (var l: u32 = 0u; l < 16u; l = l + 1u) {
+      let da = digits_hat[b_dig_base + l * 1024u + idx];
+      let db = digits_hat[b_dig_base + (16u + l) * 1024u + idx];
+      let bsk_l = step_bsk_base + (l * 4u) * 1024u + idx;
+      let r_a = bsk_buf[bsk_l + out_ab * 1024u];
+      let r_b = bsk_buf[bsk_l + (2u + out_ab) * 1024u];
+      dot = add_mod_q(dot, mul_mod_q(da, r_a));
+      dot = add_mod_q(dot, mul_mod_q(db, r_b));
+    }
+    smem[reverseBits(idx) >> 22u] = dot;
+  }
+  workgroupBarrier();
+
+  // 2. All 10 inverse Cooley-Tukey stages in 4 KiB L1-SRAM
+  for (var st: u32 = 0u; st < 10u; st = st + 1u) {
+    let half = 1u << st;
+    let len = half << 1u;
+    let mask = half - 1u;
+    for (var k: u32 = 0u; k < 2u; k = k + 1u) {
+      let b_idx = lid + k * 256u;
+      let blk = b_idx >> st;
+      let j = b_idx & mask;
+      let i_u = blk * len + j;
+      let i_v = i_u + half;
+      let u = smem[i_u];
+      let v = mul_mod_q(smem[i_v], inv_tw[mask + j]);
+      smem[i_u] = add_mod_q(u, v);
+      smem[i_v] = sub_mod_q(u, v);
+    }
+    workgroupBarrier();
+  }
+
+  // 3. Untwist (inv_n * inv_psi) and accumulate directly into ACC in-place!
+  let acc_base = wg * 1024u;
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    let delta_v = mul_mod_q(mul_mod_q(smem[idx], uni.inv_n), inv_psi_pows[idx]);
+    acc[acc_base + idx] = add_mod_q(acc[acc_base + idx], delta_v);
+  }
+}
+`;
+}
+
+function buildBrExtractAndKeySwitchWGSL() {
+  return /* wgsl */ `
+struct KsUniforms {
+  batch: u32,
+  n_user: u32,
+  _p0: u32,
+  _p1: u32,
+};
+
+@group(0) @binding(0) var<uniform> uni: KsUniforms;
+@group(0) @binding(1) var<storage, read> acc: array<u32>;
+@group(0) @binding(2) var<storage, read> ksk_out_a: array<u32>;
+@group(0) @binding(3) var<storage, read> ksk_out_b: array<u32>;
+@group(0) @binding(4) var<storage, read_write> lwe_out: array<u32>;
+
+const Q: u32 = 1073479681u;
+
+fn add_mod_q(a: u32, b: u32) -> u32 {
+  let s = a + b;
+  return select(s, s - Q, s >= Q);
+}
+
+fn sub_mod_q(a: u32, b: u32) -> u32 {
+  return select(a + Q - b, a - b, a >= b);
+}
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let stride = uni.n_user + 1u;
+  let total = uni.batch * stride;
+  let tid = gid.x;
+  if (tid >= total) {
+    return;
+  }
+  let b = tid / stride;
+  let col = tid % stride;
+  let is_b = col == uni.n_user;
+  let acc_a_base = (b * 2u) * 1024u;
+  let half_q = Q >> 1u;
+
+  var out_val = select(0u, acc[(b * 2u + 1u) * 1024u], is_b);
+
+  for (var i: u32 = 0u; i < 1024u; i = i + 1u) {
+    let raw = acc[acc_a_base + select(1024u - i, 0u, i == 0u)];
+    let a_i = select(select(0u, Q - raw, raw != 0u), raw, i == 0u);
+    var sval: i32 = select(i32(a_i), i32(a_i) - i32(Q), a_i > half_q);
+    let row_base = i * 16u;
+
+    for (var l: u32 = 0u; l < 16u; l = l + 1u) {
+      var d = sval & 3;
+      if (d >= 2) { d = d - 4; }
+      sval = (sval - d) >> 2u;
+      if (d != 0) {
+        let r_idx = row_base + l;
+        let kv = select(ksk_out_a[r_idx * uni.n_user + col], ksk_out_b[r_idx], is_b);
+        if (d == 1) {
+          out_val = sub_mod_q(out_val, kv);
+        } else if (d == -1) {
+          out_val = add_mod_q(out_val, kv);
+        } else {
+          out_val = add_mod_q(out_val, add_mod_q(kv, kv));
+        }
+      }
+    }
+  }
+  lwe_out[tid] = out_val;
+}
+`;
+}
+
+/**
+ * WebGPU L1-SRAM Batched TFHE Negacyclic Blind Rotation Accelerator (`N = 1024`, 4 KiB L1-SRAM).
+ * Uploads `bskRgsw` + `kskOut` + `testPoly` ONCE to Metal VRAM and executes ALL `nLwe` CMux steps
+ * + Sample-Extract + `kskOut` Key-Switch for `B` parallel encrypted Gloat additions in ONE single
+ * Metal command buffer with 100% BIT-EXACT GPU == CPU ciphertext parity!
+ */
+export class GoldenBlindRotationWebGPU {
+  constructor(device) {
+    if (!device) throw new TypeError('GoldenBlindRotationWebGPU requires a WebGPU GPUDevice');
+    this.device = device;
+
+    const mkPipe = (label, code) => device.createComputePipeline({
+      label: `${label}Pipeline`,
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ label, code }), entryPoint: 'main' }
+    });
+
+    this.initPipeline = mkPipe('GoldenBrInitAcc1024', buildBrInitAcc1024WGSL());
+    this.prepFwdPipeline = mkPipe('GoldenBrStepPrepFwdNtt1024', buildBrStepPrepFwdNtt1024WGSL());
+    this.dotInvAccumPipeline = mkPipe('GoldenBrStepDotInvNtt1024Accum', buildBrStepDotInvNtt1024AccumWGSL());
+    this.extractKsPipeline = mkPipe('GoldenBrExtractKeySwitch', buildBrExtractAndKeySwitchWGSL());
+
+    // Upload N = 1024 negacyclic NTT tables ONCE (~16 KiB total)
+    const tbl = getHeNttTable(1024);
+    this.invN1024 = tbl.invN;
+    const fwdFlat = new Uint32Array(1024);
+    const invFlat = new Uint32Array(1024);
+    for (let st = 0; st < tbl.fwdTwiddles.length; st++) {
+      const half = 1 << st;
+      fwdFlat.set(tbl.fwdTwiddles[st], half - 1);
+      invFlat.set(tbl.invTwiddles[st], half - 1);
+    }
+    const mkStatic = (arr) => {
+      const b = device.createBuffer({ size: arr.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(b, 0, arr);
+      return b;
+    };
+    this.psiBuf = mkStatic(tbl.psiPows);
+    this.invPsiBuf = mkStatic(tbl.invPsiPows);
+    this.fwdTwBuf = mkStatic(fwdFlat);
+    this.invTwBuf = mkStatic(invFlat);
+
+    this._bskRef = null;
+    this._bskGpu = null;
+    this._pool = null;
+  }
+
+  uploadBootstrappingKey(bsk) {
+    if (!bsk || bsk.format !== 'numerak-golden-he-bsk-v1') {
+      throw new TypeError('uploadBootstrappingKey expects a key from generateGoldenBootstrappingKeys');
+    }
+    if (bsk.nBr !== 1024) {
+      throw new RangeError(`GoldenBlindRotationWebGPU requires nBr=1024, got ${bsk.nBr}`);
+    }
+    if (this._bskRef === bsk && this._bskGpu) return;
+    if (this._bskGpu) this._destroyBskGpu();
+
+    const dev = this.device;
+    const { nLwe, nUser, bskRgsw, kskOut, testPoly } = bsk;
+    const bskFlat = new Uint32Array(nLwe * BR_GADGET_DIGITS * 4 * 1024);
+    for (let s = 0; s < nLwe; s++) {
+      const rg = bskRgsw[s];
+      for (let l = 0; l < BR_GADGET_DIGITS; l++) {
+        const base = (s * BR_GADGET_DIGITS + l) * 4 * 1024;
+        bskFlat.set(rg.rowAHatA[l], base);
+        bskFlat.set(rg.rowAHatB[l], base + 1024);
+        bskFlat.set(rg.rowBHatA[l], base + 2048);
+        bskFlat.set(rg.rowBHatB[l], base + 3072);
+      }
+    }
+
+    const mkS = (arr) => {
+      const b = dev.createBuffer({ size: arr.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      dev.queue.writeBuffer(b, 0, arr);
+      return b;
+    };
+    const stepUniBufs = Array.from({ length: nLwe }, () =>
+      dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    );
+
+    this._bskGpu = {
+      nLwe,
+      nUser,
+      bskBuf: mkS(bskFlat),
+      kskOutABuf: mkS(kskOut.aFlat),
+      kskOutBBuf: mkS(kskOut.bFlat),
+      testPolyBuf: mkS(testPoly),
+      initUniBuf: dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      ksUniBuf: dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      stepUniBufs,
+      lastBatchConfigured: -1
+    };
+    this._bskRef = bsk;
+  }
+
+  _ensurePool(minBatch, nLwe, nUser) {
+    if (
+      this._pool &&
+      this._pool.maxBatch >= minBatch &&
+      this._pool.nLwe === nLwe &&
+      this._pool.nUser === nUser
+    ) {
+      return this._pool;
+    }
+    if (this._pool) {
+      for (const b of Object.values(this._pool.bufs)) b.destroy();
+    }
+    const dev = this.device;
+    const B = Math.max(minBatch, 8);
+    const mkS = (u32Count, extra = 0) => dev.createBuffer({
+      size: Math.max(16, u32Count * 4),
+      usage: GPUBufferUsage.STORAGE | extra
+    });
+    const outU32 = B * (nUser + 1);
+    const bufs = {
+      bTildes: mkS(B, GPUBufferUsage.COPY_DST),
+      aTildes: mkS(B * nLwe, GPUBufferUsage.COPY_DST),
+      acc: mkS(B * 2 * 1024),
+      digitsHat: mkS(B * 32 * 1024),
+      lweOut: mkS(outU32, GPUBufferUsage.COPY_SRC),
+      readOut: dev.createBuffer({
+        size: outU32 * 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+      })
+    };
+    this._pool = { maxBatch: B, nLwe, nUser, bufs };
+    return this._pool;
+  }
+
+  /**
+   * Executes `B` independent TFHE `goldenSoftplus` Negacyclic Chiral Blind Rotations in parallel
+   * 100% GPU-resident across ALL `nLwe` CMux steps + Sample-Extract + `kskOut` in ONE Metal submit!
+   * Output ciphertexts match CPU `heGoldenSoftplusBlindRotate` 100% BIT-FOR-BIT!
+   */
+  async blindRotateBatchGPU(lweDiffList, bsk = null) {
+    if (bsk) this.uploadBootstrappingKey(bsk);
+    const activeBsk = this._bskRef;
+    if (!activeBsk) throw new Error('Call uploadBootstrappingKey(bsk) or pass bsk');
+
+    const B = lweDiffList.length;
+    const { nBr, nLwe, nUser, gain, kskIn } = activeBsk;
+    const twoN = nBr << 1;
+    const qQuarter = HE_Q >>> 2;
+    const tTotal0 = performance.now();
+
+    // 1. Lightweight host prep: optional kskIn switch + torus rounding (bTilde, aTilde)
+    const bTildes = new Uint32Array(B);
+    const aTildes = new Uint32Array(B * nLwe);
+    for (let b = 0; b < B; b++) {
+      const lweIn = kskIn ? lweKeySwitch(lweDiffList[b], kskIn) : lweDiffList[b];
+      const bScaled = (mulModQ30(lweIn.b, gain) + qQuarter) % HE_Q;
+      bTildes[b] = Math.round((bScaled * twoN) / HE_Q) % twoN;
+      const aOff = b * nLwe;
+      for (let i = 0; i < nLwe; i++) {
+        const aScaled = mulModQ30(lweIn.a[i], gain);
+        aTildes[aOff + i] = Math.round((aScaled * twoN) / HE_Q) % twoN;
+      }
+    }
+
+    const dev = this.device;
+    const bg = this._bskGpu;
+    const pool = this._ensurePool(B, nLwe, nUser);
+    const p = pool.bufs;
+
+    dev.queue.writeBuffer(p.bTildes, 0, bTildes);
+    dev.queue.writeBuffer(p.aTildes, 0, aTildes);
+    if (bg.lastBatchConfigured !== B) {
+      dev.queue.writeBuffer(bg.initUniBuf, 0, new Uint32Array([B, 0, 0, 0]));
+      dev.queue.writeBuffer(bg.ksUniBuf, 0, new Uint32Array([B, nUser, 0, 0]));
+      for (let s = 0; s < nLwe; s++) {
+        dev.queue.writeBuffer(bg.stepUniBufs[s], 0, new Uint32Array([B, nLwe, s, this.invN1024]));
+      }
+      bg.lastBatchConfigured = B;
+    }
+
+    const bgInit = dev.createBindGroup({
+      layout: this.initPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bg.initUniBuf } },
+        { binding: 1, resource: { buffer: bg.testPolyBuf } },
+        { binding: 2, resource: { buffer: p.bTildes } },
+        { binding: 3, resource: { buffer: p.acc } }
+      ]
+    });
+
+    const stepBGs = new Array(nLwe);
+    for (let s = 0; s < nLwe; s++) {
+      stepBGs[s] = {
+        prep: dev.createBindGroup({
+          layout: this.prepFwdPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: bg.stepUniBufs[s] } },
+            { binding: 1, resource: { buffer: p.aTildes } },
+            { binding: 2, resource: { buffer: p.acc } },
+            { binding: 3, resource: { buffer: this.psiBuf } },
+            { binding: 4, resource: { buffer: this.fwdTwBuf } },
+            { binding: 5, resource: { buffer: p.digitsHat } }
+          ]
+        }),
+        dotInv: dev.createBindGroup({
+          layout: this.dotInvAccumPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: bg.stepUniBufs[s] } },
+            { binding: 1, resource: { buffer: p.aTildes } },
+            { binding: 2, resource: { buffer: p.digitsHat } },
+            { binding: 3, resource: { buffer: bg.bskBuf } },
+            { binding: 4, resource: { buffer: this.invPsiBuf } },
+            { binding: 5, resource: { buffer: this.invTwBuf } },
+            { binding: 6, resource: { buffer: p.acc } }
+          ]
+        })
+      };
+    }
+
+    const bgKs = dev.createBindGroup({
+      layout: this.extractKsPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bg.ksUniBuf } },
+        { binding: 1, resource: { buffer: p.acc } },
+        { binding: 2, resource: { buffer: bg.kskOutABuf } },
+        { binding: 3, resource: { buffer: bg.kskOutBBuf } },
+        { binding: 4, resource: { buffer: p.lweOut } }
+      ]
+    });
+
+    const outBytes = B * (nUser + 1) * 4;
+    const tGpu0 = performance.now();
+    const enc = dev.createCommandEncoder();
+    const pass = enc.beginComputePass();
+
+    // 1. Initialize all B negacyclic accumulators in VRAM
+    pass.setPipeline(this.initPipeline);
+    pass.setBindGroup(0, bgInit);
+    pass.dispatchWorkgroups(B);
+
+    // 2. All nLwe Blind Rotation CMux steps back-to-back inside ONE Metal command buffer!
+    for (let s = 0; s < nLwe; s++) {
+      pass.setPipeline(this.prepFwdPipeline);
+      pass.setBindGroup(0, stepBGs[s].prep);
+      pass.dispatchWorkgroups(B * 32);
+
+      pass.setPipeline(this.dotInvAccumPipeline);
+      pass.setBindGroup(0, stepBGs[s].dotInv);
+      pass.dispatchWorkgroups(B * 2);
+    }
+
+    // 3. Sample-Extract coeff 0 + LWE Key-Switch kskOut back to user key sk.s
+    pass.setPipeline(this.extractKsPipeline);
+    pass.setBindGroup(0, bgKs);
+    pass.dispatchWorkgroups(Math.ceil((B * (nUser + 1)) / 256));
+
+    pass.end();
+    enc.copyBufferToBuffer(p.lweOut, 0, p.readOut, 0, outBytes);
+    dev.queue.submit([enc.finish()]);
+
+    await p.readOut.mapAsync(GPUMapMode.READ, 0, outBytes);
+    const outFlat = new Uint32Array(p.readOut.getMappedRange(0, outBytes).slice(0));
+    p.readOut.unmap();
+    const gpuMs = performance.now() - tGpu0;
+
+    const results = new Array(B);
+    const stride = nUser + 1;
+    for (let b = 0; b < B; b++) {
+      const off = b * stride;
+      results[b] = {
+        a: outFlat.slice(off, off + nUser),
+        b: outFlat[off + nUser],
+        n: nUser
+      };
+    }
+
+    const totalMs = performance.now() - tTotal0;
+    return {
+      results,
+      gpuMs,
+      totalMs,
+      msPerAdd: totalMs / B,
+      addsPerSec: B / (totalMs / 1000)
+    };
+  }
+
+  /**
+   * Computes `B` parallel ENCRYPTED GOLDEN ADDITIONS `Enc(x_i + y_i)` across `slotIndices`
+   * on WebGPU using L1-SRAM TFHE Blind Rotation (100% bit-exact with `heGloatAddPositive`!).
+   */
+  async addPositiveBatchGPU(ctX, ctY, slotIndices, bsk = null) {
+    const ctDiffLog = rlweSub(ctX.ctLog, ctY.ctLog);
+    const lweDiffList = slotIndices.map((slotIdx) => extractLweFromRlwe(ctDiffLog, slotIdx));
+    const lweYList = slotIndices.map((slotIdx) => extractLweFromRlwe(ctY.ctLog, slotIdx));
+    const brRes = await this.blindRotateBatchGPU(lweDiffList, bsk);
+    const results = brRes.results.map((lweSoftplus, i) => {
+      const lweSum = lweAdd(lweYList[i], lweSoftplus);
+      return Object.freeze({
+        format: 'numerak-golden-he-lwe-gloat-v1',
+        n: lweSum.n,
+        lweLog: lweSum
+      });
+    });
+    return {
+      results,
+      gpuMs: brRes.gpuMs,
+      totalMs: brRes.totalMs,
+      msPerAdd: brRes.msPerAdd,
+      addsPerSec: brRes.addsPerSec
+    };
+  }
+
+  _destroyBskGpu() {
+    if (!this._bskGpu) return;
+    const g = this._bskGpu;
+    for (const b of [g.bskBuf, g.kskOutABuf, g.kskOutBBuf, g.testPolyBuf, g.initUniBuf, g.ksUniBuf]) b.destroy();
+    for (const u of g.stepUniBufs) u.destroy();
+    this._bskGpu = null;
+    this._bskRef = null;
+  }
+
+  destroy() {
+    for (const b of [this.psiBuf, this.invPsiBuf, this.fwdTwBuf, this.invTwBuf]) {
+      if (b) b.destroy();
+    }
+    this._destroyBskGpu();
+    if (this._pool) {
+      for (const b of Object.values(this._pool.bufs)) b.destroy();
+      this._pool = null;
+    }
   }
 }
 

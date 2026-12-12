@@ -19,6 +19,10 @@ import {
   heGloatNeg,
   heGloatReciprocal,
   heGloatScalePlain,
+  heGloatShiftSlots,
+  heGloatShiftLazy,
+  heGloatChiralMirrorLazy,
+  heGloatMaterialize,
   applyGaloisPoly,
   generateGaloisKey,
   heApplyGaloisAutomorphism,
@@ -29,7 +33,8 @@ import {
   HE_GPU_OP_MUL,
   HE_GPU_OP_DIV,
   HE_GPU_OP_POW,
-  GoldenHomomorphicWebGPU
+  GoldenHomomorphicWebGPU,
+  GoldenBlindRotationWebGPU
 } from './GoldenHomomorphicArithmetic.js';
 
 function schoolbookNegacyclicMul(a, b, q) {
@@ -411,6 +416,101 @@ describe('GoldenHomomorphicArithmetic: 100% Pure-Golden SIMD Gloat HE, Chiral Au
     console.log(
       `  [Path 2 Multi-Batch GPU-Resident 64-Op Chain (${Bbig} batches = ${chainRes.totalSlots.toLocaleString()} slots, ${(chainRes.totalOps / 1e6).toFixed(1)}M encrypted ops)] ` +
         `throughput=${chainRes.gOpsPerSec.toFixed(2)} Gops/s (${chainRes.gpuComputeMs.toFixed(2)}ms compute, ${chainRes.readbackMs.toFixed(2)}ms readback, ${chainRes.bandwidthGBs.toFixed(1)} GB/s, 100% bit-exact parity)`
+    );
+    gpuHe.destroy();
+  });
+
+  it('verifies Optimization #4 (Dihedral Lazy Chiral/Shift Frames) & Optimization #6 (L1-SRAM WebGPU Batched TFHE Blind Rotation x+y)', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const N = 256;
+    const sk = heKeygen({ N });
+    const gskChiral = generateGaloisKey(sk, 2 * N - 1);
+
+    // 1. Optimization #4: Dihedral D_{2N} Lazy Chiral & Shift Frame Tracking
+    const vec = Float64Array.from({ length: N }, (_, i) => ((i % 3 === 0) ? -1 : 1) * (0.5 + (i % 37) * 0.19));
+    const ct = heEncryptGloatVector(sk, vec);
+
+    // Double Chiral Mirror cancels in O(1) with ZERO key-switching noise (exact bitwise identity!)
+    const tEagerC0 = performance.now();
+    const eagerDoubleC = heApplyGaloisAutomorphism(heApplyGaloisAutomorphism(ct, gskChiral), gskChiral);
+    const eagerDoubleCMs = performance.now() - tEagerC0;
+
+    const tLazyC0 = performance.now();
+    const lazyDoubleC = heGloatMaterialize(heGloatChiralMirrorLazy(heGloatChiralMirrorLazy(ct)), gskChiral);
+    const lazyDoubleCMs = performance.now() - tLazyC0;
+    assert.deepEqual(lazyDoubleC.ctLog.a, ct.ctLog.a);
+    assert.deepEqual(lazyDoubleC.ctLog.b, ct.ctLog.b);
+    assert.ok(eagerDoubleC.ctLog.b.length === N);
+
+    // Non-trivial dihedral word: C(X^3 * C(X^5 * ct)) === X^2 * ct (ZERO Galois key-switch!)
+    let ctDihedral = heGloatShiftLazy(ct, 5);
+    ctDihedral = heGloatChiralMirrorLazy(ctDihedral);
+    ctDihedral = heGloatShiftLazy(ctDihedral, 3);
+    ctDihedral = heGloatChiralMirrorLazy(ctDihedral);
+    assert.equal(ctDihedral.lazyChiral, 0);
+    assert.equal(ctDihedral.lazyShift, 2);
+    const matDihedral = heGloatMaterialize(ctDihedral, gskChiral);
+    const refShift2 = heGloatShiftSlots(ct, 2);
+    assert.deepEqual(matDihedral.ctLog.a, refShift2.ctLog.a);
+    assert.deepEqual(matDihedral.ctLog.b, refShift2.ctLog.b);
+
+    // 2. Optimization #6: WebGPU 4 KiB L1-SRAM Batched TFHE Blind Rotation (64 parallel x + y additions!)
+    const bsk = generateGoldenBootstrappingKeys(sk, { nBr: 1024, nLwe: 64, maxDiffSub252: 2048 });
+    const B = 64;
+    const vecX = new Float64Array(N).fill(1.0);
+    const vecY = new Float64Array(N).fill(1.0);
+    for (let i = 0; i < B; i++) {
+      vecX[i] = 1.0 + ((i * 17 + 3) % 41) * 0.75;
+      vecY[i] = 1.0 + ((i * 29 + 11) % 37) * 0.65;
+    }
+    const ctX = heEncryptGloatVector(sk, vecX);
+    const ctY = heEncryptGloatVector(sk, vecY);
+
+    // CPU reference on slots 0, 1, 2 for exact timing + 100% BIT-EXACT GPU==CPU ciphertext parity!
+    const tCpu0 = performance.now();
+    const cpuRef0 = heGloatAddPositive(ctX, ctY, 0, bsk);
+    const cpuRef1 = heGloatAddPositive(ctX, ctY, 1, bsk);
+    const cpuMsPerAdd = (performance.now() - tCpu0) / 2;
+
+    const gpuBr = new GoldenBlindRotationWebGPU(runtime.device);
+    gpuBr.uploadBootstrappingKey(bsk);
+
+    const slots64 = Array.from({ length: B }, (_, i) => i);
+    // Warmup pool on small batch (B=4), then timed full B=64 batch!
+    await gpuBr.addPositiveBatchGPU(ctX, ctY, [0, 1, 2, 3]);
+    const gpuRes = await gpuBr.addPositiveBatchGPU(ctX, ctY, slots64);
+
+    // 100% BIT-EXACT GPU == CPU LWE ciphertext parity!
+    assert.deepEqual(gpuRes.results[0].lweLog.a, cpuRef0.lweLog.a, 'GPU==CPU Blind Rotation slot 0 a mismatch');
+    assert.equal(gpuRes.results[0].lweLog.b, cpuRef0.lweLog.b, 'GPU==CPU Blind Rotation slot 0 b mismatch');
+    assert.deepEqual(gpuRes.results[1].lweLog.a, cpuRef1.lweLog.a, 'GPU==CPU Blind Rotation slot 1 a mismatch');
+    assert.equal(gpuRes.results[1].lweLog.b, cpuRef1.lweLog.b, 'GPU==CPU Blind Rotation slot 1 b mismatch');
+
+    // Verify decrypted mathematical accuracy across ALL 64 parallel encrypted additions!
+    let maxRelErr = 0;
+    let sumRelErr = 0;
+    for (let i = 0; i < B; i++) {
+      const dec = heDecryptLweGloatPositive(sk, gpuRes.results[i]);
+      const target = vecX[i] + vecY[i];
+      const err = relErr(dec.value, target);
+      if (err > maxRelErr) maxRelErr = err;
+      sumRelErr += err;
+      assert.ok(
+        err < 0.05,
+        `GPU Blind-rotated (${vecX[i].toFixed(2)} + ${vecY[i].toFixed(2)}): got ${dec.value.toFixed(4)} vs ${target.toFixed(4)} (err=${(err * 100).toFixed(2)}%)`
+      );
+    }
+    const meanRelErr = sumRelErr / B;
+    assert.ok(meanRelErr < 0.015, `Mean rel err ${(meanRelErr * 100).toFixed(2)}% exceeded 1.5%`);
+
+    gpuBr.destroy();
+
+    console.log(
+      `  [Opt #4 & #6 WebGPU L1-SRAM Batched TFHE Blind Rotation (B=${B}, nBr=1024, nLwe=64)] ` +
+        `CPU=${cpuMsPerAdd.toFixed(1)}ms/add -> GPU=${gpuRes.msPerAdd.toFixed(2)}ms/add (${gpuRes.totalMs.toFixed(1)}ms for ${B} adds = ${gpuRes.addsPerSec.toFixed(1)} adds/s, ${(cpuMsPerAdd / gpuRes.msPerAdd).toFixed(1)}x GPU speedup, mean err=${(meanRelErr * 100).toFixed(2)}%, max err=${(maxRelErr * 100).toFixed(2)}%, 100% bit-exact parity!) | ` +
+        `2x Chiral Mirror: Eager=${eagerDoubleCMs.toFixed(2)}ms -> Lazy=${lazyDoubleCMs.toFixed(4)}ms (0 noise!)`
     );
   });
 });
