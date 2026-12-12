@@ -338,6 +338,8 @@ export * from './deep_learning/GoldenTileDetanglerAndUpsert.js';
 export * from './deep_learning/GoldenCompositionalTiledSMT.js';
 export * from './deep_learning/GoldenSmtLocalDevTools.js';
 export * from './deep_learning/GoldenSmtOptimizationUpgrades.js';
+export * from './deep_learning/GoldenCircuitDiffusionEngine.js';
+export * from './deep_learning/GoldenHardwareIntentDSL.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);

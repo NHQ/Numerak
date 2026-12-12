@@ -1611,7 +1611,8 @@ export async function verifyVerilogOrYosysDesign(verilogOrYosysJson, {
     initialRegs = {},
     maxCpuSweepBits = 18,
     cdclBitCeiling = 32,
-    maxTheoryRounds = 16,
+    maxTheoryRounds = 32,
+    siqsFirstPreFactor = false,
     autoRouteMultiplicative = true,
     preferNativeFortran = true,
     seed = 1
@@ -1652,6 +1653,7 @@ export async function verifyVerilogOrYosysDesign(verilogOrYosysJson, {
                 resetCycles,
                 cdclBitCeiling,
                 maxTheoryRounds,
+                siqsFirstPreFactor,
                 preferNativeFortran,
                 seed
             });
