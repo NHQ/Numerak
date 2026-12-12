@@ -189,6 +189,17 @@ export {
     optimizeGoldenECCModel,
     solveAnomalousCurveSmartLift
 } from './math/GoldenAutoScalingECCCracker.js';
+export {
+    GoldenECCOpsRegressionTrainer,
+    buildTrainingKeyCohort,
+    buildZeroShotSnapFeatures,
+    classifyGeneralizableVsInSituComponents,
+    decodeSmoothQuantizedPolicy,
+    diagnoseOpsGapAtBitScale,
+    fitSmoothQuadraticOpsSurrogate,
+    fitZeroShotSnapMetaLaw,
+    snapToMinimalOpsPolicy
+} from './math/GoldenECCOpsRegressionTrainer.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
@@ -375,6 +386,7 @@ export * from './crypto/GoldenRingLWEAndCommitments.js';
 export * from './crypto/GoldenIntegerLadderKEM.js';
 export * from './crypto/GoldenTransportChannel.js';
 export * from './crypto/GoldenHomomorphicArithmetic.js';
+export * from './crypto/GoldenCryptoWorkerPool.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';
