@@ -1,5 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { goldenSpongeXof, goldenArx512XorStream } from './GoldenTransportChannel.js';
+import {
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenArx512XorStream
+} from './GoldenRandom.js';
 
 /**
  * GoldenHE128 — Production 128-Bit+ Post-Quantum Pure-Golden Homomorphic Encryption Engine
@@ -284,7 +287,7 @@ export function he128NttInverseCPU(hatPoly, primeIdx, N = hatPoly.length) {
 // ============================================================================
 
 function nextSeed32() {
-  return new Uint8Array(randomBytes(32));
+  return goldenRandomBytes(32);
 }
 
 function polyAddP(a, b, p) {

@@ -16,7 +16,7 @@
  *       Loop State Board synthesis (8/16/32-bit Adder, Subtractor, Comparator).
  */
 
-import { GoldenIntRNG } from './GoldenBoltzmann.js';
+import { GoldenIntRNG } from '../codec/GoldenGolay24.js';
 
 export { GoldenIntRNG };
 

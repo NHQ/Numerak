@@ -11,7 +11,7 @@
  *             + Double-Buffered Async Ping-Pong WebGPU Engine + Per-Scale Smoothness Telemetry!
  */
 
-import { performance } from 'node:perf_hooks';
+const performance = globalThis.performance ?? { now: () => Date.now() };
 import { gcdBigInt } from './GAdicHenselDixonSolver.js';
 import {
   modPosBig,

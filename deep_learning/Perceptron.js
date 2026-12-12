@@ -1,7 +1,7 @@
-const { GoldenDorf } = require('../engine/GoldenDorf.js');
-const { CalculusParser } = require('../engine/CalculusParser.js');
+import { GoldenDorf } from '../engine/GoldenDorf.js';
+import { CalculusParser } from '../engine/CalculusParser.js';
 
-class GoldenPerceptron {
+export class GoldenPerceptron {
     constructor(initialWeightStr = "11", initialBiasStr = "3") {
         let wAST = CalculusParser.parseMatrix(initialWeightStr);
         let bAST = CalculusParser.parseMatrix(initialBiasStr);
@@ -38,7 +38,7 @@ class GoldenPerceptron {
         let error = pred.sub(targetDorf);
         
         if (error.getRoots().length === 0) {
-            // Perfect match!
+            // Exact match
             return { error: 0, newBias: this.bias };
         }
 
@@ -73,4 +73,4 @@ class GoldenPerceptron {
     }
 }
 
-module.exports = { GoldenPerceptron };
+export default GoldenPerceptron;
