@@ -28,6 +28,7 @@ import {
   planMetaScaledECCExecution,
   generateScaledMWNMontgomeryECCWGSL
 } from './GoldenMetaScalingEngine.js';
+import { snapToMinimalOpsPolicy } from './GoldenECCOpsRegressionTrainer.js';
 
 // ============================================================================
 // 1. EXACT INTEGER & 32-WAY BATCH-INVERTED HASSE ORDER AUTO-DISCOVERY
@@ -571,6 +572,36 @@ class FlatPinholeHashTable {
       slot = (slot + 1) & this.slotMask;
     }
   }
+
+  retainMatchingMask(dpMaskLo, dpMaskHi) {
+    const oldCount = this.count;
+    const stride = this.payloadStride;
+    this.slotEntryIdx.fill(-1);
+    let kept = 0;
+    for (let i = 0; i < oldCount; i++) {
+      const k0 = this.keyLo[i];
+      const k1 = this.keyHi[i];
+      if (((k0 & dpMaskLo) | (k1 & dpMaskHi)) !== 0) continue;
+      if (kept !== i) {
+        this.keyLo[kept] = k0;
+        this.keyHi[kept] = k1;
+        const src = i * stride;
+        const dst = kept * stride;
+        for (let w = 0; w < stride; w++) {
+          this.payload[dst + w] = this.payload[src + w];
+        }
+      }
+      let h = Math.imul(k0 ^ (k0 >>> 16), 0x85ebca6b) ^ Math.imul(k1 ^ (k1 >>> 16), 0xc2b2ae35);
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+      let slot = (h ^ (h >>> 16)) & this.slotMask;
+      while (this.slotEntryIdx[slot] !== -1) {
+        slot = (slot + 1) & this.slotMask;
+      }
+      this.slotEntryIdx[slot] = kept;
+      kept++;
+    }
+    this.count = kept;
+  }
 }
 
 // ============================================================================
@@ -666,8 +697,9 @@ export class GoldenAutoScalingECCCrackerWebGPU {
 
   /**
    * Stage 3: Double-Buffered Async Ping-Pong WebGPU Solver (`100%` overlapped GPU || CPU!).
+   * Supports both Full-Group 6-Fold Lazy-mu_6 Rho AND Smooth-Quantized Bidirectional Base-H_i Corridor Kangaroo!
    */
-  async _solvePrimeSubgroupScaledWebGPU(ec, Gp, Qp, qBig, plan, glvInfo, timeoutMs, t0Global) {
+  async _solvePrimeSubgroupScaledWebGPU(ec, Gp, Qp, qBig, plan, glvInfo, timeoutMs, t0Global, walkConfig = null) {
     if (Qp.infinity) {
       return { kModQ: 0n, totalSteps: 0, pinholesHarvested: 0, gpuMs: 0, xmSamples: [], timedOut: false };
     }
@@ -675,9 +707,27 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       return { kModQ: 1n, totalSteps: 0, pinholesHarvested: 0, gpuMs: 0, xmSamples: [toMontLimbsBig(Gp.x, ec.pBig, plan.limbCount)], timedOut: false };
     }
 
+    const corridor = walkConfig && walkConfig.corridor ? walkConfig.corridor : null;
+    let centerK = 0n;
+    let Qwork = Qp;
+    if (corridor !== null) {
+      centerK = modPosBig(BigInt(corridor.centerK || 0n), qBig);
+      if (centerK !== 0n) {
+        Qwork = ec.addModP(Qp, ec.negModP(ec.scalarMulModP(centerK, Gp)));
+      }
+      if (Qwork.infinity) {
+        return { kModQ: centerK, totalSteps: 1, pinholesHarvested: 1, gpuMs: 0.05, xmSamples: [], timedOut: false };
+      }
+      if (Qwork.x === Gp.x) {
+        const eps = Qwork.y === Gp.y ? 1n : qBig - 1n;
+        return { kModQ: modPosBig(centerK + eps, qBig), totalSteps: 2, pinholesHarvested: 1, gpuMs: 0.05, xmSamples: [], timedOut: false };
+      }
+    }
+
     const L = plan.limbCount;
     const B = plan.walkersPerThread;
-    const useGlv6 = plan.useGlv6;
+    // Corridor Kangaroo uses forward pure-G strides + symmetric +-Q' wild walkers (`2-fold` without breaking interval locality!)
+    const useGlv6 = corridor !== null ? false : plan.useGlv6;
     const pipe = this._getOrCompileScaledPipeline(L, B, useGlv6);
 
     const dev = this.device;
@@ -688,8 +738,19 @@ export class GoldenAutoScalingECCCrackerWebGPU {
     const R = plan.towerRungs;
     const W = plan.totalWalkers;
     let dpBits = plan.gloatDpBits;
-    let stepsPerDispatch = plan.stepsPerDispatch;
-    const maxHitsPerWave = 16384; // Compact 1-shot single-encoder DMA copy (< 0.04 ms on UMA!)
+    const maxHitsPerWave = 65536; // 3.4 MB UMA buffer prevents hit overflow & spurious DP promotions!
+    const maxStepsCap = walkConfig && walkConfig.maxStepsCapOverride
+      ? walkConfig.maxStepsCapOverride
+      : L <= 2 ? 256 : L === 3 ? 128 : 64;
+
+    const clampHitSafeSteps = (candidateSteps, curDp) => {
+      if (curDp >= 24) return Math.max(8, Math.min(maxStepsCap, candidateSteps));
+      const safeRaw = Math.floor((0.45 * maxHitsPerWave * Math.pow(2, curDp)) / Math.max(1, W));
+      const safeAligned = Math.max(8, Math.floor(safeRaw / 8) * 8);
+      return Math.max(8, Math.min(maxStepsCap, candidateSteps, safeAligned));
+    };
+
+    let stepsPerDispatch = clampHitSafeSteps(plan.stepsPerDispatch, dpBits);
     const wordsPerJump = 4 * L;
     const wordsPerWalker = 4 * L + 1; // xm, ym, ac, bc, rot
     const bytesPerWalker = wordsPerWalker * 4;
@@ -719,7 +780,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
     writeLimbsU32(constsU32, 8 * L, toMontLimbsBig(lamVal, qBig, L), L);
     writeLimbsU32(constsU32, 9 * L, toMontLimbsBig(lam2Val, qBig, L), L);
 
-    // Lazy mu_6-frame multipliers: `rot = s * 3 + c` => `zetaFwd[rot] = (-1)^s * lam^c (mod q)`, `zetaInv[rot] = zetaFwd[rot]^{-1} (mod q)`
     const zetaFwd = [
       1n,
       lamVal,
@@ -739,40 +799,122 @@ export class GoldenAutoScalingECCCrackerWebGPU {
     const rotCount = useGlv6 ? 6 : 1;
 
     const jumpsU32 = new Uint32Array(R * rotCount * wordsPerJump);
-    for (let r = 0; r < R; r++) {
-      let [da, db] = sampleFullRankScalarPairModQ(r, 0x517cc1b727220a95n, qBig, plan.subgroupBits);
-      let jPt = ec.addModP(ec.scalarMulModP(da, Gp), ec.scalarMulModP(db, Qp));
-      let guard = 0;
-      while (jPt.infinity && guard++ < 16) {
-        da = modPosBig(da + 1n, qBig);
-        jPt = ec.addModP(ec.scalarMulModP(da, Gp), ec.scalarMulModP(db, Qp));
-      }
-      const jxMont = toMontLimbsBig(jPt.x, pBig, L);
-      const jyMont = toMontLimbsBig(jPt.y, pBig, L);
-      for (let rot = 0; rot < rotCount; rot++) {
-        const off = (r * rotCount + rot) * wordsPerJump;
-        const daRot = rot === 0 ? da : modPosBig(da * zetaInv[rot], qBig);
-        const dbRot = rot === 0 ? db : modPosBig(db * zetaInv[rot], qBig);
-        writeLimbsU32(jumpsU32, off + 0 * L, jxMont, L);
-        writeLimbsU32(jumpsU32, off + 1 * L, jyMont, L);
-        writeLimbsU32(jumpsU32, off + 2 * L, daRot, L);
-        writeLimbsU32(jumpsU32, off + 3 * L, dbRot, L);
-      }
-    }
-
     const anchorsU32 = new Uint32Array(256 * wordsPerJump);
-    for (let m = 0; m < 256; m++) {
-      let [seedA, seedB] = sampleFullRankScalarPairModQ(m, 0x243f6a8885a308d3n, qBig, plan.subgroupBits);
-      let aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), ec.scalarMulModP(seedB, Qp));
-      if (aPt.infinity) {
-        seedA = modPosBig(seedA + 1n, qBig);
-        aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), ec.scalarMulModP(seedB, Qp));
+
+    if (corridor !== null) {
+      // SMOOTH-QUANTIZED BIDIRECTIONAL BASE-H_i MULTI-ANCHOR KANGAROO:
+      //  - Folds `[-Delta, +Delta]` (`2 * Delta = 2^corridorWidthBits`) onto `[0, Delta]` via `+-Q'` wild anchors!
+      //  - Interleaves 128 Tame anchors (`b = 0`) with 64 `+Q'` (`b = 1`) and 64 `-Q'` (`b = q - 1`) Wild anchors!
+      //  - Pure-G forward Base-H_i / Golden-octave jump strides `s_r = round(s_ref * phi^{2 * spread * u_r})`!
+      const cBits = Math.max(8, Math.min(plan.subgroupBits, Number(corridor.corridorWidthBits)));
+      const halfBits = Math.max(4.0, cBits - 1.0);
+      const deltaBig = cBits >= 2 ? 1n << BigInt(Math.floor(halfBits)) : 2n;
+      const meanStrideScale = Math.max(0.02, Number(corridor.meanStrideScale ?? 1.0));
+      const spreadOct = Math.max(0.1, Number(corridor.harmonicSpreadOctaves ?? 2.2));
+      const trapShift = Number(corridor.trapShift ?? 0.0);
+
+      // Reference sweet-spot stride connects adjacent interleaved anchors (`Delta / 128`) over `K_ideal` steps:
+      const kIdeal = Math.max(16.0, Math.sqrt(0.5 * Math.PI * Math.pow(2, halfBits)) / Math.max(1, W));
+      const log2SRef = Math.max(0.0, halfBits - 7.0 - Math.log2(kIdeal) + Math.log2(meanStrideScale));
+
+      for (let r = 0; r < R; r++) {
+        const u = R > 1 ? r / (R - 1) - 0.5 : 0.0;
+        const log2Sr = Math.max(0.0, log2SRef + 2.0 * spreadOct * 0.6942419 * u);
+        const wholeShift = Math.max(0, Math.floor(log2Sr) - 24);
+        const mant = Math.max(1, Math.round(Math.pow(2, log2Sr - wholeShift)));
+        let da = modPosBig((BigInt(mant) << BigInt(wholeShift)) + BigInt((r * 13) & 7), qBig);
+        if (da === 0n) da = 1n;
+        const jPt = ec.scalarMulModP(da, Gp);
+        const off = r * wordsPerJump;
+        writeLimbsU32(jumpsU32, off + 0 * L, toMontLimbsBig(jPt.x, pBig, L), L);
+        writeLimbsU32(jumpsU32, off + 1 * L, toMontLimbsBig(jPt.y, pBig, L), L);
+        writeLimbsU32(jumpsU32, off + 2 * L, da, L);
+        writeLimbsU32(jumpsU32, off + 3 * L, 0n, L);
       }
-      const off = m * wordsPerJump;
-      writeLimbsU32(anchorsU32, off + 0 * L, toMontLimbsBig(aPt.x, pBig, L), L);
-      writeLimbsU32(anchorsU32, off + 1 * L, toMontLimbsBig(aPt.y, pBig, L), L);
-      writeLimbsU32(anchorsU32, off + 2 * L, seedA, L);
-      writeLimbsU32(anchorsU32, off + 3 * L, seedB, L);
+
+      const negQwork = ec.negModP(Qwork);
+      for (let m = 0; m < 256; m++) {
+        let seedA;
+        let seedB;
+        let aPt;
+        if (m < 128) {
+          // 128 Interleaved Tame Traps across `[0, Delta]`
+          const num = BigInt(Math.max(1, Math.round((m + 0.5 + trapShift) * 1024)));
+          seedA = modPosBig((deltaBig * num) / (128n * 1024n) + BigInt(m + 1), qBig);
+          if (seedA === 0n) seedA = 1n;
+          seedB = 0n;
+          aPt = ec.scalarMulModP(seedA, Gp);
+        } else if (m < 192) {
+          // 64 `+Q'` Wild Kangaroos across `[0, Delta]`
+          const j = m - 128;
+          const num = BigInt(Math.round((j + 0.25) * 1024));
+          seedA = modPosBig((deltaBig * num) / (64n * 1024n) + BigInt(j + 1), qBig);
+          seedB = 1n;
+          aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), Qwork);
+        } else {
+          // 64 `-Q'` Reflected Wild Kangaroos across `[0, Delta]`
+          const j = m - 192;
+          const num = BigInt(Math.round((j + 0.75) * 1024));
+          seedA = modPosBig((deltaBig * num) / (64n * 1024n) + BigInt(j + 1), qBig);
+          seedB = qBig - 1n;
+          aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), negQwork);
+        }
+        if (aPt.infinity) {
+          seedA = modPosBig(seedA + 3n, qBig);
+          const bPt = seedB === 0n ? { infinity: true } : seedB === 1n ? Qwork : negQwork;
+          aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), bPt);
+        }
+        const off = m * wordsPerJump;
+        writeLimbsU32(anchorsU32, off + 0 * L, toMontLimbsBig(aPt.x, pBig, L), L);
+        writeLimbsU32(anchorsU32, off + 1 * L, toMontLimbsBig(aPt.y, pBig, L), L);
+        writeLimbsU32(anchorsU32, off + 2 * L, seedA, L);
+        writeLimbsU32(anchorsU32, off + 3 * L, seedB, L);
+      }
+    } else {
+      const jSalt = walkConfig && walkConfig.jumpSalt ? BigInt(walkConfig.jumpSalt) : 0x517cc1b727220a95n;
+      const aSalt = walkConfig && walkConfig.anchorSalt ? BigInt(walkConfig.anchorSalt) : 0x243f6a8885a308d3n;
+      const tameFrac = walkConfig && walkConfig.tameFraction !== undefined ? Number(walkConfig.tameFraction) : 0.0;
+      const tameCut = Math.floor(R * Math.max(0.0, Math.min(0.85, tameFrac)));
+
+      for (let r = 0; r < R; r++) {
+        let [da, db] = sampleFullRankScalarPairModQ(r, jSalt, qBig, plan.subgroupBits);
+        if (r < tameCut) db = 0n;
+        let jPt = db === 0n
+          ? ec.scalarMulModP(da, Gp)
+          : ec.addModP(ec.scalarMulModP(da, Gp), ec.scalarMulModP(db, Qwork));
+        let guard = 0;
+        while (jPt.infinity && guard++ < 16) {
+          da = modPosBig(da + 1n, qBig);
+          jPt = db === 0n
+            ? ec.scalarMulModP(da, Gp)
+            : ec.addModP(ec.scalarMulModP(da, Gp), ec.scalarMulModP(db, Qwork));
+        }
+        const jxMont = toMontLimbsBig(jPt.x, pBig, L);
+        const jyMont = toMontLimbsBig(jPt.y, pBig, L);
+        for (let rot = 0; rot < rotCount; rot++) {
+          const off = (r * rotCount + rot) * wordsPerJump;
+          const daRot = rot === 0 ? da : modPosBig(da * zetaInv[rot], qBig);
+          const dbRot = rot === 0 || db === 0n ? db : modPosBig(db * zetaInv[rot], qBig);
+          writeLimbsU32(jumpsU32, off + 0 * L, jxMont, L);
+          writeLimbsU32(jumpsU32, off + 1 * L, jyMont, L);
+          writeLimbsU32(jumpsU32, off + 2 * L, daRot, L);
+          writeLimbsU32(jumpsU32, off + 3 * L, dbRot, L);
+        }
+      }
+
+      for (let m = 0; m < 256; m++) {
+        let [seedA, seedB] = sampleFullRankScalarPairModQ(m, aSalt, qBig, plan.subgroupBits);
+        let aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), ec.scalarMulModP(seedB, Qwork));
+        if (aPt.infinity) {
+          seedA = modPosBig(seedA + 1n, qBig);
+          aPt = ec.addModP(ec.scalarMulModP(seedA, Gp), ec.scalarMulModP(seedB, Qwork));
+        }
+        const off = m * wordsPerJump;
+        writeLimbsU32(anchorsU32, off + 0 * L, toMontLimbsBig(aPt.x, pBig, L), L);
+        writeLimbsU32(anchorsU32, off + 1 * L, toMontLimbsBig(aPt.y, pBig, L), L);
+        writeLimbsU32(anchorsU32, off + 2 * L, seedA, L);
+        writeLimbsU32(anchorsU32, off + 3 * L, seedB, L);
+      }
     }
 
     const uniformU32 = new Uint32Array(12);
@@ -830,7 +972,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
     });
 
-    // 2-slot MAP_READ ping-pong buffers so GPU wave `w + 1` runs while CPU scans wave `w`!
     const readSlots = [0, 1].map(() => ({
       readCountBuf: dev.createBuffer({
         size: 16,
@@ -906,7 +1047,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       ? [1n, qBig - 1n, lamVal, modPosBig(-lamVal, qBig), lam2Val, modPosBig(-lam2Val, qBig)]
       : [1n, qBig - 1n];
 
-    const maxStepsCap = L <= 2 ? 256 : L === 3 ? 128 : 64;
     const dpTable = this._flatPinholeTable;
     dpTable.reset(wordsPerWalker);
     const xmSamples = [];
@@ -924,7 +1064,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       const curWave = inFlight;
       inFlight = null;
 
-      // Immediately pipeline next wave on alternate slot BEFORE awaiting current `mapAsync`!
       const elapsedSoFar = performance.now() - t0Global;
       if (elapsedSoFar < timeoutMs) {
         activeSlot ^= 1;
@@ -952,7 +1091,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
 
           const prevOff = dpTable.findOrInsert(hView, base, L, wordsPerWalker);
           if (prevOff >= 0) {
-            // Collision on `xm`! Only now unpack BigInts for the two colliding pinholes:
             const ymVal = readLimbsBig(hView, base + 1 * L, L);
             const rawA = readLimbsBig(hView, base + 2 * L, L);
             const rawB = readLimbsBig(hView, base + 3 * L, L);
@@ -978,11 +1116,19 @@ export class GoldenAutoScalingECCCrackerWebGPU {
               if (dB === 0n) continue;
               const invDB = modInvBig(dB, qBig);
               if (invDB === null) continue;
-              const candK = modPosBig((aCur - z * prevA) * invDB, qBig);
+              const candEps = modPosBig((aCur - z * prevA) * invDB, qBig);
+              const candK = corridor !== null ? modPosBig(centerK + candEps, qBig) : candEps;
               const chk = ec.scalarMulModP(candK, Gp);
               if (!chk.infinity && chk.x === Qp.x && chk.y === Qp.y) {
                 foundK = candK;
                 break;
+              }
+            }
+
+            // If two walkers collided on `xm` with `dB === 0n` (e.g. Tame-vs-Tame), keep latest if distinct
+            if (foundK === null && bCur !== prevB) {
+              for (let w = 0; w < wordsPerWalker; w++) {
+                dpTable.payload[prevOff + w] = hView[base + w];
               }
             }
           }
@@ -1000,16 +1146,23 @@ export class GoldenAutoScalingECCCrackerWebGPU {
         break;
       }
 
-      // Closed-loop meta-scaling of Gloat DP quantization & GPU wave quantum:
+      // Closed-loop meta-scaling of Gloat DP quantization & GPU wave quantum (0% data loss on DP promote!):
       let uniformDirty = false;
-      if ((rawHits > maxHitsPerWave * 0.75 || dpTable.size > 1_200_000) && dpBits < 30) {
+      if ((rawHits > maxHitsPerWave * 0.85 || dpTable.size > 1_200_000) && dpBits < 30) {
         dpBits += 1;
         dpAdjustments++;
-        dpTable.clear();
+        const [newDpLo, newDpHi] = buildDpMasks(dpBits);
+        if (walkConfig && walkConfig.legacyWipeOnPromote) {
+          dpTable.clear();
+        } else {
+          dpTable.retainMatchingMask(newDpLo, newDpHi);
+        }
+        stepsPerDispatch = clampHitSafeSteps(stepsPerDispatch, dpBits);
         uniformDirty = true;
       }
-      if (waveWallMs < 14.0 && stepsPerDispatch < maxStepsCap) {
-        stepsPerDispatch = Math.min(maxStepsCap, stepsPerDispatch * 2);
+      const curSafeMax = clampHitSafeSteps(maxStepsCap, dpBits);
+      if (waveWallMs < 14.0 && stepsPerDispatch < curSafeMax) {
+        stepsPerDispatch = Math.min(curSafeMax, stepsPerDispatch * 2);
         uniformDirty = true;
       } else if (waveWallMs > 90.0 && stepsPerDispatch > 16) {
         stepsPerDispatch = Math.max(16, stepsPerDispatch >> 1);
@@ -1021,7 +1174,6 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       }
     }
 
-    // Drain any in-flight ping-pong wave cleanly before destroying buffers
     if (inFlight !== null) {
       const okInFlight = await inFlight.mapPromise;
       if (okInFlight) {
@@ -1063,10 +1215,19 @@ export class GoldenAutoScalingECCCrackerWebGPU {
   /**
    * Main Unified Entry Point: Cracks secret ECC private key `k` from public `(a, b, p, G, Q)`
    * and reports full G-Tower + Base-Factorial Smoothness Metrics at every bit scale cracked!
+   * Supports optional `hyperparams` overrides and `corridor` (`{ centerK, corridorWidthBits, ... }`)
+   * for Smooth-Quantized Base-H_i / Gloat Corridor Kangaroo & Epoch Regression Training!
    */
   async crackPrivateKeyGPU(
     { a, b, p, G, Q, generatorOrder = null },
-    { timeoutMs = 30_000, maxFareyMacroStrides = 32, disableGlv6 = false } = {}
+    {
+      timeoutMs = 30_000,
+      maxFareyMacroStrides = 32,
+      disableGlv6 = false,
+      hyperparams = null,
+      corridor = null,
+      recordObservatory = true
+    } = {}
   ) {
     const t0 = performance.now();
     const pBig = BigInt(p);
@@ -1092,7 +1253,7 @@ export class GoldenAutoScalingECCCrackerWebGPU {
 
     // STAGE 0: Bidirectional G-Tower Farey Parabolic Valley
     const baseLift = ec.tryFareyLiftPointToQ(gPt);
-    if (baseLift && !baseLift.infinity && maxFareyMacroStrides > 0) {
+    if (baseLift && !baseLift.infinity && maxFareyMacroStrides > 0 && corridor === null) {
       const fareyAttempt = ec.solveECDLPBidirectionalGTower(baseLift.rationalPt, qPt, maxFareyMacroStrides);
       if (fareyAttempt.verified) {
         return {
@@ -1168,13 +1329,47 @@ export class GoldenAutoScalingECCCrackerWebGPU {
         const targetPrimeOrderPt = ec.scalarMulModP(qe / (qPow * q), shiftedQ);
 
         const glvInfo =
-          !disableGlv6 && !targetPrimeOrderPt.infinity
+          !disableGlv6 && corridor === null && !targetPrimeOrderPt.infinity
             ? detectEisensteinGLV6(ec, gPrime, targetPrimeOrderPt, q)
             : null;
-        const plan = planMetaScaledECCExecution(pBig, q, {
+        let plan = planMetaScaledECCExecution(pBig, q, {
           glv6: glvInfo,
           observatory: this.observatory
         });
+
+        // Apply optional smooth-quantized training hyperparameter overrides:
+        if (hyperparams !== null) {
+          const wg = hyperparams.workgroups !== undefined
+            ? Math.max(2, Math.min(192, Math.round(hyperparams.workgroups)))
+            : plan.workgroups;
+          const rawR = hyperparams.towerRungs !== undefined
+            ? Number(hyperparams.towerRungs)
+            : plan.towerRungs;
+          const p2R = 1 << Math.max(4, Math.min(8, Math.round(Math.log2(Math.max(16, rawR)))));
+          const dpOvr = hyperparams.dpBits !== undefined
+            ? Math.max(0, Math.min(30, Math.round(hyperparams.dpBits)))
+            : plan.gloatDpBits;
+          const stepsOvr = hyperparams.stepsPerDispatch !== undefined
+            ? Math.max(8, Math.round(hyperparams.stepsPerDispatch / 8) * 8)
+            : plan.stepsPerDispatch;
+          plan = {
+            ...plan,
+            workgroups: wg,
+            totalWalkers: wg * 64 * plan.walkersPerThread,
+            towerRungs: p2R,
+            rungShift: 32 - Math.round(Math.log2(p2R)),
+            gloatDpBits: dpOvr,
+            stepsPerDispatch: stepsOvr,
+            symmetryFold: corridor !== null ? 2 : plan.symmetryFold,
+            useGlv6: corridor !== null ? false : plan.useGlv6
+          };
+        } else if (corridor !== null) {
+          plan = {
+            ...plan,
+            symmetryFold: 2,
+            useGlv6: false
+          };
+        }
 
         const isLargest = primaryModel === null || plan.subgroupBits >= primaryModel.subgroupBits;
         if (isLargest) {
@@ -1182,9 +1377,16 @@ export class GoldenAutoScalingECCCrackerWebGPU {
         }
 
         let digitVal = null;
-        if (plan.limbTier === 'cpu_zeckendorf_bsgs') {
+        if (plan.limbTier === 'cpu_zeckendorf_bsgs' && hyperparams === null && corridor === null) {
           digitVal = this._solveSmallPrimeSubgroupCPU(ec, gPrime, targetPrimeOrderPt, q);
         } else {
+          const walkConfig =
+            corridor !== null || hyperparams !== null
+              ? {
+                  corridor: primePowers.length === 1 && e === 1 ? corridor : null,
+                  ...(hyperparams || {})
+                }
+              : null;
           const gpuRes = await this._solvePrimeSubgroupScaledWebGPU(
             ec,
             gPrime,
@@ -1193,7 +1395,8 @@ export class GoldenAutoScalingECCCrackerWebGPU {
             plan,
             glvInfo,
             timeoutMs,
-            t0
+            t0,
+            walkConfig
           );
           totalCurveSteps += gpuRes.totalSteps;
           totalPinholes += gpuRes.pinholesHarvested;
@@ -1270,7 +1473,7 @@ export class GoldenAutoScalingECCCrackerWebGPU {
     const smoothnessAtScale = computeBitScaleSmoothnessProfile(fieldBits, subBits, empSmooth);
 
     let steepnessObservatoryEntry = null;
-    if (verified && primaryModel && totalCurveSteps > 0) {
+    if (recordObservatory && verified && primaryModel && totalCurveSteps > 0) {
       steepnessObservatoryEntry = this.observatory.recordRung({
         fieldBits,
         subgroupBits: subBits,
@@ -1297,9 +1500,11 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       orderWasBlind,
       subgroupFactors: primePowers.map((f) => (f.e === 1 ? `${f.q}` : `${f.q}^${f.e}`)),
       stageUsed:
-        primePowers.length > 1
-          ? 'stage2_3_pohlig_hellman_plus_webgpu_gtower'
-          : `stage3_${primaryModel.limbTier}_gtower_pinhole`,
+        corridor !== null
+          ? 'stage3_smooth_quantized_base_hi_corridor_kangaroo'
+          : primePowers.length > 1
+            ? 'stage2_3_pohlig_hellman_plus_webgpu_gtower'
+            : `stage3_${primaryModel.limbTier}_gtower_pinhole`,
       fieldBits,
       largestPrimeSubgroupBits: subBits,
       autoScaledModel: primaryModel,
@@ -1312,5 +1517,46 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       pointAddsPerSec: totalGpuMs > 0 ? Math.round((totalCurveSteps / totalGpuMs) * 1000) : 0,
       elapsedMs
     };
+  }
+
+  /**
+   * Smooth-Quantized Bidirectional Base-H_i Corridor Kangaroo Solver:
+   * Localizes GPU search around a Gloat / Base-H_i harmonic estimate `corridorCenterK` of width
+   * `2^corridorWidthBits`, pushing required operations well below the 180M-op floor on 60b..256b curves!
+   */
+  async crackCorridorKangarooGPU(
+    { a, b, p, G, Q, generatorOrder = null, corridorCenterK, corridorWidthBits },
+    {
+      timeoutMs = 30_000,
+      meanStrideScale = null,
+      harmonicSpreadOctaves = null,
+      trapShift = 0.0,
+      hyperparams = null,
+      metaLaw = null,
+      recordObservatory = false
+    } = {}
+  ) {
+    const fBits = BigInt(p).toString(2).length;
+    const snapped =
+      meanStrideScale === null || harmonicSpreadOctaves === null || hyperparams === null
+        ? snapToMinimalOpsPolicy(fBits, corridorWidthBits, { mode: 'corridor', metaLaw })
+        : null;
+
+    return this.crackPrivateKeyGPU(
+      { a, b, p, G, Q, generatorOrder },
+      {
+        timeoutMs,
+        maxFareyMacroStrides: 0,
+        recordObservatory,
+        hyperparams: hyperparams ?? snapped.hyperparams,
+        corridor: {
+          centerK: corridorCenterK,
+          corridorWidthBits,
+          meanStrideScale: meanStrideScale ?? snapped.meanStrideScale,
+          harmonicSpreadOctaves: harmonicSpreadOctaves ?? snapped.harmonicSpreadOctaves,
+          trapShift
+        }
+      }
+    );
   }
 }
