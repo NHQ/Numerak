@@ -201,7 +201,9 @@ export {
     snapToMinimalOpsPolicy
 } from './math/GoldenECCOpsRegressionTrainer.js';
 export {
+    DEFAULT_PARTITIONED_RADIX_CAPACITY,
     GoldenSemaevCurveSmoothingCrackerWebGPU,
+    PartitionedRadixSemaevTable,
     analyzeCurveSmoothnessAndScaleDeficit,
     analyzeUniversalSuperscaleAndIcingHorizon,
     buildUnwrappedPinholeFactorBase,
