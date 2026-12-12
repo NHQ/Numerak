@@ -2,11 +2,29 @@
   "name": "numerak-remote-execution",
   "version": "1.0.0",
   "type": "module",
-  "description": "WebSocket server for remote execution in the Numerak WebGPU environment.",
-  "main": "socket_server.js",
+  "description": "Numerak Golden/MWN Mathematics, Post-Quantum & Homomorphic Cryptography, QCSP, and WebGPU Opcode VM.",
+  "main": "numerak.js",
+  "exports": {
+    ".": "./numerak.js",
+    "./full": "./numerak.js",
+    "./core-math": "./distributions/core-math.js",
+    "./core-math/js": "./distributions/core-math.cpu.js",
+    "./core-math/webgpu": "./distributions/core-math.webgpu.js",
+    "./number-theory": "./distributions/number-theory.js",
+    "./number-theory/js": "./distributions/number-theory.cpu.js",
+    "./crypto-bootstrap": "./distributions/crypto-bootstrap.js",
+    "./crypto-bootstrap/js": "./distributions/crypto-bootstrap.cpu.js",
+    "./crypto-bootstrap/webgpu": "./distributions/crypto-bootstrap.webgpu.js",
+    "./crypto-he": "./distributions/crypto-he.js",
+    "./crypto-he/js": "./distributions/crypto-he.cpu.js",
+    "./crypto-he/webgpu": "./distributions/crypto-he.webgpu.js",
+    "./qcsp": "./distributions/qcsp.js",
+    "./qcsp/js": "./distributions/qcsp.cpu.js",
+    "./qcsp/webgpu": "./distributions/qcsp.webgpu.js",
+    "./*": "./*"
+  },
   "dependencies": {
     "webgpu": "^0.6.2",
     "ws": "^8.17.1"
   }
 }
-
