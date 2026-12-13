@@ -22,6 +22,7 @@ import {
 } from './GoldenSmoothnessAndDiscreteLog.js';
 import { fibBigAt, EllipticCurveBidirectionalGTower } from './GoldenGTowerCurveDLP.js';
 import {
+  SECP256K1_PARAMS,
   computeBitScaleSmoothnessProfile,
   GoldenSteepnessObservatory,
   detectEisensteinGLV6,
@@ -617,28 +618,28 @@ export class GoldenAutoScalingECCCrackerWebGPU {
     this._flatPinholeTable = new FlatPinholeHashTable(21, 1_300_000);
   }
 
-  _getOrCompileScaledPipeline(L, B, useGlv6) {
-    const key = `${L}_${B}_${useGlv6 ? 6 : 2}`;
+  _getOrCompileScaledPipeline(L, B, useGlv6, fastSecp256k1 = false) {
+    const key = `${L}_${B}_${useGlv6 ? 6 : 2}${fastSecp256k1 ? '_k1' : ''}`;
     let cached = this.pipelineCache.get(key);
     if (cached) return cached;
 
-    const code = generateScaledMWNMontgomeryECCWGSL(L, B, useGlv6);
+    const code = generateScaledMWNMontgomeryECCWGSL(L, B, useGlv6, { fastSecp256k1 });
     const module = this.device.createShaderModule({
-      label: `GoldenECC_L${L}_B${B}_Sym${useGlv6 ? 6 : 2}`,
+      label: `GoldenECC_${key}`,
       code
     });
     const initPipeline = this.device.createComputePipeline({
-      label: `GoldenECCInit_L${L}_B${B}_Sym${useGlv6 ? 6 : 2}`,
+      label: `GoldenECCInit_${key}`,
       layout: 'auto',
       compute: { module, entryPoint: 'init_walkers' }
     });
     const stepPipeline = this.device.createComputePipeline({
-      label: `GoldenECCStep_L${L}_B${B}_Sym${useGlv6 ? 6 : 2}`,
+      label: `GoldenECCStep_${key}`,
       layout: 'auto',
       compute: { module, entryPoint: 'step_walkers' }
     });
 
-    cached = { key, L, B, useGlv6, module, initPipeline, stepPipeline };
+    cached = { key, L, B, useGlv6, fastSecp256k1, module, initPipeline, stepPipeline };
     this.pipelineCache.set(key, cached);
     return cached;
   }
@@ -724,19 +725,21 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       }
     }
 
+    const dev = this.device;
     const L = plan.limbCount;
-    const B = plan.walkersPerThread;
+    const maxWgMem = dev?.limits?.maxComputeWorkgroupStorageSize || 16_384;
+    const maxFitB = Math.max(1, Math.floor((maxWgMem / (256 * L) + 1) / 3));
+    const B = Math.min(plan.walkersPerThread, maxFitB);
+    const pBig = ec.pBig;
     // Corridor Kangaroo uses forward pure-G strides + symmetric +-Q' wild walkers (`2-fold` without breaking interval locality!)
     const useGlv6 = corridor !== null ? false : plan.useGlv6;
-    const pipe = this._getOrCompileScaledPipeline(L, B, useGlv6);
-
-    const dev = this.device;
-    const pBig = ec.pBig;
+    const fastSecp256k1 = pBig === SECP256K1_PARAMS.p;
+    const pipe = this._getOrCompileScaledPipeline(L, B, useGlv6, fastSecp256k1);
     const pInv32 = computeNegModInv32(pBig);
     const ordInv32 = computeNegModInv32(qBig);
 
     const R = plan.towerRungs;
-    const W = plan.totalWalkers;
+    const W = plan.workgroups * 64 * B;
     let dpBits = plan.gloatDpBits;
     const maxHitsPerWave = 65536; // 3.4 MB UMA buffer prevents hit overflow & spurious DP promotions!
     const maxStepsCap = walkConfig && walkConfig.maxStepsCapOverride
@@ -1300,8 +1303,17 @@ export class GoldenAutoScalingECCCrackerWebGPU {
       }
     }
 
-    const orderWasBlind = generatorOrder === null;
-    const ordG = generatorOrder !== null ? BigInt(generatorOrder) : discoverCurveGeneratorOrderHasse(ec, gPt);
+    const isCanonicalSecp256k1 =
+      pBig === SECP256K1_PARAMS.p &&
+      modPosBig(BigInt(a), pBig) === 0n &&
+      modPosBig(BigInt(b), pBig) === 7n;
+    const orderWasBlind = generatorOrder === null && !isCanonicalSecp256k1;
+    const ordG =
+      generatorOrder !== null
+        ? BigInt(generatorOrder)
+        : isCanonicalSecp256k1
+          ? SECP256K1_PARAMS.n
+          : discoverCurveGeneratorOrderHasse(ec, gPt);
     const orderDiscoveryMs = performance.now() - t0;
 
     // STAGE 2 & 3: Golden Pohlig-Hellman + Register-Lean Async Ping-Pong WebGPU Engine
@@ -1337,20 +1349,34 @@ export class GoldenAutoScalingECCCrackerWebGPU {
           observatory: this.observatory
         });
 
-        // Apply optional smooth-quantized training hyperparameter overrides:
-        if (hyperparams !== null) {
-          const wg = hyperparams.workgroups !== undefined
-            ? Math.max(2, Math.min(192, Math.round(hyperparams.workgroups)))
+        let activeCorridor = corridor;
+        let effHyper = hyperparams;
+        if (corridor !== null && effHyper === null) {
+          const snapped = snapToMinimalOpsPolicy(fieldBits, corridor.corridorWidthBits, {
+            mode: 'corridor'
+          });
+          effHyper = snapped.hyperparams;
+          activeCorridor = {
+            meanStrideScale: snapped.meanStrideScale,
+            harmonicSpreadOctaves: snapped.harmonicSpreadOctaves,
+            ...corridor
+          };
+        }
+
+        // Apply optional smooth-quantized training / zero-shot snapped hyperparameter overrides:
+        if (effHyper !== null) {
+          const wg = effHyper.workgroups !== undefined
+            ? Math.max(2, Math.min(192, Math.round(effHyper.workgroups)))
             : plan.workgroups;
-          const rawR = hyperparams.towerRungs !== undefined
-            ? Number(hyperparams.towerRungs)
+          const rawR = effHyper.towerRungs !== undefined
+            ? Number(effHyper.towerRungs)
             : plan.towerRungs;
           const p2R = 1 << Math.max(4, Math.min(8, Math.round(Math.log2(Math.max(16, rawR)))));
-          const dpOvr = hyperparams.dpBits !== undefined
-            ? Math.max(0, Math.min(30, Math.round(hyperparams.dpBits)))
+          const dpOvr = effHyper.dpBits !== undefined
+            ? Math.max(0, Math.min(30, Math.round(effHyper.dpBits)))
             : plan.gloatDpBits;
-          const stepsOvr = hyperparams.stepsPerDispatch !== undefined
-            ? Math.max(8, Math.round(hyperparams.stepsPerDispatch / 8) * 8)
+          const stepsOvr = effHyper.stepsPerDispatch !== undefined
+            ? Math.max(8, Math.round(effHyper.stepsPerDispatch / 8) * 8)
             : plan.stepsPerDispatch;
           plan = {
             ...plan,
@@ -1360,14 +1386,8 @@ export class GoldenAutoScalingECCCrackerWebGPU {
             rungShift: 32 - Math.round(Math.log2(p2R)),
             gloatDpBits: dpOvr,
             stepsPerDispatch: stepsOvr,
-            symmetryFold: corridor !== null ? 2 : plan.symmetryFold,
-            useGlv6: corridor !== null ? false : plan.useGlv6
-          };
-        } else if (corridor !== null) {
-          plan = {
-            ...plan,
-            symmetryFold: 2,
-            useGlv6: false
+            symmetryFold: activeCorridor !== null ? 2 : plan.symmetryFold,
+            useGlv6: activeCorridor !== null ? false : plan.useGlv6
           };
         }
 
@@ -1377,14 +1397,14 @@ export class GoldenAutoScalingECCCrackerWebGPU {
         }
 
         let digitVal = null;
-        if (plan.limbTier === 'cpu_zeckendorf_bsgs' && hyperparams === null && corridor === null) {
+        if (plan.limbTier === 'cpu_zeckendorf_bsgs' && effHyper === null && activeCorridor === null) {
           digitVal = this._solveSmallPrimeSubgroupCPU(ec, gPrime, targetPrimeOrderPt, q);
         } else {
           const walkConfig =
-            corridor !== null || hyperparams !== null
+            activeCorridor !== null || effHyper !== null
               ? {
-                  corridor: primePowers.length === 1 && e === 1 ? corridor : null,
-                  ...(hyperparams || {})
+                  corridor: primePowers.length === 1 && e === 1 ? activeCorridor : null,
+                  ...(effHyper || {})
                 }
               : null;
           const gpuRes = await this._solvePrimeSubgroupScaledWebGPU(
