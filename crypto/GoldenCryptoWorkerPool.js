@@ -1,22 +1,27 @@
-import os from 'node:os';
-import { Worker } from 'node:worker_threads';
+const _os = globalThis.process?.getBuiltinModule?.('node:os') ?? null;
+const _Worker = globalThis.process?.getBuiltinModule?.('node:worker_threads')?.Worker ?? null;
+const performance = globalThis.performance ?? { now: () => Date.now() };
 
 /**
  * GoldenCryptoWorkerPool — Persistent Multi-Core `worker_threads` + `SharedArrayBuffer` Pool
  * for Pure-Golden Cryptography (modeled on `math/GoldenHarmonicVerifyWorker.js`).
  *
  * Accelerates CPU-bound cryptographic stages across all physical CPU cores with zero-copy
- * `SharedArrayBuffer` key sharing and transferable output buffers:
+ * `SharedArrayBuffer` key sharing and transferable output buffers, and transparently degrades
+ * to in-process execution on browser/Edge hosts without `node:worker_threads`:
  *  - `verifyKemFoBatch`: parallel IND-CCA2 FO re-encryption for `GoldenIntegerLadderKEMWebGPU`
  *  - `generateHe128KeyRows`: parallel 128-bit+ PQ RLK / RLK-RNS6 / Galois Key generation
  *  - `aeadEncryptFramesParallel`: parallel multi-core CPU Pure-Golden AEAD for no-GPU servers
  */
 export class GoldenCryptoWorkerPool {
   constructor({ numWorkers = null } = {}) {
-    const cpuCount = typeof os.availableParallelism === 'function'
-      ? os.availableParallelism()
-      : os.cpus().length;
-    this.numWorkers = Math.max(1, numWorkers ?? Math.min(8, Math.max(2, cpuCount)));
+    const hwThreads = _os
+      ? (typeof _os.availableParallelism === 'function' ? _os.availableParallelism() : _os.cpus().length)
+      : (globalThis.navigator?.hardwareConcurrency || 1);
+    this._hasNodeWorkers = Boolean(_Worker);
+    this.numWorkers = this._hasNodeWorkers
+      ? Math.max(1, numWorkers ?? Math.min(8, Math.max(2, hwThreads)))
+      : 1;
     this._workerUrl = new URL('./GoldenCryptoWorker.js', import.meta.url);
     this._workers = [];
     this._pending = new Map();
@@ -24,24 +29,26 @@ export class GoldenCryptoWorkerPool {
     this._rrCursor = 0;
     this._destroyed = false;
 
-    for (let i = 0; i < this.numWorkers; i++) {
-      const w = new Worker(this._workerUrl);
-      w.on('message', (msg) => {
-        const entry = this._pending.get(msg.jobId);
-        if (!entry) return;
-        this._pending.delete(msg.jobId);
-        if (msg.type === 'ok') entry.resolve(msg);
-        else entry.reject(new Error(msg.error || 'GoldenCryptoWorker error'));
-      });
-      w.on('error', (err) => {
-        for (const [id, entry] of this._pending.entries()) {
-          if (entry.workerIdx === i) {
-            this._pending.delete(id);
-            entry.reject(err);
+    if (this._hasNodeWorkers) {
+      for (let i = 0; i < this.numWorkers; i++) {
+        const w = new _Worker(this._workerUrl);
+        w.on('message', (msg) => {
+          const entry = this._pending.get(msg.jobId);
+          if (!entry) return;
+          this._pending.delete(msg.jobId);
+          if (msg.type === 'ok') entry.resolve(msg);
+          else entry.reject(new Error(msg.error || 'GoldenCryptoWorker error'));
+        });
+        w.on('error', (err) => {
+          for (const [id, entry] of this._pending.entries()) {
+            if (entry.workerIdx === i) {
+              this._pending.delete(id);
+              entry.reject(err);
+            }
           }
-        }
-      });
-      this._workers.push(w);
+        });
+        this._workers.push(w);
+      }
     }
   }
 
@@ -51,8 +58,80 @@ export class GoldenCryptoWorkerPool {
     return idx;
   }
 
+  async _execInProcessFallback(payload) {
+    if (payload.type === 'kem_fo_verify_slice') {
+      const [{ foVerifyBatchSlice }, { goldenSpongeXof }] = await Promise.all([
+        import('./GoldenIntegerLadderKEM.js'),
+        import('./GoldenRandom.js')
+      ]);
+      const xof = payload.xofKind === 'golden' ? goldenSpongeXof : undefined;
+      const sharedSecrets = foVerifyBatchSlice(
+        payload.profileName,
+        payload.publicKey,
+        payload.zBytes,
+        payload.mPrimes,
+        payload.ctBytesList,
+        xof
+      );
+      const flat = new Uint8Array(sharedSecrets.length * 32);
+      for (let i = 0; i < sharedSecrets.length; i++) flat.set(sharedSecrets[i], i * 32);
+      return { type: 'ok', flat };
+    }
+    if (payload.type === 'he128_keygen_rows') {
+      const { he128EncryptKeygenRowCPU } = await import('./GoldenHE128.js');
+      const { kind, N, sHatSAB, targetLimbsSAB, digitIndices } = payload;
+      const sHatFlat = new Uint32Array(sHatSAB);
+      const targetFlat = new Uint32Array(targetLimbsSAB);
+      const sHat = [sHatFlat.subarray(0, N), sHatFlat.subarray(N, 2 * N), sHatFlat.subarray(2 * N, 3 * N)];
+      const targetLimbs = [targetFlat.subarray(0, N), targetFlat.subarray(N, 2 * N), targetFlat.subarray(2 * N, 3 * N)];
+      const outA = new Uint32Array(digitIndices.length * 3 * N);
+      const outB = new Uint32Array(digitIndices.length * 3 * N);
+      for (let r = 0; r < digitIndices.length; r++) {
+        const row = he128EncryptKeygenRowCPU(kind, N, sHat, targetLimbs, digitIndices[r]);
+        for (let l = 0; l < 3; l++) {
+          outA.set(row.aHat[l], (r * 3 + l) * N);
+          outB.set(row.bHat[l], (r * 3 + l) * N);
+        }
+      }
+      return { type: 'ok', digitIndices, outA, outB };
+    }
+    if (payload.type === 'bsk_rgsw_slice') {
+      const { heRgswEncryptBitNTT, computeBalancedGadgetDigits } = await import('./GoldenHomomorphicArithmetic.js');
+      const { N, sHatSAB, gadgetBits, indices, bits } = payload;
+      const skBrView = { N, sHat: new Uint32Array(sHatSAB) };
+      const digits = computeBalancedGadgetDigits(gadgetBits);
+      const outFlat = new Uint32Array(indices.length * digits * 4 * N);
+      for (let k = 0; k < indices.length; k++) {
+        const rg = heRgswEncryptBitNTT(skBrView, bits[k], gadgetBits);
+        for (let l = 0; l < digits; l++) {
+          const base = (k * digits + l) * 4 * N;
+          outFlat.set(rg.rowAHatA[l], base);
+          outFlat.set(rg.rowAHatB[l], base + N);
+          outFlat.set(rg.rowBHatA[l], base + 2 * N);
+          outFlat.set(rg.rowBHatB[l], base + 3 * N);
+        }
+      }
+      return { type: 'ok', indices, digits, outFlat };
+    }
+    if (payload.type === 'aead_encrypt_slice') {
+      const { goldenAeadEncrypt } = await import('./GoldenRandom.js');
+      const { key32, ptSAB, frames } = payload;
+      const sharedPt = ptSAB ? new Uint8Array(ptSAB) : null;
+      const results = frames.map((f) => {
+        const pt = sharedPt ? sharedPt.subarray(f.ptOff, f.ptOff + f.ptLen) : f.plaintext;
+        const { ciphertext, tag } = goldenAeadEncrypt(key32, f.nonce12, pt, f.aad);
+        return { idx: f.idx, ciphertext, tag };
+      });
+      return { type: 'ok', results };
+    }
+    throw new Error(`Unknown job type: ${payload.type}`);
+  }
+
   _dispatch(workerIdx, payload, transferList = []) {
     if (this._destroyed) throw new Error('GoldenCryptoWorkerPool has been destroyed');
+    if (!this._hasNodeWorkers) {
+      return this._execInProcessFallback(payload);
+    }
     const jobId = this._nextJobId++;
     return new Promise((resolve, reject) => {
       this._pending.set(jobId, { resolve, reject, workerIdx });

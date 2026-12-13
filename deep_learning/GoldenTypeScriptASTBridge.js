@@ -77,13 +77,19 @@ const _cachedLibTexts = new Map();
  */
 export function resolveTypeScriptCompiler() {
     if (_cachedTsInfo !== undefined) return _cachedTsInfo;
-    const candidates = [
-        'typescript',
-        path.resolve(__dirname, '..', 'node_modules', 'typescript'),
-        path.resolve(__dirname, '..', 'visualizer', 'node_modules', 'typescript'),
-        path.resolve(__dirname, '..', '..', '..', 'web_console', 'node_modules', 'typescript'),
-        path.resolve(__dirname, '..', '..', '..', '..', 'node_modules', 'typescript')
-    ];
+    const candidates = ['typescript'];
+    let cur = path.resolve(__dirname, '..');
+    for (let depth = 0; depth < 7; depth++) {
+        candidates.push(
+            path.join(cur, 'node_modules', 'typescript'),
+            path.join(cur, 'visualizer', 'node_modules', 'typescript'),
+            path.join(cur, 'web_console', 'node_modules', 'typescript'),
+            path.join(cur, 'wip', 'web_console', 'node_modules', 'typescript')
+        );
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+    }
     for (const cand of candidates) {
         try {
             const resolvedPath = require.resolve(cand);

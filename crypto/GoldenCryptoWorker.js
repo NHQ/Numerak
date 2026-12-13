@@ -10,11 +10,11 @@
  *     $\mathbb{F}_{L_{313}}$ Lucas-Prime MAC) for headless / no-GPU servers.
  */
 
-import { parentPort } from 'node:worker_threads';
+const parentPort = globalThis.process?.getBuiltinModule?.('node:worker_threads')?.parentPort ?? null;
 import { foVerifyBatchSlice } from './GoldenIntegerLadderKEM.js';
 import { he128EncryptKeygenRowCPU } from './GoldenHE128.js';
 import { heRgswEncryptBitNTT, computeBalancedGadgetDigits } from './GoldenHomomorphicArithmetic.js';
-import { goldenSpongeXof, goldenAeadEncrypt } from './GoldenTransportChannel.js';
+import { goldenSpongeXof, goldenAeadEncrypt } from './GoldenRandom.js';
 
 parentPort.on('message', (msg) => {
   try {

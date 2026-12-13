@@ -1,5 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { goldenSpongeXof, goldenArx512XorStream } from './GoldenTransportChannel.js';
+import {
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenArx512XorStream
+} from './GoldenRandom.js';
 
 /**
  * GoldenHomomorphicArithmetic — 100% Pure-Golden Homomorphic Arithmetic Engine
@@ -434,7 +437,7 @@ function sampleBinarySecret(N, seedBytes, tag) {
 }
 
 function nextFreshSeed32() {
-  return new Uint8Array(randomBytes(32));
+  return goldenRandomBytes(32);
 }
 
 // ============================================================================

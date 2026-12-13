@@ -1,5 +1,4 @@
 // Numerak/runtime_init.js
-import { load_wgsl_stdlib } from './engine/wgsl_stdlib.js';
 
 const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
 const consoleContainer = isBrowser ? document.getElementById('console') : null;
@@ -106,6 +105,7 @@ export async function initWebGPU(targetRuntime = runtime, options = {}) {
             }
 
             // Load the entire WGSL standard library
+            const { load_wgsl_stdlib } = await import('./engine/wgsl_stdlib.js');
             targetRuntime.wgsl_libs = await load_wgsl_stdlib();
             
             logToConsole(`WebGPU device initialized (${platform}).`, 'success');
@@ -124,11 +124,40 @@ export async function initWebGPU(targetRuntime = runtime, options = {}) {
     return doInit();
 }
 
+export function createJsRuntime(overrides = {}) {
+    return {
+        device: null,
+        mode: 'js',
+        pipelines: {},
+        wgsl_libs: {},
+        engineCache: {},
+        platform: isBrowser ? 'browser' : 'node',
+        log: logToConsole,
+        compare: runtime.compare,
+        ...overrides
+    };
+}
+
 export async function getOrInitRuntime(customRuntime = null, options = {}) {
+    if (options && options.mode === 'js') {
+        if (customRuntime && customRuntime.mode === 'js') return customRuntime;
+        return createJsRuntime();
+    }
+    if (customRuntime && customRuntime.mode === 'js') {
+        if (!customRuntime.engineCache) customRuntime.engineCache = {};
+        if (typeof customRuntime.log !== 'function') customRuntime.log = logToConsole;
+        return customRuntime;
+    }
     const target = customRuntime || runtime;
     if (!target.device || !target.wgsl_libs || Object.keys(target.wgsl_libs).length === 0) {
         const ok = await initWebGPU(target, options);
         if (!ok) {
+            if (options && options.allowCpuFallback) {
+                target.mode = 'js';
+                target.device = null;
+                if (!target.engineCache) target.engineCache = {};
+                return target;
+            }
             throw new Error("Failed to initialize WebGPU runtime.");
         }
     }

@@ -32,7 +32,7 @@
  *       and rejects `(1 - 2^{-d})` of points in 1 cycle BEFORE computing `ny`!
  */
 
-import { performance } from 'node:perf_hooks';
+const performance = globalThis.performance ?? { now: () => Date.now() };
 import { baseHiLog, baseHiExp } from './GoldenHarmonicLogSieve.js';
 import {
   encodeBigIntResidualGloat,

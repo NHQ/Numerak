@@ -1,5 +1,13 @@
-import { randomBytes } from 'node:crypto';
-import { performance } from 'node:perf_hooks';
+import {
+  goldenRandomBytes,
+  goldenSpongeHash,
+  goldenSpongeKDF,
+  computeGoldenLucasMac,
+  goldenAeadEncrypt,
+  goldenAeadDecrypt,
+  ctEqualBytes,
+  GOLDEN_MAC_TAG_BYTES
+} from './GoldenRandom.js';
 import {
   GOLDEN_HE_PROFILES,
   HE128_RING_N,
@@ -52,16 +60,9 @@ import {
   GoldenHomomorphicWebGPU,
   GoldenBlindRotationWebGPU
 } from './GoldenHomomorphicArithmetic.js';
-import {
-  goldenSpongeHash,
-  goldenSpongeKDF,
-  computeGoldenLucasMac,
-  goldenAeadEncrypt,
-  goldenAeadDecrypt,
-  ctEqualBytes,
-  GOLDEN_MAC_TAG_BYTES
-} from './GoldenTransportChannel.js';
 import { GoldenCryptoWorkerPool } from './GoldenCryptoWorkerPool.js';
+
+const performance = globalThis.performance ?? { now: () => Date.now() };
 
 /**
  * GoldenFHEPipeline — End-to-End 100% Pure-Golden FHE Compiler, Optimizer & Multi-Lane
@@ -165,7 +166,7 @@ export function deserializeHe128Ciphertext(bytes) {
  * $\mathbb{F}_{L_{313}}$ Lucas-Prime MAC). Strictly zero AES, zero SHA-2/SHA-3!
  */
 export function sealFhePayload(sessionKey32, payloadBytes, aad = new Uint8Array(0), nonce12 = null) {
-  const nonce = nonce12 || new Uint8Array(randomBytes(12));
+  const nonce = nonce12 || goldenRandomBytes(12);
   const aadBytes = typeof aad === 'string' ? new TextEncoder().encode(aad) : aad;
   const { ciphertext, tag } = goldenAeadEncrypt(sessionKey32, nonce, payloadBytes, aadBytes);
   return Object.freeze({
@@ -232,7 +233,7 @@ export function computeFheExecutionReceipt(receiptKey32, {
 }) {
   const inputDigest32 = digestCiphertextMap(inputMap || {});
   const outputDigest32 = digestCiphertextMap(outputMap || {});
-  const nonce12 = new Uint8Array(randomBytes(12));
+  const nonce12 = goldenRandomBytes(12);
   const metaJson = JSON.stringify({ lane, securityProfile, mulDepth, waveCount, kleeneStatus });
   const metaBytes = new TextEncoder().encode(metaJson);
 
@@ -1073,7 +1074,7 @@ export class GoldenFHEPipeline {
 
     // Pure-Golden session key for AEAD transport & Lucas-L313 receipts
     this.sessionKey32 = goldenSpongeKDF(
-      new Uint8Array(randomBytes(32)),
+      goldenRandomBytes(32),
       new TextEncoder().encode('numerak-golden-fhe-session-salt'),
       'numerak-golden-fhe-pipeline-v1',
       32

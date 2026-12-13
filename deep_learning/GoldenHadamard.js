@@ -17,76 +17,19 @@
  *     to read out the spiking bit index!
  */
 
-import { FIB_I32 } from './GoldenBoltzmann.js';
+import {
+  FIB_I32,
+  isPowerOfTwo,
+  fwhtInt32,
+  fwhtFibonacciInt32
+} from '../codec/GoldenGolay24.js';
 import { evalGoldenKanSpline, goldenWindowSoftmax } from './GoldenKAN.js';
 
-export function isPowerOfTwo(n) {
-  return Number.isInteger(n) && n >= 2 && (n & (n - 1)) === 0;
-}
-
-/**
- * In-place Fast Walsh–Hadamard Transform over a 32-bit signed integer vector `Int32Array`.
- * Uses strictly integer addition and subtraction (`O(L log2 L)` ops, zero multiplications, zero floats).
- * Self-inverse up to integer factor `L`: `FWHT(FWHT(x)) = L * x`.
- *
- * @param {Int32Array} vec - Length must be a power of two (`2^m`)
- * @returns {Int32Array} `vec` mutated in place
- */
-export function fwhtInt32(vec) {
-  const n = vec.length;
-  if (!isPowerOfTwo(n)) {
-    throw new Error(`fwhtInt32 requires a power-of-two vector length, got ${n}`);
-  }
-  for (let len = 1; len < n; len <<= 1) {
-    const step = len << 1;
-    for (let i = 0; i < n; i += step) {
-      for (let j = 0; j < len; j++) {
-        const u = vec[i + j];
-        const v = vec[i + len + j];
-        vec[i + j] = (u + v) | 0;
-        vec[i + len + j] = (u - v) | 0;
-      }
-    }
-  }
-  return vec;
-}
-
-/**
- * Exact In-Place Integer Fibonacci–Hadamard Transform of order `k >= 1`:
- *   2x2 Butterfly: `G_2^(k) = [[F_{k+1}, F_k], [F_k, -F_{k+1}]]`
- *
- * By the Fibonacci sum-of-squares identity `F_{k+1}^2 + F_k^2 = F_{2k+1}`, applying `fwhtFibonacciInt32`
- * twice yields an exact odd-Fibonacci scalar multiple of the identity with zero irrationals or floats:
- *   `G_N^(k)(G_N^(k)(x)) === (F_{2k+1})^(log2 N) * x`
- * (`k = 1` recovers classical `fwhtInt32` since `F_2 = 1, F_1 = 1` and `F_3 = 2`).
- *
- * @param {Int32Array} vec - Power-of-two integer vector
- * @param {number} [k=2] - Fibonacci order (`1 -> [1,1]`, `2 -> [2,1]`, `3 -> [3,2]`, `4 -> [5,3]`)
- * @returns {Int32Array} `vec` mutated in place
- */
-export function fwhtFibonacciInt32(vec, k = 2) {
-  const n = vec.length;
-  if (!isPowerOfTwo(n)) {
-    throw new Error(`fwhtFibonacciInt32 requires a power-of-two vector length, got ${n}`);
-  }
-  const ord = Math.max(1, k | 0);
-  if (ord === 1) return fwhtInt32(vec);
-
-  const a = FIB_I32[ord + 1];
-  const b = FIB_I32[ord];
-  for (let len = 1; len < n; len <<= 1) {
-    const step = len << 1;
-    for (let i = 0; i < n; i += step) {
-      for (let j = 0; j < len; j++) {
-        const u = vec[i + j];
-        const v = vec[i + len + j];
-        vec[i + j] = (Math.imul(a, u) + Math.imul(b, v)) | 0;
-        vec[i + len + j] = (Math.imul(b, u) - Math.imul(a, v)) | 0;
-      }
-    }
-  }
-  return vec;
-}
+export {
+  isPowerOfTwo,
+  fwhtInt32,
+  fwhtFibonacciInt32
+};
 
 /**
  * Generates the exact multi-level integer Fibonacci–Hadamard waveform `G_length^(k)(e_{slotIndex})`.

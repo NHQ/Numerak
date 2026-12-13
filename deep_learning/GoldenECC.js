@@ -8,225 +8,34 @@ import {
   evalGoldenKanSpline,
   goldenWindowSoftmax
 } from './GoldenKAN.js';
+import {
+  GOLAY_CODE_LENGTH,
+  GOLAY_MESSAGE_BITS,
+  GOLAY_PARITY_ROWS,
+  GOLAY_PARITY_COLS,
+  SYNDROME_TO_ERROR,
+  popcount32,
+  encodeGolay24Word,
+  computeGolay24Syndrome,
+  golayWordToBits,
+  bitsToGolayWord,
+  decodeGolay24ConstTime,
+  createGolayClassCodebook
+} from '../codec/GoldenGolay24.js';
 
-/**
- * Pure-Integer Extended Binary Golay `(24, 12, d = 8)` Error-Correcting Code &
- * Two-Brain `[ Pixels -> Multi-Window Hadamard + Golay ECC ]` Associative Pipeline.
- *
- * Mathematical highlights (fitting `Numerak`):
- *  1. Dodecahedral / Icosahedral Symmetry: The `12 x 12` parity matrix `P` of the systematic
- *     Extended Binary Golay `(24, 12, d=8)` code (`G = [I_12 | P]`) is the bordered Paley
- *     quadratic-residue mod 11 matrix—the exact adjacency complement of the regular icosahedron
- *     (dual to the regular dodecahedron!).
- *  2. Exact 50% Duty Cycle Dodecads: Out of `2^12 = 4,096` codewords, `2,576` have exact
- *     Hamming weight `12` (`12` ones, `12` zeros), scaling composable brains to `2,576` balanced
- *     classes in only `24` visible bits with minimum Hamming distance `d >= 8` (`d = 12` among
- *     selected greedy-dispersed class codes).
- *  3. O(1) Bitwise Syndrome Correction & "Good Enough" Verification:
- *     - `0` bit flips -> `status: 'EXACT'`
- *     - `1..3` bit flips -> `status: 'CORRECTED'` (exact bitmask repaired via `2,325`-entry LUT)
- *     - `>= 4` bit flips -> `status: 'UNCORRECTABLE'` (explicit rejection / re-settling signal!)
- */
-
-export const GOLAY_CODE_LENGTH = 24;
-export const GOLAY_MESSAGE_BITS = 12;
-
-// Canonical 12x12 Paley / Icosahedral parity rows for Extended Binary Golay (24, 12, d=8)
-export const GOLAY_PARITY_ROWS = new Uint16Array([
-  0b110111000101,
-  0b101110001011,
-  0b011100010111,
-  0b111000101101,
-  0b110001011011,
-  0b100010110111,
-  0b000101101111,
-  0b001011011101,
-  0b010110111001,
-  0b101101110001,
-  0b011011100011,
-  0b111111111110
-]);
-
-export function popcount32(x) {
-  let v = x >>> 0;
-  v = v - ((v >>> 1) & 0x55555555);
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
-}
-
-/**
- * Encodes a 12-bit integer message (`0..4095`) into a 24-bit systematic Extended Golay integer `(msg << 12) | parity`.
- */
-export function encodeGolay24Word(msg12) {
-  const m = msg12 & 0xFFF;
-  let parity = 0;
-  for (let r = 0; r < 12; r++) {
-    const bit = popcount32(m & GOLAY_PARITY_ROWS[r]) & 1;
-    parity |= (bit << r);
-  }
-  return (m << 12) | parity;
-}
-
-/**
- * Computes the 12-bit parity-check syndrome `S = H * rx^T (mod 2)` of a 24-bit word.
- */
-export function computeGolay24Syndrome(word24) {
-  const mRx = (word24 >>> 12) & 0xFFF;
-  const pRx = word24 & 0xFFF;
-  let syn = 0;
-  for (let r = 0; r < 12; r++) {
-    const expected = popcount32(mRx & GOLAY_PARITY_ROWS[r]) & 1;
-    const actual = (pRx >>> r) & 1;
-    if (expected ^ actual) syn |= (1 << r);
-  }
-  return syn;
-}
-
-// Build exact 4096-entry syndrome -> <=3-bit error mask LUT once (`2,325` valid patterns; `-1` = >=4 errors)
-const SYNDROME_TO_ERROR = (() => {
-  const lut = new Int32Array(4096).fill(-1);
-  lut[0] = 0;
-  for (let i = 0; i < 24; i++) {
-    const e1 = 1 << i;
-    lut[computeGolay24Syndrome(e1)] = e1;
-    for (let j = i + 1; j < 24; j++) {
-      const e2 = e1 | (1 << j);
-      lut[computeGolay24Syndrome(e2)] = e2;
-      for (let k = j + 1; k < 24; k++) {
-        const e3 = e2 | (1 << k);
-        lut[computeGolay24Syndrome(e3)] = e3;
-      }
-    }
-  }
-  return lut;
-})();
-
-export function golayWordToBits(word24) {
-  const bits = new Uint8Array(24);
-  for (let i = 0; i < 24; i++) {
-    bits[i] = (word24 >>> (23 - i)) & 1;
-  }
-  return bits;
-}
-
-export function bitsToGolayWord(bits24) {
-  let word = 0;
-  for (let i = 0; i < 24; i++) {
-    if (bits24[i] > 0) word |= (1 << (23 - i));
-  }
-  return word;
-}
-
-/**
- * Builds a codebook of balanced weight-12 Golay dodecads (`12` ones, `12` zeros) with maximal
- * pairwise Hamming distance (`d = 12` for `numClasses <= 16`, `d >= 8` up to `2,576` classes!).
- *
- * @param {number} [numClasses=16]
- */
-export function createGolayClassCodebook(numClasses = 16) {
-  const dodecadMsgs = [];
-  for (let m = 1; m < 4096; m++) {
-    if (popcount32(encodeGolay24Word(m)) === 12) {
-      dodecadMsgs.push(m);
-    }
-  }
-
-  const classMessages = [dodecadMsgs[0]];
-  const classWords = [encodeGolay24Word(dodecadMsgs[0])];
-
-  // For <= 64 classes, greedily maximize pairwise Hamming distance (`d = 12`); beyond that take distinct dodecads
-  const greedyLimit = Math.min(numClasses, 64);
-  for (let c = 1; c < greedyLimit; c++) {
-    let bestMsg = dodecadMsgs[c];
-    let bestMinDist = -1;
-    for (let idx = 0; idx < dodecadMsgs.length; idx++) {
-      const candMsg = dodecadMsgs[idx];
-      const candWord = encodeGolay24Word(candMsg);
-      let minDist = 24;
-      for (let p = 0; p < classWords.length; p++) {
-        const d = popcount32(candWord ^ classWords[p]);
-        if (d < minDist) minDist = d;
-      }
-      if (minDist > bestMinDist) {
-        bestMinDist = minDist;
-        bestMsg = candMsg;
-      }
-    }
-    classMessages.push(bestMsg);
-    classWords.push(encodeGolay24Word(bestMsg));
-  }
-
-  if (numClasses > greedyLimit) {
-    const used = new Set(classMessages);
-    for (const m of dodecadMsgs) {
-      if (classMessages.length >= numClasses) break;
-      if (!used.has(m)) {
-        used.add(m);
-        classMessages.push(m);
-        classWords.push(encodeGolay24Word(m));
-      }
-    }
-  }
-
-  const msgToClass = new Map();
-  const classCodeBits = new Array(numClasses);
-  for (let c = 0; c < numClasses; c++) {
-    msgToClass.set(classMessages[c], c);
-    classCodeBits[c] = golayWordToBits(classWords[c]);
-  }
-
-  let minPairwiseDistance = 24;
-  for (let a = 0; a < numClasses; a++) {
-    for (let b = a + 1; b < numClasses; b++) {
-      const dist = popcount32(classWords[a] ^ classWords[b]);
-      if (dist < minPairwiseDistance) minPairwiseDistance = dist;
-    }
-  }
-
-  return {
-    numClasses,
-    totalDodecads: dodecadMsgs.length,
-    minPairwiseDistance,
-    classMessages,
-    classWords,
-    classCodeBits,
-    encodeClass(classId) {
-      return classCodeBits[classId];
-    },
-    decodeBits(bits24) {
-      const rxWord = bitsToGolayWord(bits24);
-      const syndrome = computeGolay24Syndrome(rxWord);
-      const errorMask = SYNDROME_TO_ERROR[syndrome];
-      if (errorMask < 0) {
-        return {
-          ok: false,
-          status: 'UNCORRECTABLE',
-          syndrome,
-          errorsCorrected: -1,
-          correctedWord: rxWord,
-          correctedBits: new Uint8Array(bits24),
-          msg12: -1,
-          classId: -1
-        };
-      }
-      const correctedWord = rxWord ^ errorMask;
-      const errorsCorrected = popcount32(errorMask);
-      const msg12 = (correctedWord >>> 12) & 0xFFF;
-      const classId = msgToClass.has(msg12) ? msgToClass.get(msg12) : -1;
-      return {
-        ok: classId >= 0,
-        status: classId < 0 ? 'UNREGISTERED' : (errorsCorrected === 0 ? 'EXACT' : 'CORRECTED'),
-        syndrome,
-        errorsCorrected,
-        errorMask,
-        correctedWord,
-        correctedBits: golayWordToBits(correctedWord),
-        msg12,
-        classId
-      };
-    }
-  };
-}
+export {
+  GOLAY_CODE_LENGTH,
+  GOLAY_MESSAGE_BITS,
+  GOLAY_PARITY_ROWS,
+  GOLAY_PARITY_COLS,
+  popcount32,
+  encodeGolay24Word,
+  computeGolay24Syndrome,
+  golayWordToBits,
+  bitsToGolayWord,
+  decodeGolay24ConstTime,
+  createGolayClassCodebook
+};
 
 /**
  * Stage 1 (Sensory World-Model Brain): Reconstructs cleaned binary `28x28` pixels from a
