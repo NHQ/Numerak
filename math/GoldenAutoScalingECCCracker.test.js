@@ -208,3 +208,55 @@ test('GoldenAutoScalingECCCrackerWebGPU — Synthesized 4-Stage Meta-Scaling Rec
   assert.ok(report.pipelinesCompiled.includes('2_8_6'));
   assert.ok(report.pipelinesCompiled.some((k) => k.startsWith('3_8_')));
 });
+
+test('Canonical Ethereum/Bitcoin secp256k1 (256-bit L=9 MWN Montgomery WebGPU) — Recovers synthetic 256-bit key from 220 hint bits (36 unknown corridor bits)', async () => {
+  const { SECP256K1_PARAMS, detectEisensteinGLV6 } = await import('./GoldenMetaScalingEngine.js');
+  const ok = await initWebGPU();
+  assert.equal(ok, true, 'WebGPU failed to initialize');
+
+  const ec = new EllipticCurveBidirectionalGTower(
+    SECP256K1_PARAMS.a,
+    SECP256K1_PARAMS.b,
+    SECP256K1_PARAMS.p
+  );
+  assert.equal(ec.isOnCurveModP(SECP256K1_PARAMS.G), true);
+  assert.equal(ec.scalarMulModP(SECP256K1_PARAMS.n, SECP256K1_PARAMS.G).infinity, true);
+
+  // Verify secp256k1 Eisenstein GLV6 endomorphism (`phi(x, y) = (beta*x, y) = lambda*G`)
+  const glv6 = detectEisensteinGLV6(ec, SECP256K1_PARAMS.G, SECP256K1_PARAMS.G, SECP256K1_PARAMS.n);
+  assert.equal(glv6.enabled, true);
+
+  // Synthetic 256-bit test scalar with 220 known hint bits (36-bit unknown corridor `[-2^35, +2^35]`)
+  const secretK =
+    (SECP256K1_PARAMS.n * 6180339887498948482n) / 10000000000000000000n;
+  const Q = ec.scalarMulModP(secretK, SECP256K1_PARAMS.G);
+  const unknownBits = 36;
+  const signedOffset = 0x5a3c9e71bn; // +24.22B inside [-2^35, +2^35]
+  const centerK = modPosBig(secretK - signedOffset, SECP256K1_PARAMS.n);
+
+  const cracker = new GoldenAutoScalingECCCrackerWebGPU(runtime.device);
+  const res = await cracker.crackPrivateKeyGPU(
+    {
+      a: SECP256K1_PARAMS.a,
+      b: SECP256K1_PARAMS.b,
+      p: SECP256K1_PARAMS.p,
+      G: SECP256K1_PARAMS.G,
+      Q,
+      generatorOrder: null // Auto-resolved to SECP256K1_PARAMS.n
+    },
+    {
+      maxFareyMacroStrides: 0,
+      timeoutMs: 20_000,
+      corridor: {
+        centerK,
+        corridorWidthBits: unknownBits
+      }
+    }
+  );
+
+  assert.equal(res.cracked, true);
+  assert.equal(res.fieldBits, 256);
+  assert.equal(res.autoScaledModel.limbCount, 9);
+  assert.equal(res.privateKey, secretK);
+});
+

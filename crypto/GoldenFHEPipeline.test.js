@@ -250,7 +250,7 @@ describe('GoldenFHEPipeline: End-to-End Pure-Golden FHE Compiler, Multi-Lane GPU
 
       console.log(
         `  [GoldenFHEPipeline Lane A (128-bit+ PQ SIMD)] ` +
-        `Parallel Setup(RLK6+${setupStats.galoisKeyCount} GSK6)=${setupStats.setupSimd128Ms.toFixed(1)}ms | ` +
+        `Setup[${setupStats.keygenBackend}](RLK6+${setupStats.galoisKeyCount} GSK6)=${setupStats.setupSimd128Ms.toFixed(1)}ms | ` +
         `Poly+Dot16 GPU=${polyRes.stats.gpuComputeMs.toFixed(2)}ms (noise margin=${budgets.dot16.remainingBits.toFixed(1)}b) | ` +
         `256x Encrypted 16x16 NN Layer+Sq GPU=${nnRes.stats.gpuComputeMs.toFixed(2)}ms | ` +
         `4096-Lane K7+Kleene3+Zeck11 GPU=${logicRes.stats.gpuComputeMs.toFixed(2)}ms | Lucas-L313 Receipt=VERIFIED`
@@ -354,12 +354,12 @@ describe('GoldenFHEPipeline: End-to-End Pure-Golden FHE Compiler, Multi-Lane GPU
     }
   });
 
-  it('statically audits ALL 16 FHE WebGPU WGSL shaders for strictly ZERO IEEE floating-point types/ops', () => {
+  it('statically audits ALL 19 FHE WebGPU WGSL shaders for strictly ZERO IEEE floating-point types/ops', () => {
     const allShaders = [
       ...getHe128WgslShadersForAudit(),
       ...getHeHomomorphicWgslShadersForAudit()
     ];
-    assert.equal(allShaders.length, 16, `Expected 16 FHE WGSL shaders, got ${allShaders.length}`);
+    assert.equal(allShaders.length, 19, `Expected 19 FHE WGSL shaders, got ${allShaders.length}`);
 
     // Strip single-line comments before checking for float types, float casts, or float literals
     const floatTypeRe = /\b(f16|f32|f64|float|double|vec[234]<f\d+>)\b/;
@@ -370,6 +370,6 @@ describe('GoldenFHEPipeline: End-to-End Pure-Golden FHE Compiler, Multi-Lane GPU
       assert.equal(floatTypeRe.test(stripped), false, `Float type found in WGSL shader "${name}"!`);
       assert.equal(floatLitRe.test(stripped), false, `Float literal found in WGSL shader "${name}"!`);
     }
-    console.log(`  [Zero-Float WGSL Static Audit] ${allShaders.length}/16 FHE compute kernels verified 100% pure-integer u32/i32 (ZERO floats!)`);
+    console.log(`  [Zero-Float WGSL Static Audit] ${allShaders.length}/${allShaders.length} FHE compute kernels verified 100% pure-integer u32/i32 (ZERO floats!)`);
   });
 });

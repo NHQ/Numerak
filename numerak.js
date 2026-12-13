@@ -176,6 +176,7 @@ export {
 } from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export {
     GoldenSteepnessObservatory,
+    SECP256K1_PARAMS,
     computeBitScaleSmoothnessProfile,
     detectEisensteinGLV6,
     generateScaledMWNMontgomeryECCWGSL,
@@ -200,6 +201,28 @@ export {
     fitZeroShotSnapMetaLaw,
     snapToMinimalOpsPolicy
 } from './math/GoldenECCOpsRegressionTrainer.js';
+export {
+    DEFAULT_PARTITIONED_RADIX_CAPACITY,
+    GoldenSemaevCurveSmoothingCrackerWebGPU,
+    PartitionedRadixMacroIceSheet,
+    PartitionedRadixSemaevTable,
+    analyzeCurveSmoothnessAndScaleDeficit,
+    analyzeUniversalSuperscaleAndIcingHorizon,
+    buildUnwrappedPinholeFactorBase,
+    canonicalizeMontgomeryPointOrbit,
+    canonicalizeUnwrappedPointOrbit,
+    compareNarrowVsWideIceSheetHorizon,
+    computeOptimalSemaevScaleForBits,
+    evalSemaevS3ModP,
+    evalSemaevS4ModP,
+    oneShotSuperscaleAndIcingLaw,
+    oneShotWideIceSheetLaw,
+    semaevS3QuadraticCoeffsModP,
+    semaevSplitMultiplicity,
+    solveSparseSemaevLinearSystemModN,
+    tonelliShanksSquareRootModP,
+    traceCurveSemaevPinholeCascade
+} from './math/GoldenSemaevCurveSmoothingCracker.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
