@@ -2,7 +2,7 @@
   "name": "numerak-remote-execution",
   "version": "1.0.0",
   "type": "module",
-  "description": "Numerak Golden/MWN Mathematics, Post-Quantum & Homomorphic Cryptography, QCSP, and WebGPU Opcode VM.",
+  "description": "Numerak Golden/MWN Mathematics, Post-Quantum & Homomorphic Cryptography, QCSP, Compositional Tiled SMT, GHIL Silicon Compiler, and WebGPU Opcode VM.",
   "main": "numerak.js",
   "exports": {
     ".": "./numerak.js",
@@ -21,6 +21,11 @@
     "./qcsp": "./distributions/qcsp.js",
     "./qcsp/js": "./distributions/qcsp.cpu.js",
     "./qcsp/webgpu": "./distributions/qcsp.webgpu.js",
+    "./smt": "./distributions/smt.js",
+    "./smt/js": "./distributions/smt.cpu.js",
+    "./smt/webgpu": "./distributions/smt.webgpu.js",
+    "./ghil": "./distributions/ghil.js",
+    "./ast-bridges": "./distributions/ast-bridges.js",
     "./*": "./*"
   },
   "dependencies": {

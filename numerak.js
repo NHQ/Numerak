@@ -1,13 +1,15 @@
 // Numerak/numerak.js
 /**
- * Full Umbrella Entrypoint for Numerak Engine V2 (Core Math + Codecs + Number Theory + Cryptography + Deep Learning).
+ * Full Umbrella Entrypoint for Numerak Engine V2 (Core Math + Codecs + Number Theory + Cryptography + QCSP/SMT + Deep Learning).
  *
  * For lightweight zero-DL or domain-scoped builds, import from modular subpath distributions:
  *   - `Numerak/core-math`        (or `Numerak/core-math/js`, `Numerak/core-math/webgpu`)
  *   - `Numerak/number-theory`    (or `Numerak/number-theory/js`)
- *   - `Numerak/crypto-bootstrap` (or `Numerak/crypto-bootstrap/js`)
- *   - `Numerak/crypto-he`        (or `Numerak/crypto-he/js`)
- *   - `Numerak/qcsp`             (or `Numerak/qcsp/js`)
+ *   - `Numerak/crypto-bootstrap` (or `Numerak/crypto-bootstrap/js`, `Numerak/crypto-bootstrap/webgpu`)
+ *   - `Numerak/crypto-he`        (or `Numerak/crypto-he/js`, `Numerak/crypto-he/webgpu`)
+ *   - `Numerak/qcsp`             (or `Numerak/qcsp/js`, `Numerak/qcsp/webgpu`)
+ *   - `Numerak/smt`              (or `Numerak/smt/js`, `Numerak/smt/webgpu`)
+ *   - `Numerak/ast-bridges`
  */
 import { processRegistry } from './engine/ProcessRegistry.js';
 import { NumerakMathAPI, GloatTensor } from './math_api.js';
@@ -60,7 +62,8 @@ export {
     golayWordToBits,
     bitsToGolayWord,
     decodeGolay24ConstTime,
-    createGolayClassCodebook
+    createGolayClassCodebook,
+    sha256Hex
 } from './codec/GoldenGolay24.js';
 export {
     GoldenBoltzmann
@@ -222,6 +225,7 @@ export {
 } from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export {
     GoldenSteepnessObservatory,
+    SECP256K1_PARAMS,
     computeBitScaleSmoothnessProfile,
     detectEisensteinGLV6,
     generateScaledMWNMontgomeryECCWGSL,
@@ -235,6 +239,39 @@ export {
     optimizeGoldenECCModel,
     solveAnomalousCurveSmartLift
 } from './math/GoldenAutoScalingECCCracker.js';
+export {
+    GoldenECCOpsRegressionTrainer,
+    buildTrainingKeyCohort,
+    buildZeroShotSnapFeatures,
+    classifyGeneralizableVsInSituComponents,
+    decodeSmoothQuantizedPolicy,
+    diagnoseOpsGapAtBitScale,
+    fitSmoothQuadraticOpsSurrogate,
+    fitZeroShotSnapMetaLaw,
+    snapToMinimalOpsPolicy
+} from './math/GoldenECCOpsRegressionTrainer.js';
+export {
+    DEFAULT_PARTITIONED_RADIX_CAPACITY,
+    GoldenSemaevCurveSmoothingCrackerWebGPU,
+    PartitionedRadixMacroIceSheet,
+    PartitionedRadixSemaevTable,
+    analyzeCurveSmoothnessAndScaleDeficit,
+    analyzeUniversalSuperscaleAndIcingHorizon,
+    buildUnwrappedPinholeFactorBase,
+    canonicalizeMontgomeryPointOrbit,
+    canonicalizeUnwrappedPointOrbit,
+    compareNarrowVsWideIceSheetHorizon,
+    computeOptimalSemaevScaleForBits,
+    evalSemaevS3ModP,
+    evalSemaevS4ModP,
+    oneShotSuperscaleAndIcingLaw,
+    oneShotWideIceSheetLaw,
+    semaevS3QuadraticCoeffsModP,
+    semaevSplitMultiplicity,
+    solveSparseSemaevLinearSystemModN,
+    tonelliShanksSquareRootModP,
+    traceCurveSemaevPinholeCascade
+} from './math/GoldenSemaevCurveSmoothingCracker.js';
 export * from './codec/GoldenLogBridge.js';
 export * from './codec/GoldenGloat.js';
 export * from './codec/SoftIEEEFloat.js';
@@ -376,9 +413,23 @@ export * from './crypto/GoldenTransportChannel.js';
 export * from './crypto/GoldenHomomorphicArithmetic.js';
 export * from './crypto/GoldenSymbolicShiftHE.js';
 export * from './crypto/GoldenHE128.js';
+export * from './crypto/GoldenCryptoWorkerPool.js';
+export * from './crypto/GoldenFHEPipeline.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';
 export * from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export * from './math/GoldenMetaScalingEngine.js';
 export * from './math/GoldenAutoScalingECCCracker.js';
+export * from './deep_learning/GoldenYosysVerilogFrontend.js';
+export * from './deep_learning/GoldenKernelAxisExtractor.js';
+export * from './deep_learning/GoldenMultiscaleGolayTileCache.js';
+export * from './deep_learning/GoldenIntervalAndTileSweepWebGPU.js';
+export * from './deep_learning/GoldenVerilogVcdAndCert.js';
+export * from './deep_learning/GoldenTileDetanglerAndUpsert.js';
+export * from './deep_learning/GoldenCompositionalTiledSMT.js';
+export * from './deep_learning/GoldenSmtLocalDevTools.js';
+export * from './deep_learning/GoldenSmtOptimizationUpgrades.js';
+export * from './deep_learning/GoldenCircuitDiffusionEngine.js';
+export * from './deep_learning/GoldenHardwareIntentDSL.js';
+export * from './deep_learning/GoldenCryptoMetaScaledSmtFoldIn.js';

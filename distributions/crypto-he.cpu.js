@@ -1,9 +1,10 @@
 /**
- * Numerak Distribution: `crypto-he/js` (Pure JS-Only Homomorphic Encryption Suite)
+ * Numerak Distribution: `crypto-he/js` (Pure JS-Only Homomorphic & FHE Suite)
  *
  * Exports all CPU Pure-Golden Homomorphic Encryption primitives (Mode 1 Signed-Gloat HE,
- * TFHE Negacyclic Blind Rotation, Mode 2 60-bit RNS Symbolic-Shift + 256-lane `B_phi/K_7`,
- * and 128-bit+ PQ `N=4096` `Q_90` 7-prime RNS HE) + `GoldenRandom` without WebGPU classes.
+ * TFHE Programmable Bootstrapping, Mode 2 60-bit RNS Symbolic-Shift + 256-lane `B_phi/K_7`,
+ * 128-bit+ PQ `N=4096` `Q_90` 7-prime RNS HE, `GoldenFHEPipeline`, and `GoldenCryptoWorkerPool`)
+ * + `GoldenRandom` without WebGPU classes.
  */
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'crypto-he',
@@ -13,6 +14,8 @@ export const DISTRIBUTION_META = Object.freeze({
 });
 
 export * from '../crypto/GoldenRandom.js';
+export * from '../crypto/GoldenCryptoWorkerPool.js';
+export * from '../crypto/GoldenFHEPipeline.js';
 export {
   HE_Q,
   HE_Q_C,
@@ -26,6 +29,7 @@ export {
   GLOAT_SUB_SCALE,
   GOLDEN_PHI,
   LN_PHI,
+  GOLDEN_PBS_LUTS,
   modPosQ,
   mulModQ30,
   powModQ30,
@@ -50,15 +54,25 @@ export {
   heGloatNeg,
   heGloatScalePlain,
   heGloatShiftSlots,
+  heGloatShiftLazy,
+  heGloatChiralMirrorLazy,
+  heGloatMaterialize,
   applyGaloisPoly,
   generateGaloisKey,
   heApplyGaloisAutomorphism,
   goldenSoftplusSub252,
   extractLweFromRlwe,
   lweAdd,
+  lweSub,
   lweDecryptLog,
+  computeBalancedGadgetDigits,
+  heRgswEncryptBitNTT,
+  buildGoldenLutTestPoly,
   generateGoldenBootstrappingKeys,
+  generateGoldenBootstrappingKeysParallel,
+  heProgrammableBootstrapCPU,
   heGoldenSoftplusBlindRotate,
+  heGloatAddLwePositive,
   heGloatAddPositive,
   heDecryptLweGloatPositive
 } from '../crypto/GoldenHomomorphicArithmetic.js';
@@ -122,6 +136,7 @@ export {
   RNS7_GOLDEN_PRIMES,
   Q90_LIMBS,
   Q90_BIG,
+  REL90_RNS6_DIGITS,
   HE128_DIRTY_T,
   HE128_SIMD_T,
   HE128_SIMD_T_PRIM_ROOT,
@@ -129,15 +144,27 @@ export {
   he128NttForwardCPU,
   he128NttInverseCPU,
   he128Keygen,
+  he128EstimateNoiseBits,
+  he128SimdGaloisElementForStep,
   he128GenerateRelinKey,
+  he128GenerateRelinKeyParallel,
+  he128GenerateRelinKeyRns6,
+  he128GenerateRelinKeyRns6Parallel,
   he128GenerateGaloisKey,
+  he128GenerateGaloisKeyParallel,
+  he128GenerateGaloisKeyRns6,
+  he128GenerateGaloisKeyRns6Parallel,
+  he128EncryptKeygenRowCPU,
   he128EncryptPoly,
   he128DecryptPoly,
   he128Add,
   he128Sub,
   he128Neg,
   he128AddPlainConst,
+  he128AddPlainPoly,
   he128SubFromConst,
+  he128MulPlainScalar,
+  he128MulPlainCPU,
   he128MulMonomial,
   he128MulCPU,
   he128ApplyGalois,
@@ -148,6 +175,8 @@ export {
   he128DirtyAdd,
   he128DirtySub,
   he128DirtyShiftPhi,
+  he128DirtyShiftPhiLazy,
+  he128DirtyMaterialize,
   he128DirtyMul,
   he128SimdEncode40961,
   he128SimdDecode40961,

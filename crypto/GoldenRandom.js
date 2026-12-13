@@ -465,7 +465,7 @@ function computeLucasNumber(n) {
   return a;
 }
 
-function modPowBig(base, exp, mod) {
+export function modPowBig(base, exp, mod) {
   let res = 1n;
   let b = ((base % mod) + mod) % mod;
   let e = exp;
@@ -514,7 +514,7 @@ export const GOLDEN_MAC_PHI_MOD_L313 = (() => {
   return ((1n + s5) * inv2) % GOLDEN_MAC_PRIME_L313;
 })();
 
-function bytesLEToBigIntRange(bytes, start, len) {
+export function bytesLEToBigIntRange(bytes, start, len) {
   let acc = 0n;
   for (let i = start + len - 1; i >= start; i--) {
     acc = (acc << 8n) | BigInt(bytes[i]);
@@ -522,7 +522,7 @@ function bytesLEToBigIntRange(bytes, start, len) {
   return acc;
 }
 
-function bigIntToFixedBytesLE(val, byteLen) {
+export function bigIntToFixedBytesLE(val, byteLen) {
   const out = new Uint8Array(byteLen);
   let r = val;
   for (let i = 0; i < byteLen && r > 0n; i++) {
@@ -532,7 +532,7 @@ function bigIntToFixedBytesLE(val, byteLen) {
   return out;
 }
 
-function feedMacChunks(acc, r, bytes) {
+export function feedMacChunks(acc, r, bytes) {
   const len = bytes.length;
   const fullEnd = len - (len % 24);
   if (fullEnd > 0) {

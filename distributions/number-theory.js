@@ -1,9 +1,10 @@
 /**
- * Numerak Distribution: `number-theory` (Hybrid WebGPU + JS Number Theory, Sieves & DLP)
+ * Numerak Distribution: `number-theory` (Hybrid WebGPU + JS Number Theory, Sieves, Semaev & DLP)
  *
  * Includes `core-math` plus G-Adic Hensel-Dixon Linear Solver, Golden Derivative / Gloat /
  * Harmonic Log Sieves, Cascade Pinhole Hunter, G-Tower Curve DLP, Factorial Tower Smoothness,
- * Meta-Scaling Engine, and Auto-Scaling ECC Cracker. Zero `deep_learning/`, zero `crypto/`.
+ * Meta-Scaling Engine (`SECP256K1_PARAMS`), Auto-Scaling ECC Cracker, ECC Ops Regression Trainer,
+ * and Semaev Curve-Smoothing Ice-Sheet Blaster. Zero `deep_learning/`, zero `crypto/`.
  */
 export * from './core-math.js';
 export {
@@ -75,6 +76,8 @@ export * from '../math/GoldenGTowerCurveDLP.js';
 export * from '../math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export * from '../math/GoldenMetaScalingEngine.js';
 export * from '../math/GoldenAutoScalingECCCracker.js';
+export * from '../math/GoldenECCOpsRegressionTrainer.js';
+export * from '../math/GoldenSemaevCurveSmoothingCracker.js';
 
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'number-theory',

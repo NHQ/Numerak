@@ -1,8 +1,9 @@
 /**
- * Numerak Distribution: `number-theory/js` (Pure JS-Only Number Theory, Sieves & DLP)
+ * Numerak Distribution: `number-theory/js` (Pure JS-Only Number Theory, Sieves, Semaev & DLP)
  *
  * Exports CPU/JS number-theory, G-Adic Hensel-Dixon, G-Tower DLP, smoothness analyzers,
- * and `core-math/js` without WebGPU accelerator classes, `deep_learning/`, or `crypto/`.
+ * ECC Ops Regression Trainer, Semaev Curve-Smoothing math, and `core-math/js` without WebGPU
+ * accelerator classes, `deep_learning/`, or `crypto/`.
  */
 export * from './core-math.cpu.js';
 export {
@@ -70,6 +71,7 @@ export * from '../math/GoldenGTowerCurveDLP.js';
 export * from '../math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export {
   GoldenSteepnessObservatory,
+  SECP256K1_PARAMS,
   computeBitScaleSmoothnessProfile,
   detectEisensteinGLV6,
   planMetaScaledECCExecution
@@ -81,6 +83,28 @@ export {
   optimizeGoldenECCModel,
   solveAnomalousCurveSmartLift
 } from '../math/GoldenAutoScalingECCCracker.js';
+export * from '../math/GoldenECCOpsRegressionTrainer.js';
+export {
+  DEFAULT_PARTITIONED_RADIX_CAPACITY,
+  PartitionedRadixMacroIceSheet,
+  PartitionedRadixSemaevTable,
+  analyzeCurveSmoothnessAndScaleDeficit,
+  analyzeUniversalSuperscaleAndIcingHorizon,
+  buildUnwrappedPinholeFactorBase,
+  canonicalizeMontgomeryPointOrbit,
+  canonicalizeUnwrappedPointOrbit,
+  compareNarrowVsWideIceSheetHorizon,
+  computeOptimalSemaevScaleForBits,
+  evalSemaevS3ModP,
+  evalSemaevS4ModP,
+  oneShotSuperscaleAndIcingLaw,
+  oneShotWideIceSheetLaw,
+  semaevS3QuadraticCoeffsModP,
+  semaevSplitMultiplicity,
+  solveSparseSemaevLinearSystemModN,
+  tonelliShanksSquareRootModP,
+  traceCurveSemaevPinholeCascade
+} from '../math/GoldenSemaevCurveSmoothingCracker.js';
 
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'number-theory',

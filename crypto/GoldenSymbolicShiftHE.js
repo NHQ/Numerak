@@ -1076,12 +1076,27 @@ export function decodeSrszZeckendorfPoly(poly, { tMod = HE_DIRTY_T_DEFAULT } = {
 
 export function heDirtyEncrypt(sk60, x, { bias = 32, minGuard = 8, scaleQ = 16, tMod = HE_DIRTY_T_DEFAULT } = {}) {
   const poly = encodeDirtyGoldenPoly(x, { N: sk60.N, bias, minGuard, scaleQ, tMod });
-  return { ...he60EncryptPoly(sk60, poly, tMod), bias, scaleQ };
+  return { ...he60EncryptPoly(sk60, poly, tMod), bias, scaleQ, lazyShift: 0 };
+}
+
+/**
+ * O(1) Lazy phi-Shift Frame Tracking (analogue of GoldenMetaScalingEngine Lazy mu_6-Frame):
+ * Accumulates symbolic phi^m shifts in metadata without copying any polynomial limbs!
+ */
+export function heDirtyShiftPhiLazy(ctA, m) {
+  return { ...ctA, lazyShift: (ctA.lazyShift || 0) + m };
+}
+
+export function heDirtyMaterialize(ctA) {
+  const s = ctA.lazyShift || 0;
+  if (s === 0) return ctA;
+  return { ...he60MulMonomial(ctA, s), bias: ctA.bias, scaleQ: ctA.scaleQ, lazyShift: 0 };
 }
 
 export function heDirtyDecrypt(sk60, ctDirty) {
-  const poly = he60DecryptPoly(sk60, ctDirty, ctDirty.tMod);
-  return decodeDirtyGoldenPoly(poly, { bias: ctDirty.bias, scaleQ: ctDirty.scaleQ, tMod: ctDirty.tMod });
+  const mat = ctDirty.lazyShift ? heDirtyMaterialize(ctDirty) : ctDirty;
+  const poly = he60DecryptPoly(sk60, mat, mat.tMod);
+  return decodeDirtyGoldenPoly(poly, { bias: mat.bias, scaleQ: mat.scaleQ, tMod: mat.tMod });
 }
 
 /** DEPTH-0 Encrypted DirtyGloat Addition (ZERO Blind Rotation, ZERO carry ripple!) */
@@ -1089,7 +1104,14 @@ export function heDirtyAdd(ctA, ctB) {
   if (ctA.bias !== ctB.bias || ctA.scaleQ !== ctB.scaleQ) {
     throw new RangeError('heDirtyAdd requires matching bias and scaleQ (align first with heDirtyShiftPhi)');
   }
-  return { ...he60Add(ctA, ctB), bias: ctA.bias, scaleQ: ctA.scaleQ };
+  const sA = ctA.lazyShift || 0;
+  const sB = ctB.lazyShift || 0;
+  if (sA === sB) {
+    return { ...he60Add(ctA, ctB), bias: ctA.bias, scaleQ: ctA.scaleQ, lazyShift: sA };
+  }
+  const mA = sA ? heDirtyMaterialize(ctA) : ctA;
+  const mB = sB ? heDirtyMaterialize(ctB) : ctB;
+  return { ...he60Add(mA, mB), bias: mA.bias, scaleQ: mA.scaleQ, lazyShift: 0 };
 }
 
 /** DEPTH-0 Encrypted DirtyGloat Subtraction */
@@ -1097,20 +1119,30 @@ export function heDirtySub(ctA, ctB) {
   if (ctA.bias !== ctB.bias || ctA.scaleQ !== ctB.scaleQ) {
     throw new RangeError('heDirtySub requires matching bias and scaleQ');
   }
-  return { ...he60Sub(ctA, ctB), bias: ctA.bias, scaleQ: ctA.scaleQ };
+  const sA = ctA.lazyShift || 0;
+  const sB = ctB.lazyShift || 0;
+  if (sA === sB) {
+    return { ...he60Sub(ctA, ctB), bias: ctA.bias, scaleQ: ctA.scaleQ, lazyShift: sA };
+  }
+  const mA = sA ? heDirtyMaterialize(ctA) : ctA;
+  const mB = sB ? heDirtyMaterialize(ctB) : ctB;
+  return { ...he60Sub(mA, mB), bias: mA.bias, scaleQ: mA.scaleQ, lazyShift: 0 };
 }
 
 /** DEPTH-0, ZERO-NOISE Symbolic Golden Shift: multiplies encrypted number by phi^m! */
 export function heDirtyShiftPhi(ctA, m) {
-  return { ...he60MulMonomial(ctA, m), bias: ctA.bias, scaleQ: ctA.scaleQ };
+  const totalShift = (ctA.lazyShift || 0) + m;
+  return { ...he60MulMonomial(ctA, totalShift), bias: ctA.bias, scaleQ: ctA.scaleQ, lazyShift: 0 };
 }
 
 /** DEPTH-1 Encrypted DirtyGloat Polynomial Multiplication A(phi) * B(phi) (~1.5 ms CPU!) */
 export function heDirtyMul(ctA, ctB, rlk) {
+  const sSum = (ctA.lazyShift || 0) + (ctB.lazyShift || 0);
   return {
     ...he60Mul(ctA, ctB, rlk),
     bias: ctA.bias + ctB.bias,
-    scaleQ: ctA.scaleQ * ctB.scaleQ
+    scaleQ: ctA.scaleQ * ctB.scaleQ,
+    lazyShift: sSum
   };
 }
 

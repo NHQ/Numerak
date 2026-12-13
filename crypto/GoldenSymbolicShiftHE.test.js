@@ -28,6 +28,8 @@ import {
   heDirtyAdd,
   heDirtySub,
   heDirtyShiftPhi,
+  heDirtyShiftPhiLazy,
+  heDirtyMaterialize,
   heDirtyMul,
   heSimdEncrypt,
   heSimdDecrypt,
@@ -77,6 +79,17 @@ describe('GoldenSymbolicShiftHE (Mode 2): Symbolic-Shift DirtyGloat/SRSZ + 256-L
     assert.ok(Math.abs(heDirtyDecrypt(sk60, ctDiff) - (x - y)) < 1e-4);
     assert.ok(Math.abs(heDirtyDecrypt(sk60, ctShiftUp3) - x * (GOLDEN_PHI_M2 ** 3)) < 1e-3);
     assert.ok(Math.abs(heDirtyDecrypt(sk60, ctShiftDown2) - x * (GOLDEN_PHI_M2 ** -2)) < 1e-4);
+
+    // 1b. Optimization #4: O(1) Lazy phi-shift chain fuses 50 shifts into 1 exact materialized shift!
+    let ctLazy = ctX;
+    for (let k = 0; k < 50; k++) ctLazy = heDirtyShiftPhiLazy(ctLazy, 1);
+    ctLazy = heDirtyShiftPhiLazy(ctLazy, -47); // net +3
+    assert.equal(ctLazy.lazyShift, 3);
+    const ctLazyMat = heDirtyMaterialize(ctLazy);
+    assert.deepEqual(ctLazyMat.a1, ctShiftUp3.a1);
+    assert.deepEqual(ctLazyMat.b1, ctShiftUp3.b1);
+    assert.deepEqual(ctLazyMat.b2, ctShiftUp3.b2);
+    assert.ok(Math.abs(heDirtyDecrypt(sk60, ctLazy) - x * (GOLDEN_PHI_M2 ** 3)) < 1e-3);
 
     // 2. Rounding-free DirtyGloat cancellation: (+big) + 5.25 + 3.75 - (+big) === 9.0 (zero catastrophic absorption!)
     const bigVal = 1.0e8;

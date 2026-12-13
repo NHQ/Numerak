@@ -1,9 +1,9 @@
 /**
- * Numerak Distribution: `crypto-bootstrap/js` (Pure JS-Only PQ KEMs, AEAD & Transport)
+ * Numerak Distribution: `crypto-bootstrap/js` (Pure JS-Only PQ KEMs, AEAD, Worker Pool & Transport)
  *
  * Isomorphic Browser/Edge/Node PQ KEMs (`Module-LWE`, `Integer-Ladder`), `GoldenCSPRNG`,
- * `Golden-ARX-512` + `F_{L_313}` AEAD, and `GoldenTransportChannel` without WebGPU classes.
- * Strictly zero Homomorphic Encryption, zero `deep_learning/`, and zero `node:crypto`.
+ * `Golden-ARX-512` + `F_{L_313}` AEAD, `GoldenCryptoWorkerPool`, and `GoldenTransportChannel`
+ * without WebGPU classes. Strictly zero Homomorphic Encryption, zero `deep_learning/`, and zero `node:crypto`.
  */
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'crypto-bootstrap',
@@ -14,9 +14,11 @@ export const DISTRIBUTION_META = Object.freeze({
 
 export * from '../crypto/GoldenRandom.js';
 export * from '../crypto/GoldenRingLWEAndCommitments.js';
+export * from '../crypto/GoldenCryptoWorkerPool.js';
 export {
   INTEGER_LADDER_PROFILES,
   extractZeckendorfBitsCPU,
+  foVerifyBatchSlice,
   generateIntegerLadderKeyPair,
   exportIntegerLadderPublicKey,
   importIntegerLadderPublicKey,
@@ -38,5 +40,6 @@ export {
   GOLAY_PARITY_ROWS,
   GOLAY_PARITY_COLS,
   encodeGolay24Word,
-  computeGolay24Syndrome
+  computeGolay24Syndrome,
+  decodeGolay24ConstTime
 } from '../codec/GoldenGolay24.js';

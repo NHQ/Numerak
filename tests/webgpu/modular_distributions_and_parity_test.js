@@ -80,6 +80,10 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
   const cryptoHe = traceStaticImportGraph('distributions/crypto-he.js');
   const cryptoHeJs = traceStaticImportGraph('distributions/crypto-he.cpu.js');
   const qcsp = traceStaticImportGraph('distributions/qcsp.js');
+  const smt = traceStaticImportGraph('distributions/smt.js');
+  const smtJs = traceStaticImportGraph('distributions/smt.cpu.js');
+  const ghil = traceStaticImportGraph('distributions/ghil.js');
+  const astBridges = traceStaticImportGraph('distributions/ast-bridges.js');
 
   console.log(
     `  [Footprint Audit] full=${fullGraph.fileCount} files (${fullGraph.totalKB} KB) | ` +
@@ -88,7 +92,10 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     `number-theory=${numTheory.fileCount} files (${numTheory.totalKB} KB) | ` +
     `crypto-bootstrap=${cryptoBoot.fileCount} files (${cryptoBoot.totalKB} KB) | ` +
     `crypto-he=${cryptoHe.fileCount} files (${cryptoHe.totalKB} KB) | ` +
-    `qcsp=${qcsp.fileCount} files (${qcsp.totalKB} KB)`
+    `qcsp=${qcsp.fileCount} files (${qcsp.totalKB} KB) | ` +
+    `smt=${smt.fileCount} files (${smt.totalKB} KB) | ` +
+    `ghil=${ghil.fileCount} files (${ghil.totalKB} KB) | ` +
+    `ast-bridges=${astBridges.fileCount} files (${astBridges.totalKB} KB)`
   );
 
   // 1. Zero deep_learning/* leakage in core-math, number-theory, crypto-bootstrap, crypto-he
@@ -114,9 +121,10 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     const heFiles = g.files.filter((f) =>
       f.includes('GoldenHomomorphicArithmetic') ||
       f.includes('GoldenSymbolicShiftHE') ||
-      f.includes('GoldenHE128')
+      f.includes('GoldenHE128') ||
+      f.includes('GoldenFHEPipeline')
     );
-    assert.deepEqual(heFiles, [], `${g.entry} must exclude all HE engines`);
+    assert.deepEqual(heFiles, [], `${g.entry} must exclude all HE/FHE engines`);
   }
 
   // 5. crypto-he must exclude KEMs and Transport Channel
@@ -129,7 +137,7 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     assert.deepEqual(kemFiles, [], `${g.entry} must exclude KEMs and Transport Channel`);
   }
 
-  // 6. qcsp must exclude neural network architectures and static node:* imports
+  // 6. qcsp and smt must exclude Transformer/Vision/Go neural weights and static node:* imports
   const neuralFiles = qcsp.files.filter((f) =>
     f.includes('GoldenBoltzmann') ||
     f.includes('GoldenPisanoTransformerSSM') ||
@@ -140,6 +148,25 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
   );
   assert.deepEqual(neuralFiles, [], 'qcsp must exclude neural network architectures');
   assert.deepEqual(qcsp.externalSpecs.filter((s) => s.startsWith('node:')), [], 'qcsp must have zero static node:* imports');
+
+  for (const g of [smt, smtJs]) {
+    const smtHeavyNeural = g.files.filter((f) =>
+      f.includes('GoldenPisanoTransformerSSM') ||
+      f.includes('GoldenCausalTransformer') ||
+      f.includes('GoldenBidirectionalTransformer') ||
+      f.includes('GoldenIdealFormVision') ||
+      f.includes('GoTiledQCSPWebGPU')
+    );
+    assert.deepEqual(smtHeavyNeural, [], `${g.entry} must exclude Transformer/Vision/Go neural weights`);
+    assert.deepEqual(g.externalSpecs.filter((s) => s.startsWith('node:')), [], `${g.entry} must have zero static node:* imports`);
+  }
+
+  assert.deepEqual(
+    ghil.files.filter((f) => f.includes('GoldenIdealFormVision') || f.includes('GoTiledQCSPWebGPU')),
+    [],
+    'ghil must exclude Go and Vision engines'
+  );
+  assert.deepEqual(ghil.externalSpecs.filter((s) => s.startsWith('node:')), [], 'ghil must have zero static node:* imports');
 
   // 7. Dynamic import smoke check of every distribution module
   const mods = await Promise.all([
@@ -153,7 +180,11 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     import('../../distributions/crypto-he.js'),
     import('../../distributions/crypto-he.cpu.js'),
     import('../../distributions/qcsp.js'),
-    import('../../distributions/qcsp.cpu.js')
+    import('../../distributions/qcsp.cpu.js'),
+    import('../../distributions/smt.js'),
+    import('../../distributions/smt.cpu.js'),
+    import('../../distributions/ghil.js'),
+    import('../../distributions/ast-bridges.js')
   ]);
   for (const mod of mods) {
     assert.ok(mod.DISTRIBUTION_META && typeof mod.DISTRIBUTION_META.tier === 'string');
@@ -475,4 +506,85 @@ test('Crypto Distributions & QCSP Distributions: Roundtrip + 100% Bit-Exact GPU=
   const verified = qcspMod.verifyLingoSeal(sealed.lingoText);
   assert.equal(verified.valid, true);
   assert.equal(verified.actual, nodeCreateHash('sha256').update(sealed.lingoText.slice(0, sealed.lingoText.lastIndexOf('\nΨCryptoSeal {'))).digest('hex'));
+});
+
+test('Downstream & Crypto Parity: GoldenAeadWebGPU, GoldenFHEPipeline, Number-Theory Semaev/secp256k1 & SMT Distributions', async () => {
+  const { getOrInitRuntime } = await import('../../runtime_init.js');
+  const rt = await getOrInitRuntime();
+
+  // 1. crypto-bootstrap: GoldenAeadWebGPU 100% bit-exact (ciphertext, 28B Lucas-L313 tag) parity vs CPU
+  const bootGpu = await import('../../distributions/crypto-bootstrap.js');
+  const aeadKey = bootGpu.goldenRandomBytes(32, { deterministicSeed: 377 });
+  const aeadNonce = bootGpu.goldenRandomBytes(12, { deterministicSeed: 610 });
+  const aeadPlain = bootGpu.goldenRandomBytes(8237, { deterministicSeed: 987 });
+  const aeadAad = new TextEncoder().encode('numerak-aead-gpu-parity-v1');
+  const cpuAead = bootGpu.goldenAeadEncrypt(aeadKey, aeadNonce, aeadPlain, aeadAad);
+  const gpuAeadEngine = new bootGpu.GoldenAeadWebGPU(rt.device);
+  try {
+    const gpuAead = await gpuAeadEngine.aeadEncryptGPU(aeadKey, aeadNonce, aeadPlain, aeadAad);
+    assert.equal(bootGpu.ctEqualBytes(gpuAead.ciphertext, cpuAead.ciphertext), true, 'GoldenAeadWebGPU ciphertext == CPU');
+    assert.equal(bootGpu.ctEqualBytes(gpuAead.tag, cpuAead.tag), true, 'GoldenAeadWebGPU 28B Lucas-L313 tag == CPU');
+  } finally {
+    gpuAeadEngine.destroy();
+  }
+
+  // 2. crypto-he: GoldenFHEPipeline GPU-VRAM keygen + 4096-lane SIMD poly circuit + Lucas-L313 receipt
+  const heGpu = await import('../../distributions/crypto-he.js');
+  const fhePipe = new heGpu.GoldenFHEPipeline(rt.device);
+  try {
+    await fhePipe.setup({ enableSimd128: true, enablePbsGloat: false, rotationSteps: [1] });
+    const builder = new heGpu.GoldenFHECircuitBuilder('dist_fhe_poly');
+    const xRef = builder.input('x');
+    builder.output('y', builder.evalPoly(xRef, [7, 5, 3]));
+    const plan = builder.compile();
+    assert.equal(plan.kleeneStatus, heGpu.FHE_KLEENE3.SAFE);
+
+    const xSlots = new Uint32Array(heGpu.HE128_RING_N);
+    for (let i = 0; i < xSlots.length; i++) xSlots[i] = (i * 13 + 7) % 100;
+    const encIn = fhePipe.encryptSimdInputs({ x: xSlots });
+    const execRes = await fhePipe.executeCompiledSimd128(plan, encIn, { emitReceipt: true });
+    const decOut = fhePipe.decryptSimdOutputs(execRes.outputs);
+    for (let i = 0; i < 64; i++) {
+      const expected = (3 * xSlots[i] * xSlots[i] + 5 * xSlots[i] + 7) % heGpu.HE128_SIMD_T;
+      assert.equal(decOut.y[i], expected, `FHE SIMD poly slot ${i} parity`);
+    }
+    assert.equal(
+      heGpu.verifyFheExecutionReceipt(fhePipe.receiptKey32, execRes.receipt, {
+        circuitDigest32: plan.circuitDigest32,
+        inputMap: encIn,
+        outputMap: execRes.outputs
+      }),
+      true,
+      'FHE Lucas-L313 execution receipt must verify'
+    );
+  } finally {
+    await fhePipe.destroy();
+  }
+
+  // 3. number-theory/js: SECP256K1_PARAMS + Semaev S_3 polynomial identity
+  const ntCpu = await import('../../distributions/number-theory.cpu.js');
+  assert.equal(typeof ntCpu.SECP256K1_PARAMS.p, 'bigint');
+  assert.equal(ntCpu.evalSemaevS3ModP(1n, 2n, 3n, 0n, 7n, 97n) >= 0n, true);
+  assert.equal(typeof ntCpu.diagnoseOpsGapAtBitScale, 'function');
+
+  // 4. smt: Compositional Tiled SMT Verilog verification + isomorphic SHA-256 / Lucas-L313 certificate
+  const smtMod = await import('../../distributions/smt.js');
+  const verilogRtl = `
+    module SafeClamp4 (
+      input [3:0] a,
+      output [3:0] y
+    );
+      assign y = (a > 4'd10) ? 4'd10 : a;
+      always @(*) begin
+        assert(y <= 4'd10);
+      end
+    endmodule
+  `;
+  const smtRep = await smtMod.verifyVerilogOrYosysDesign(verilogRtl, {
+    device: rt.device,
+    mode: 'combinational'
+  });
+  assert.equal(smtRep.verdict, 'CONFIRMED');
+  assert.equal(smtRep.status, 'UNSAT');
+  assert.equal(smtMod.verifyLingoSeal(smtRep.certificate.lingoSeal.lingoText).valid, true);
 });
