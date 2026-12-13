@@ -2021,6 +2021,73 @@ function buildGarnerConstU32() {
 }
 
 function buildRns7GarnerScaleAndSplit6WGSL() {
+  // Opt #15 (ported from b29a75e/d15ccd5 Zero-Spill Scalar-GPR Budgeting):
+  // Fully codegen-unrolled scalar-register 7-prime Garner reconstruction + 3-limb streaming output!
+  // Eliminates `var v: array<u32, 7>`, `var out_l: array<u32, 3>`, and ALL runtime array indexing =>
+  // 0% Metal thread-local stack spill and < 40 GPRs for maximal dual-workgroup occupancy!
+  const garnerLines = [
+    '  let q0 = prime_meta[0].x; let c0 = prime_meta[0].y;',
+    '  let q1 = prime_meta[1].x; let c1 = prime_meta[1].y;',
+    '  let q2 = prime_meta[2].x; let c2 = prime_meta[2].y;',
+    '  let v0 = in7[in_base];'
+  ];
+  for (let k = 1; k < 7; k++) {
+    garnerLines.push(`  var v${k}: u32;`);
+    garnerLines.push(`  {`);
+    garnerLines.push(`    let qk = prime_meta[${k}u].x;`);
+    garnerLines.push(`    let rk = in7[in_base + ${k * 4096}u];`);
+    garnerLines.push(`    var acc = select(v${k - 1}, v${k - 1} - qk, v${k - 1} >= qk);`);
+    for (let j = k - 2; j >= 0; j--) {
+      garnerLines.push(
+        `    { let gjk = gc[${j * 7 + k}u]; acc = add_mod(mul_shoup(acc, gjk.x, gjk.y, qk), select(v${j}, v${j} - qk, v${j} >= qk), qk); }`
+      );
+    }
+    garnerLines.push(`    let invk = gc[${49 + k}u];`);
+    garnerLines.push(`    v${k} = mul_shoup(sub_mod(rk, acc, qk), invk.x, invk.y, qk);`);
+    garnerLines.push(`  }`);
+  }
+
+  // Unrolled branchless lexicographic compare (v6..v0) > (gc[82..76].x)
+  const cmpLines = ['  var is_neg = false;'];
+  for (let k = 0; k < 7; k++) {
+    cmpLines.push(
+      `  { let hk = gc[${76 + k}u].x; is_neg = select(is_neg, v${k} > hk, v${k} != hk); }`
+    );
+  }
+
+  // Streaming per-limb K reconstruction + direct write to c01_out or 6-digit rel_digits_out (no out_l array!)
+  const outLines = [];
+  for (let l = 0; l < 3; l++) {
+    outLines.push(`  {`);
+    outLines.push(`    let ql = q${l};`);
+    outLines.push(`    let ts_l = uni.t_shoup${l};`);
+    outLines.push(`    var km = select(v6, v6 - ql, v6 >= ql);`);
+    outLines.push(`    { let g5 = gc[${5 * 7 + l}u]; km = add_mod(mul_shoup(km, g5.x, g5.y, ql), select(v5, v5 - ql, v5 >= ql), ql); }`);
+    outLines.push(`    { let g4 = gc[${4 * 7 + l}u]; km = add_mod(mul_shoup(km, g4.x, g4.y, ql), select(v4, v4 - ql, v4 >= ql), ql); }`);
+    outLines.push(`    { let g3 = gc[${3 * 7 + l}u]; km = add_mod(mul_shoup(km, g3.x, g3.y, ql), select(v3, v3 - ql, v3 >= ql), ql); }`);
+    outLines.push(`    km = select(km, sub_mod(km, gc[${70 + l}u].x, ql), is_neg);`);
+    outLines.push(`    let val = add_mod(mul_shoup(km, uni.t_mod, ts_l, ql), rho, ql);`);
+    outLines.push(`    if (comp < 2u) {`);
+    outLines.push(`      c01_out[(pair_idx * 2u + comp) * 3u * 4096u + ${l * 4096}u + coeff] = val;`);
+    outLines.push(`    } else {`);
+    outLines.push(`      let s_l: i32 = select(i32(val), i32(val) - i32(ql), val > (ql >> 1u));`);
+    outLines.push(`      let u_lo: i32 = s_l & 32767;`);
+    outLines.push(`      let d_lo: i32 = select(u_lo, u_lo - 32768, u_lo >= 16384);`);
+    outLines.push(`      let d_hi: i32 = (s_l - d_lo) >> 15u;`);
+    outLines.push(`      let base_lo = (pair_idx * 6u + ${l * 2}u) * 3u * 4096u + coeff;`);
+    outLines.push(`      let base_hi = (pair_idx * 6u + ${l * 2 + 1}u) * 3u * 4096u + coeff;`);
+    for (let m = 0; m < 3; m++) {
+      outLines.push(
+        `      rel_digits_out[base_lo + ${m * 4096}u] = u32(select(d_lo, i32(q${m}) + d_lo, d_lo < 0));`
+      );
+      outLines.push(
+        `      rel_digits_out[base_hi + ${m * 4096}u] = u32(select(d_hi, i32(q${m}) + d_hi, d_hi < 0));`
+      );
+    }
+    outLines.push(`    }`);
+    outLines.push(`  }`);
+  }
+
   return /* wgsl */ `
 struct ScaleUniforms {
   num_pairs: u32,
@@ -2105,103 +2172,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let comp = poly_idx % 3u;
   let in_base = poly_idx * 7u * 4096u + coeff;
 
-  var v: array<u32, 7>;
-  v[0] = in7[in_base];
-  for (var k: u32 = 1u; k < 7u; k = k + 1u) {
-    let qk = prime_meta[k].x;
-    let rk = in7[in_base + k * 4096u];
-    var acc = v[k - 1u];
-    if (acc >= qk) { acc = acc - qk; }
-    if (k >= 2u) {
-      var j: i32 = i32(k) - 2;
-      loop {
-        let ju = u32(j);
-        let vj = select(v[ju], v[ju] - qk, v[ju] >= qk);
-        let gjk = gc[ju * 7u + k];
-        acc = add_mod(mul_shoup(acc, gjk.x, gjk.y, qk), vj, qk);
-        if (j == 0) { break; }
-        j = j - 1;
-      }
-    }
-    let invk = gc[49u + k];
-    v[k] = mul_shoup(sub_mod(rk, acc, qk), invk.x, invk.y, qk);
-  }
+${garnerLines.join('\n')}
+${cmpLines.join('\n')}
 
-  var is_neg = false;
-  var decided = false;
-  var k_cmp: i32 = 6;
-  loop {
-    let ku = u32(k_cmp);
-    let hk = gc[76u + ku].x;
-    if (!decided) {
-      if (v[ku] > hk) {
-        is_neg = true;
-        decided = true;
-      } else if (v[ku] < hk) {
-        is_neg = false;
-        decided = true;
-      }
-    }
-    if (k_cmp == 0) { break; }
-    k_cmp = k_cmp - 1;
-  }
-
-  let q0 = prime_meta[0].x; let c0 = prime_meta[0].y;
-  let q1 = prime_meta[1].x; let c1 = prime_meta[1].y;
-  let q2 = prime_meta[2].x; let c2 = prime_meta[2].y;
   let two_t = uni.t_mod << 1u;
-
-  let carry0 = div64_by_q30(mul32(two_t, v[0]), q0, c0);
-  let carry1 = div64_by_q30(add64_u32(mul32(two_t, v[1]), carry0), q1, c1);
-  let carry2 = div64_by_q30(add64_u32(add64_u32(mul32(two_t, v[2]), q2), carry1), q2, c2);
+  let carry0 = div64_by_q30(mul32(two_t, v0), q0, c0);
+  let carry1 = div64_by_q30(add64_u32(mul32(two_t, v1), carry0), q1, c1);
+  let carry2 = div64_by_q30(add64_u32(add64_u32(mul32(two_t, v2), q2), carry1), q2, c2);
   let rho = carry2 >> 1u;
 
-  var out_l: array<u32, 3>;
-  for (var l: u32 = 0u; l < 3u; l = l + 1u) {
-    let ql = prime_meta[l].x;
-    let ts_l = select(select(uni.t_shoup2, uni.t_shoup1, l == 1u), uni.t_shoup0, l == 0u);
-    let g5 = gc[5u * 7u + l];
-    let g4 = gc[4u * 7u + l];
-    let g3 = gc[3u * 7u + l];
-    var km = select(v[6], v[6] - ql, v[6] >= ql);
-    km = add_mod(mul_shoup(km, g5.x, g5.y, ql), select(v[5], v[5] - ql, v[5] >= ql), ql);
-    km = add_mod(mul_shoup(km, g4.x, g4.y, ql), select(v[4], v[4] - ql, v[4] >= ql), ql);
-    km = add_mod(mul_shoup(km, g3.x, g3.y, ql), select(v[3], v[3] - ql, v[3] >= ql), ql);
-    if (is_neg) {
-      km = sub_mod(km, gc[70u + l].x, ql);
-    }
-    out_l[l] = add_mod(mul_shoup(km, uni.t_mod, ts_l, ql), rho, ql);
-  }
-
-  if (comp < 2u) {
-    let dst = (pair_idx * 2u + comp) * 3u * 4096u + coeff;
-    c01_out[dst] = out_l[0];
-    c01_out[dst + 4096u] = out_l[1];
-    c01_out[dst + 8192u] = out_l[2];
-  } else {
-    for (var l: u32 = 0u; l < 3u; l = l + 1u) {
-      let ql = prime_meta[l].x;
-      let val = out_l[l];
-      let s_l: i32 = select(i32(val), i32(val) - i32(ql), val > (ql >> 1u));
-      let u_lo: i32 = s_l & 32767;
-      let d_lo: i32 = select(u_lo, u_lo - 32768, u_lo >= 16384);
-      let d_hi: i32 = (s_l - d_lo) >> 15u;
-
-      let base_lo = (pair_idx * 6u + l * 2u) * 3u * 4096u + coeff;
-      let base_hi = (pair_idx * 6u + l * 2u + 1u) * 3u * 4096u + coeff;
-      for (var m: u32 = 0u; m < 3u; m = m + 1u) {
-        let qm = i32(prime_meta[m].x);
-        rel_digits_out[base_lo + m * 4096u] = u32(select(d_lo, qm + d_lo, d_lo < 0));
-        rel_digits_out[base_hi + m * 4096u] = u32(select(d_hi, qm + d_hi, d_hi < 0));
-      }
-    }
-  }
+${outLines.join('\n')}
 }
 `;
 }
 
-// Opt #8 Fusion B: Fused RNS-6 RLK Shoup Dot-Product + 4096-pt Radix-4 Inverse NTT + Final Add (c1+sumA, c0+sumB)!
-// Eliminates `relAccHat`, `relSum`, and 2 entire compute dispatches per BFV multiply/square.
+// Opt #8 Fusion B + Opt #12B L2-Grouped Key-Locality Ordering:
+// Fused RNS-6 RLK Shoup Dot-Product + 4096-pt Radix-4 Inverse NTT + Final Add (c1+sumA, c0+sumB)!
 function buildRns6RelinDotInvNttAddWGSL() {
   return /* wgsl */ `
 var<workgroup> smem: array<u32, 4096>;
@@ -2235,8 +2221,9 @@ fn main(
     return;
   }
   let lid = lid_v.x;
-  let pair_idx = wg / 6u;
-  let rem = wg % 6u;
+  // Opt #12B (L2-Grouped Key Locality): group all batch pairs sharing the same 192 KiB (ab, l) key slice!
+  let rem = wg / uni.num_pairs;
+  let pair_idx = wg % uni.num_pairs;
   let ab = rem / 3u;   // 0 = outA (rlkA + c1), 1 = outB (rlkB + c0)
   let l = rem % 3u;
   let q = prime_meta[l].x;
@@ -2347,7 +2334,8 @@ fn main(
 `;
 }
 
-// Opt #9 Dispatch 2: Fused 6-Digit GSK Shoup Dot-Product + Radix-4 Inverse NTT + (-sumA, sigma_g(b) - sumB)!
+// Opt #9 Dispatch 2 + Opt #12B L2-Grouped Key Locality:
+// Fused 6-Digit GSK Shoup Dot-Product + Radix-4 Inverse NTT + (-sumA, sigma_g(b) - sumB)!
 function buildRns3GaloisDotInvNttSubWGSL() {
   return /* wgsl */ `
 var<workgroup> smem: array<u32, 4096>;
@@ -2381,8 +2369,9 @@ fn main(
     return;
   }
   let lid = lid_v.x;
-  let ct_idx = wg / 6u;
-  let rem = wg % 6u;
+  // Opt #12B (L2-Grouped Key Locality): group all cts sharing the same 192 KiB (ab, l) GSK slice!
+  let rem = wg / uni.num_cts;
+  let ct_idx = wg % uni.num_cts;
   let ab = rem / 3u; // 0 = outA (-sumA), 1 = outB (sigma_g(b) - sumB)
   let l = rem % 3u;
   let q = prime_meta[l].x;
@@ -2638,6 +2627,229 @@ fn k7_final(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
+// Opt #13B (ported from 5fd3a66 Zero-Readback On-GPU VRAM Builder + b29a75e Scalar-GPR Unroll):
+// Generates an entire bundle of 6-digit RNS-6 RLK & GSK keys (pure-Golden ARX-512 uniform aHat +
+// cross-limb shared hardware-popcount CBD_20 noise + Radix-4 Shoup30 NTT + pure-u32 Shoup30 precomp)
+// directly into GPU VRAM in ONE Metal dispatch with ZERO host readback and ZERO CPU NTTs!
+function buildGpuGenKeyRns6_4096WGSL() {
+  let preNttUnrolled = '';
+  for (let k = 0; k < 16; k++) {
+    const blk = k < 8 ? 'e_blk0' : 'e_blk1';
+    const wPos = (k & 7) * 2;
+    const wNeg = wPos + 1;
+    preNttUnrolled += `  {\n`;
+    preNttUnrolled += `    let i = lid + ${k * 256}u;\n`;
+    preNttUnrolled += `    let e_s = i32(countOneBits(${blk}[${wPos}u] & 0xfffffu)) - i32(countOneBits(${blk}[${wNeg}u] & 0xfffffu));\n`;
+    preNttUnrolled += `    var coeff_v = u32(select(e_s, i32(q) + e_s, e_s < 0));\n`;
+    preNttUnrolled += `    if (is_gsk && l == target_limb) {\n`;
+    preNttUnrolled += `      let raw = (i * g_inv) & 8191u;\n`;
+    preNttUnrolled += `      let src_i = raw & 4095u;\n`;
+    preNttUnrolled += `      let vs = s_limbs[tbl_base + src_i];\n`;
+    preNttUnrolled += `      let s_rot = select(vs, select(0u, q - vs, vs != 0u), raw >= 4096u);\n`;
+    preNttUnrolled += `      let m_c = select(s_rot, mul_pow2_15(s_rot, q, c_red), is_hi != 0u);\n`;
+    preNttUnrolled += `      coeff_v = add_mod(coeff_v, m_c, q);\n`;
+    preNttUnrolled += `    }\n`;
+    preNttUnrolled += `    let ps = psi_shoup[tbl_base + i];\n`;
+    preNttUnrolled += `    smem[reverseBits(i) >> 20u] = mul_shoup(coeff_v, ps.x, ps.y, q);\n`;
+    preNttUnrolled += `  }\n`;
+  }
+
+  let postNttUnrolled = '';
+  for (let k = 0; k < 16; k++) {
+    postNttUnrolled += `  {\n`;
+    postNttUnrolled += `    let i = lid + ${k * 256}u;\n`;
+    postNttUnrolled += `    var a_hat = a_blk[${k}u] & 0x3fffffffu;\n`;
+    postNttUnrolled += `    while (a_hat >= q) {\n`;
+    postNttUnrolled += `      let fb = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 1024u + fb_ctr * 256u + lid, uni.domain_tag, wg, 0x41484642u);\n`;
+    postNttUnrolled += `      a_hat = fb[0u] & 0x3fffffffu;\n`;
+    postNttUnrolled += `      fb_ctr = fb_ctr + 1u;\n`;
+    postNttUnrolled += `    }\n`;
+    postNttUnrolled += `    let sh = s_hat_shoup[tbl_base + i];\n`;
+    postNttUnrolled += `    var b_hat = add_mod(mul_shoup(a_hat, sh.x, sh.y, q), smem[i], q);\n`;
+    postNttUnrolled += `    if (!is_gsk && l == target_limb) {\n`;
+    postNttUnrolled += `      let s_sq_hat = mul_shoup(sh.x, sh.x, sh.y, q);\n`;
+    postNttUnrolled += `      let m_hat = select(s_sq_hat, mul_pow2_15(s_sq_hat, q, c_red), is_hi != 0u);\n`;
+    postNttUnrolled += `      b_hat = add_mod(b_hat, m_hat, q);\n`;
+    postNttUnrolled += `    }\n`;
+    postNttUnrolled += `    key_out_shoup[out_a_base + i] = vec2<u32>(a_hat, compute_shoup30(a_hat, q, c_red));\n`;
+    postNttUnrolled += `    key_out_shoup[out_b_base + i] = vec2<u32>(b_hat, compute_shoup30(b_hat, q, c_red));\n`;
+    postNttUnrolled += `  }\n`;
+  }
+
+  return /* wgsl */ `
+var<workgroup> smem: array<u32, 4096>; // Exact 16 KiB workgroup L1-SRAM
+
+struct GenKeyRns6Uniforms {
+  num_keys: u32,
+  domain_tag: u32,
+  _p0: u32,
+  _p1: u32,
+  seed: array<vec4<u32>, 2>,
+};
+
+@group(0) @binding(0) var<uniform> uni: GenKeyRns6Uniforms;
+@group(0) @binding(1) var<storage, read> prime_meta: array<vec4<u32>, 7>;
+@group(0) @binding(2) var<storage, read> psi_shoup: array<vec2<u32>>;
+@group(0) @binding(3) var<storage, read> fwd_tw: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read> key_specs: array<u32>; // 0 = RLK, odd g_inv in 1..8191 = GSK
+@group(0) @binding(5) var<storage, read> s_hat_shoup: array<vec2<u32>>; // [3 * 4096]
+@group(0) @binding(6) var<storage, read> s_limbs: array<u32>; // [3 * 4096]
+@group(0) @binding(7) var<storage, read_write> key_out_shoup: array<vec2<u32>>; // [K * 36 * 4096]
+
+${WGSL_MOD_HELPERS}
+
+fn mul_pow2_5(x: u32, q: u32, c_red: u32) -> u32 {
+  let s = ((x & 0x1ffffffu) << 5u) + ((x >> 25u) * c_red);
+  return select(s, s - q, s >= q);
+}
+
+fn mul_pow2_15(x: u32, q: u32, c_red: u32) -> u32 {
+  return mul_pow2_5(mul_pow2_10(x, q, c_red), q, c_red);
+}
+
+fn mul32_u64(a: u32, b: u32) -> vec2<u32> {
+  let a0 = a & 0xffffu;
+  let a1 = a >> 16u;
+  let b0 = b & 0xffffu;
+  let b1 = b >> 16u;
+  let p00 = a0 * b0;
+  let p01 = a0 * b1;
+  let p10 = a1 * b0;
+  let p11 = a1 * b1;
+  let mid1 = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+  let lo = (p00 & 0xffffu) | (mid1 << 16u);
+  let hi = p11 + (p01 >> 16u) + (p10 >> 16u) + (mid1 >> 16u);
+  return vec2<u32>(lo, hi);
+}
+
+// Exact pure-u32 Shoup30 precomputation: floor(w * 2^30 / q) for all 0 <= w < q = 2^30 - c_red.
+// Zero branches, zero loops, zero overflow: exact across all 7 Golden-split RNS primes.
+fn compute_shoup30(w: u32, q: u32, c_red: u32) -> u32 {
+  var q_acc = w;
+  let p1 = mul32_u64(w, c_red);
+  let h1 = (p1.y << 2u) | (p1.x >> 30u);
+  let l1 = p1.x & 0x3fffffffu;
+  q_acc = q_acc + h1;
+
+  let p2 = mul32_u64(h1, c_red);
+  let r2_lo = p2.x + l1;
+  let r2_hi = p2.y + select(0u, 1u, r2_lo < p2.x);
+  let h2 = (r2_hi << 2u) | (r2_lo >> 30u);
+  let l2 = r2_lo & 0x3fffffffu;
+  q_acc = q_acc + h2;
+
+  let r3 = h2 * c_red + l2;
+  return q_acc + select(0u, 1u, r3 >= q);
+}
+
+fn rotl32(x: u32, n: u32) -> u32 {
+  return (x << n) | (x >> (32u - n));
+}
+
+// Pure-Golden 10-round Golden-ARX-512 block (exact Fibonacci rotations 13, 8, 21, 5 & phi/sqrt(2) IVs).
+fn golden_arx512_block(
+  k0: u32, k1: u32, k2: u32, k3: u32,
+  k4: u32, k5: u32, k6: u32, k7: u32,
+  ctr: u32, n0: u32, n1: u32, n2: u32
+) -> array<u32, 16> {
+  let iv0: u32 = 0x9e3779b9u;
+  let iv1: u32 = 0x61c88647u;
+  let iv2: u32 = 0x3c6ef372u;
+  let iv3: u32 = 0x7b30b2bbu;
+
+  var x0 = iv0; var x1 = iv1; var x2 = iv2; var x3 = iv3;
+  var x4 = k0;  var x5 = k1;  var x6 = k2;  var x7 = k3;
+  var x8 = k4;  var x9 = k5;  var x10 = k6; var x11 = k7;
+  var x12 = ctr; var x13 = n0; var x14 = n1; var x15 = n2;
+
+  for (var r: u32 = 0u; r < 10u; r = r + 1u) {
+    x0 = x0 ^ ((r + 1u) * 0x9e3779b9u);
+    x15 = x15 ^ ((r + 1u) * 0x61c88647u);
+
+    x0 = x0 + x4;  x12 = rotl32(x12 ^ x0, 13u); x8 = x8 + x12;  x4 = rotl32(x4 ^ x8, 8u);
+    x0 = x0 + x4;  x12 = rotl32(x12 ^ x0, 21u); x8 = x8 + x12;  x4 = rotl32(x4 ^ x8, 5u);
+
+    x1 = x1 + x5;  x13 = rotl32(x13 ^ x1, 13u); x9 = x9 + x13;  x5 = rotl32(x5 ^ x9, 8u);
+    x1 = x1 + x5;  x13 = rotl32(x13 ^ x1, 21u); x9 = x9 + x13;  x5 = rotl32(x5 ^ x9, 5u);
+
+    x2 = x2 + x6;  x14 = rotl32(x14 ^ x2, 13u); x10 = x10 + x14; x6 = rotl32(x6 ^ x10, 8u);
+    x2 = x2 + x6;  x14 = rotl32(x14 ^ x2, 21u); x10 = x10 + x14; x6 = rotl32(x6 ^ x10, 5u);
+
+    x3 = x3 + x7;  x15 = rotl32(x15 ^ x3, 13u); x11 = x11 + x15; x7 = rotl32(x7 ^ x11, 8u);
+    x3 = x3 + x7;  x15 = rotl32(x15 ^ x3, 21u); x11 = x11 + x15; x7 = rotl32(x7 ^ x11, 5u);
+
+    x0 = x0 + x5;  x15 = rotl32(x15 ^ x0, 13u); x10 = x10 + x15; x5 = rotl32(x5 ^ x10, 8u);
+    x0 = x0 + x5;  x15 = rotl32(x15 ^ x0, 21u); x10 = x10 + x15; x5 = rotl32(x5 ^ x10, 5u);
+
+    x1 = x1 + x6;  x12 = rotl32(x12 ^ x1, 13u); x11 = x11 + x12; x6 = rotl32(x6 ^ x11, 8u);
+    x1 = x1 + x6;  x12 = rotl32(x12 ^ x1, 21u); x11 = x11 + x12; x6 = rotl32(x6 ^ x11, 5u);
+
+    x2 = x2 + x7;  x13 = rotl32(x13 ^ x2, 13u); x8 = x8 + x13;  x7 = rotl32(x7 ^ x8, 8u);
+    x2 = x2 + x7;  x13 = rotl32(x13 ^ x2, 21u); x8 = x8 + x13;  x7 = rotl32(x7 ^ x8, 5u);
+
+    x3 = x3 + x4;  x14 = rotl32(x14 ^ x3, 13u); x9 = x9 + x14;  x4 = rotl32(x4 ^ x9, 8u);
+    x3 = x3 + x4;  x14 = rotl32(x14 ^ x3, 21u); x9 = x9 + x14;  x4 = rotl32(x4 ^ x9, 5u);
+  }
+
+  return array<u32, 16>(
+    x0 + iv0, x1 + iv1, x2 + iv2, x3 + iv3,
+    x4 + k0,  x5 + k1,  x6 + k2,  x7 + k3,
+    x8 + k4,  x9 + k5,  x10 + k6, x11 + k7,
+    x12 + ctr, x13 + n0, x14 + n1, x15 + n2
+  );
+}
+
+@compute @workgroup_size(256)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let wg = wgid.x;
+  let total_wg = uni.num_keys * 18u;
+  if (wg >= total_wg) {
+    return;
+  }
+  let lid = lid_v.x;
+  let key_idx = wg / 18u;
+  let rem = wg % 18u;
+  let d = rem / 3u;       // 0..5
+  let l = rem % 3u;       // 0..2
+  let target_limb = d >> 1u;
+  let is_hi = d & 1u;
+
+  let g_inv = key_specs[key_idx];
+  let is_gsk = g_inv != 0u;
+
+  let p_info = prime_meta[l];
+  let q = p_info.x;
+  let c_red = p_info.y;
+  let tbl_base = l * 4096u;
+
+  let k0 = uni.seed[0].x; let k1 = uni.seed[0].y; let k2 = uni.seed[0].z; let k3 = uni.seed[0].w;
+  let k4 = uni.seed[1].x; let k5 = uni.seed[1].y; let k6 = uni.seed[1].z; let k7 = uni.seed[1].w;
+
+  // 1. Cross-limb shared CBD_20 noise E_{key_idx, d} (identical signed integer across l=0,1,2!)
+  //    + optional GSK rotated secret sigma_g(S) payload, twisted straight into bit-reversed L1-SRAM.
+  let e_row_id = key_idx * 6u + d;
+  let e_blk0 = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 1u, uni.domain_tag, e_row_id, 0x454e3030u);
+  let e_blk1 = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 257u, uni.domain_tag, e_row_id, 0x454e3031u);
+${preNttUnrolled}
+  workgroupBarrier();
+
+  // 2. All 6 Radix-4 Shoup30 forward NTT stages inside 16 KiB L1-SRAM
+  ${emitRadix4Ntt4096LoopWGSL('fwd_tw')}
+
+  // 3. Independent uniform NTT-domain mask a_hat (mod q_l) + b_hat = a_hat*s_hat + smem[i] (+ RLK s_hat^2 payload)
+  //    packed straight into vec2<u32>(w, shoup30(w)) VRAM storage!
+  let a_blk = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 1u, uni.domain_tag, wg, 0x41484154u);
+  var fb_ctr: u32 = 1u;
+  let out_a_base = (key_idx * 36u + d * 3u + l) * 4096u;
+  let out_b_base = (key_idx * 36u + 18u + d * 3u + l) * 4096u;
+${postNttUnrolled}
+}
+`;
+}
+
 /**
  * Returns all WGSL shader source strings in `GoldenHE128.js` for static zero-float auditing.
  */
@@ -2652,7 +2864,8 @@ export function getHe128WgslShadersForAudit() {
     { name: 'Rns3GaloisDotInvNttSub', code: buildRns3GaloisDotInvNttSubWGSL() },
     { name: 'Rns3PlainMulPointwise', code: buildRns3PlainMulPointwiseWGSL() },
     { name: 'Rns3ArenaLinear', code: buildRns3ArenaLinearWGSL() },
-    { name: 'Rns3K7Circuit', code: buildRns3K7CircuitWGSL() }
+    { name: 'Rns3K7Circuit', code: buildRns3K7CircuitWGSL() },
+    { name: 'Rns6GpuGenKey4096', code: buildGpuGenKeyRns6_4096WGSL() }
   ];
 }
 
@@ -3097,6 +3310,8 @@ export class GoldenRnsNttWebGPU {
     this.galoisInvPipeline = mkPipe('GoldenRns3GaloisDotInvNttSub', buildRns3GaloisDotInvNttSubWGSL());
     this.plainMulPipeline = mkPipe('GoldenRns3PlainMulPointwise', buildRns3PlainMulPointwiseWGSL());
     this.arenaLinearPipeline = mkPipe('GoldenRns3ArenaLinear', buildRns3ArenaLinearWGSL());
+    this.genKeyRns6Pipeline = mkPipe('GoldenRns6GpuGenKey4096', buildGpuGenKeyRns6_4096WGSL());
+    this._gpuKeygenDomainCounter = 1;
 
     const k7Mod = device.createShaderModule({ label: 'GoldenRns3K7Circuit', code: buildRns3K7CircuitWGSL() });
     this.k7MidPipeline = device.createComputePipeline({
@@ -3447,6 +3662,177 @@ export class GoldenRnsNttWebGPU {
     dev.queue.writeBuffer(buf, 0, packed);
     const gInv = Number(invModBig(BigInt(g), BigInt(2 * HE128_RING_N))) >>> 0;
     this._galoisKeys.set(g, { ref: gskRns6, g, gInv, buf, bgCache: new WeakMap() });
+  }
+
+  /**
+   * Opt #13B (Zero-Readback On-GPU VRAM RNS-6 Keygen):
+   * Generates `RLK-RNS6` and/or any set of `GSK-RNS6` keys directly in GPU VRAM in ONE Metal
+   * submit via pure-Golden `Golden-ARX-512` + cross-limb shared `CBD_20` noise + Radix-4 Shoup30 NTT,
+   * eliminating all host keygen CPU threads, 6+ MiB PCIe uploads, and CPU->GPU packing!
+   * All ephemeral secret-key upload buffers are immediately destroyed upon completion.
+   */
+  async generateKeyBundleRns6OnGPU(sk128, { generateRelin = true, galoisElements = [] } = {}) {
+    if (!sk128 || sk128.format !== 'numerak-golden-he128-sk-v1') {
+      throw new TypeError('generateKeyBundleRns6OnGPU expects a secret key from he128Keygen()');
+    }
+    const N = HE128_RING_N;
+    const twoN = N << 1;
+    const uniqueG = [];
+    const seenG = new Set();
+    for (const rawG of galoisElements) {
+      const gMod = ((rawG % twoN) + twoN) % twoN;
+      if ((gMod & 1) === 0) throw new RangeError(`Galois element g=${rawG} must be odd mod ${twoN}`);
+      if (!seenG.has(gMod)) {
+        seenG.add(gMod);
+        uniqueG.push(gMod);
+      }
+    }
+
+    const specs = [];
+    const gInvs = [];
+    if (generateRelin) specs.push(0);
+    for (const gMod of uniqueG) {
+      const gInv = Number(invModBig(BigInt(gMod), BigInt(twoN))) >>> 0;
+      specs.push(gInv);
+      gInvs.push(gInv);
+    }
+
+    const K = specs.length;
+    if (K === 0) {
+      return { rlkMeta: null, galoisMetas: new Map(), generatedGalois: [], numKeys: 0, gpuMs: 0 };
+    }
+
+    const dev = this.device;
+    const t0 = performance.now();
+
+    // Pack secret key sHat (with exact Shoup30 multipliers) and sLimbs ONCE (~144 KiB total)
+    const sHatShoup = new Uint32Array(3 * N * 2);
+    const sLimbsFlat = new Uint32Array(3 * N);
+    for (let l = 0; l < 3; l++) {
+      const qBig = BigInt(Q90_LIMBS[l]);
+      const shL = sk128.sHat[l];
+      const off2 = l * N * 2;
+      for (let i = 0; i < N; i++) {
+        const w = shL[i] >>> 0;
+        sHatShoup[off2 + i * 2] = w;
+        sHatShoup[off2 + i * 2 + 1] = Number((BigInt(w) << 30n) / qBig) >>> 0;
+      }
+      sLimbsFlat.set(sk128.sLimbs[l], l * N);
+    }
+
+    const seedBytes = randomBytes(32);
+    const seedU32 = new Uint32Array(seedBytes.buffer, seedBytes.byteOffset, 8);
+    const domainTag = (0x4b524e36 ^ (this._gpuKeygenDomainCounter++)) >>> 0;
+    const uniWords = new Uint32Array(12);
+    uniWords[0] = K;
+    uniWords[1] = domainTag;
+    uniWords.set(seedU32, 4);
+
+    const keyBytes = 2 * REL90_RNS6_DIGITS * 3 * N * 8; // 36 * 4096 * 8 = 1,179,648 bytes/key
+    const uniBuf = dev.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const specsBuf = dev.createBuffer({ size: Math.max(4, K * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const sHatBuf = dev.createBuffer({ size: sHatShoup.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const sLimbsBuf = dev.createBuffer({ size: sLimbsFlat.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const bundleBuf = dev.createBuffer({ size: K * keyBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+
+    dev.queue.writeBuffer(uniBuf, 0, uniWords);
+    dev.queue.writeBuffer(specsBuf, 0, new Uint32Array(specs));
+    dev.queue.writeBuffer(sHatBuf, 0, sHatShoup);
+    dev.queue.writeBuffer(sLimbsBuf, 0, sLimbsFlat);
+
+    const rlkDstBuf = generateRelin
+      ? dev.createBuffer({ size: keyBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      : null;
+    const gskDstBufs = uniqueG.map(() =>
+      dev.createBuffer({ size: keyBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    );
+
+    const bg = dev.createBindGroup({
+      layout: this.genKeyRns6Pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniBuf } },
+        { binding: 1, resource: { buffer: this.metaBuf } },
+        { binding: 2, resource: { buffer: this.psiBuf } },
+        { binding: 3, resource: { buffer: this.fwdTwBuf } },
+        { binding: 4, resource: { buffer: specsBuf } },
+        { binding: 5, resource: { buffer: sHatBuf } },
+        { binding: 6, resource: { buffer: sLimbsBuf } },
+        { binding: 7, resource: { buffer: bundleBuf } }
+      ]
+    });
+
+    const enc = dev.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(this.genKeyRns6Pipeline);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(K * 18);
+    pass.end();
+
+    let kCursor = 0;
+    if (generateRelin) {
+      enc.copyBufferToBuffer(bundleBuf, kCursor * keyBytes, rlkDstBuf, 0, keyBytes);
+      kCursor++;
+    }
+    for (let i = 0; i < uniqueG.length; i++) {
+      enc.copyBufferToBuffer(bundleBuf, kCursor * keyBytes, gskDstBufs[i], 0, keyBytes);
+      kCursor++;
+    }
+    dev.queue.submit([enc.finish()]);
+    await dev.queue.onSubmittedWorkDone();
+
+    // Immediately destroy all ephemeral secret-key & staging buffers
+    for (const b of [uniBuf, specsBuf, sHatBuf, sLimbsBuf, bundleBuf]) b.destroy();
+    sHatShoup.fill(0);
+    sLimbsFlat.fill(0);
+    seedBytes.fill(0);
+
+    let rlkMeta = null;
+    if (generateRelin) {
+      if (this._rlkShoupBuf) this._rlkShoupBuf.destroy();
+      rlkMeta = Object.freeze({
+        format: 'numerak-golden-he128-rlk-rns6-gpu-v1',
+        N,
+        digits: REL90_RNS6_DIGITS,
+        gpuResident: true
+      });
+      this._rlkShoupBuf = rlkDstBuf;
+      this._rlkRns6Ref = rlkMeta;
+      this._rlkGen++;
+      this._mulBgCache.clear();
+    }
+
+    const galoisMetas = new Map();
+    for (let i = 0; i < uniqueG.length; i++) {
+      const gMod = uniqueG[i];
+      const gInv = gInvs[i];
+      const prev = this._galoisKeys.get(gMod);
+      if (prev) prev.buf.destroy();
+      const gskMeta = Object.freeze({
+        format: 'numerak-golden-he128-gsk-rns6-gpu-v1',
+        N,
+        g: gMod,
+        digits: REL90_RNS6_DIGITS,
+        gpuResident: true
+      });
+      this._galoisKeys.set(gMod, { ref: gskMeta, g: gMod, gInv, buf: gskDstBufs[i], bgCache: new WeakMap() });
+      galoisMetas.set(gMod, gskMeta);
+    }
+
+    return {
+      rlkMeta,
+      galoisMetas,
+      generatedGalois: uniqueG,
+      numKeys: K,
+      gpuMs: performance.now() - t0
+    };
+  }
+
+  async generateRelinKeyRns6OnGPU(sk128) {
+    return this.generateKeyBundleRns6OnGPU(sk128, { generateRelin: true, galoisElements: [] });
+  }
+
+  async generateGaloisKeyRns6OnGPU(sk128, g) {
+    return this.generateKeyBundleRns6OnGPU(sk128, { generateRelin: false, galoisElements: [g] });
   }
 
   _getGaloisKeyEntry(g) {

@@ -1054,7 +1054,9 @@ export class GoldenFHEPipeline {
     this.device = device;
     this.tMod = tMod;
     this._ownsPool = !workerPool;
-    this.workerPool = workerPool || new GoldenCryptoWorkerPool({ numWorkers });
+    this._numWorkers = numWorkers;
+    this.workerPool = workerPool || null;
+    this._useGpuKeygen = true;
 
     this.rnsGpu = new GoldenRnsNttWebGPU(device);
     this.gloatGpu = new GoldenHomomorphicWebGPU(device);
@@ -1084,13 +1086,23 @@ export class GoldenFHEPipeline {
     );
   }
 
+  _ensureWorkerPool() {
+    if (!this.workerPool) {
+      this.workerPool = new GoldenCryptoWorkerPool({ numWorkers: this._numWorkers });
+      this._ownsPool = true;
+    }
+    return this.workerPool;
+  }
+
   /**
-   * Parallel Multi-Core Key Setup + One-Time GPU VRAM Upload.
+   * Key Setup + GPU VRAM Residency (defaults to Opt #13A/#13B Zero-Readback On-GPU VRAM Keygen,
+   * with optional `useGpuKeygen: false` fallback to multi-core `GoldenCryptoWorkerPool`).
    * Supports selective setup for Mode 2 (128-bit+ PQ SIMD/Dirty BFV) and Mode 1 (Unlimited-Depth PBS Gloat).
    */
   async setup({
     enableSimd128 = true,
     enablePbsGloat = false,
+    useGpuKeygen = true,
     galoisElements = null,
     rotationSteps = [1, 2, 4, 8, 16],
     includeChiralSwap = true,
@@ -1101,43 +1113,72 @@ export class GoldenFHEPipeline {
     maxDiffSub252 = 2048
   } = {}) {
     const t0 = performance.now();
-    const timings = {};
+    this._useGpuKeygen = useGpuKeygen;
+    const timings = { keygenBackend: useGpuKeygen ? 'gpu-vram' : 'cpu-workers' };
 
     if (enableSimd128) {
       const t128 = performance.now();
       this.sk128 = he128Keygen();
 
-      // Determine exact Galois elements to generate in parallel
+      // Determine exact Galois elements to generate
       const gSet = new Set(galoisElements || []);
       for (const s of rotationSteps) gSet.add(he128SimdGaloisElementForStep(s));
       if (includeChiralSwap) gSet.add(CHIRAL_SWAP_G);
+      const gList = Array.from(gSet);
 
-      // Generate RLK-RNS6 + all Galois RNS-6 keys in parallel across worker pool!
-      const [rlk, ...gsks] = await Promise.all([
-        he128GenerateRelinKeyRns6Parallel(this.sk128, this.workerPool),
-        ...Array.from(gSet).map((g) => he128GenerateGaloisKeyRns6Parallel(this.sk128, g, this.workerPool))
-      ]);
-      this.rlkRns6 = rlk;
-      this.rnsGpu.uploadRelinKeyRns6(rlk);
-      this.galoisKeys.clear();
-      for (const gsk of gsks) {
-        this.galoisKeys.set(gsk.g, gsk);
-        this.rnsGpu.uploadGaloisKeyRns6(gsk);
+      if (useGpuKeygen) {
+        // Opt #13B: Generate RLK-RNS6 + ALL Galois RNS-6 keys straight in VRAM in ONE Metal submit!
+        const res = await this.rnsGpu.generateKeyBundleRns6OnGPU(this.sk128, {
+          generateRelin: true,
+          galoisElements: gList
+        });
+        this.rlkRns6 = res.rlkMeta;
+        this.galoisKeys.clear();
+        for (const [g, meta] of res.galoisMetas.entries()) {
+          this.galoisKeys.set(g, meta);
+        }
+        timings.galoisKeyCount = res.galoisMetas.size;
+      } else {
+        // Fallback: Generate RLK-RNS6 + all Galois RNS-6 keys in parallel across CPU worker pool
+        const pool = this._ensureWorkerPool();
+        const [rlk, ...gsks] = await Promise.all([
+          he128GenerateRelinKeyRns6Parallel(this.sk128, pool),
+          ...gList.map((g) => he128GenerateGaloisKeyRns6Parallel(this.sk128, g, pool))
+        ]);
+        this.rlkRns6 = rlk;
+        this.rnsGpu.uploadRelinKeyRns6(rlk);
+        this.galoisKeys.clear();
+        for (const gsk of gsks) {
+          this.galoisKeys.set(gsk.g, gsk);
+          this.rnsGpu.uploadGaloisKeyRns6(gsk);
+        }
+        timings.galoisKeyCount = gsks.length;
       }
       timings.setupSimd128Ms = performance.now() - t128;
-      timings.galoisKeyCount = gsks.length;
     }
 
     if (enablePbsGloat) {
       const tPbs = performance.now();
       this.skGloat = heKeygen({ N: gloatN });
-      this.bsk = await generateGoldenBootstrappingKeysParallel(this.skGloat, this.workerPool, {
-        nBr: pbsNBr,
-        nLwe: pbsNLwe,
-        maxDiffSub252,
-        gadgetBits: pbsGadgetBits
-      });
-      this.brGpu.uploadBootstrappingKey(this.bsk);
+      if (useGpuKeygen) {
+        // Opt #13A: Generate BSK RGSW Shoup30 + kskOut + kskIn straight in VRAM in ONE Metal submit!
+        const res = await this.brGpu.generateBootstrappingKeyOnGPU(this.skGloat, {
+          nBr: pbsNBr,
+          nLwe: pbsNLwe,
+          maxDiffSub252,
+          gadgetBits: pbsGadgetBits
+        });
+        this.bsk = res.bskMeta;
+      } else {
+        const pool = this._ensureWorkerPool();
+        this.bsk = await generateGoldenBootstrappingKeysParallel(this.skGloat, pool, {
+          nBr: pbsNBr,
+          nLwe: pbsNLwe,
+          maxDiffSub252,
+          gadgetBits: pbsGadgetBits
+        });
+        this.brGpu.uploadBootstrappingKey(this.bsk);
+      }
       this._pbsLutCache.clear();
       this._pbsLutCache.set('softplus', this.bsk.testPoly);
       this._pbsLutCache.set('identity', buildGoldenLutTestPoly(GOLDEN_PBS_LUTS.identity, { nBr: pbsNBr, maxDiffSub252 }));
@@ -1153,12 +1194,13 @@ export class GoldenFHEPipeline {
   }
 
   /**
-   * Automatically generates and uploads any missing Galois RNS-6 keys required by a compiled plan!
+   * Automatically generates and installs any missing Galois RNS-6 keys required by a compiled plan!
    */
   async ensureKeysForPlan(plan) {
     if (!this.sk128) {
       await this.setup({
         enableSimd128: true,
+        useGpuKeygen: this._useGpuKeygen,
         galoisElements: plan.requiredGaloisElements,
         rotationSteps: [],
         includeChiralSwap: false
@@ -1167,12 +1209,23 @@ export class GoldenFHEPipeline {
     }
     const missing = plan.requiredGaloisElements.filter((g) => !this.galoisKeys.has(g));
     if (missing.length === 0) return;
-    const keys = await Promise.all(
-      missing.map((g) => he128GenerateGaloisKeyRns6Parallel(this.sk128, g, this.workerPool))
-    );
-    for (const gsk of keys) {
-      this.galoisKeys.set(gsk.g, gsk);
-      this.rnsGpu.uploadGaloisKeyRns6(gsk);
+    if (this._useGpuKeygen) {
+      const res = await this.rnsGpu.generateKeyBundleRns6OnGPU(this.sk128, {
+        generateRelin: false,
+        galoisElements: missing
+      });
+      for (const [g, meta] of res.galoisMetas.entries()) {
+        this.galoisKeys.set(g, meta);
+      }
+    } else {
+      const pool = this._ensureWorkerPool();
+      const keys = await Promise.all(
+        missing.map((g) => he128GenerateGaloisKeyRns6Parallel(this.sk128, g, pool))
+      );
+      for (const gsk of keys) {
+        this.galoisKeys.set(gsk.g, gsk);
+        this.rnsGpu.uploadGaloisKeyRns6(gsk);
+      }
     }
   }
 

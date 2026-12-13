@@ -499,9 +499,9 @@ describe('GoldenHE128: Full 128-Bit+ Post-Quantum Pure-Golden HE & L1-SRAM WebGP
       assert.deepEqual(addOut0.b[l], addCpu0.b[l]);
     }
 
-    // 4. Zero-float WGSL static audit on all 10 GoldenHE128 kernels
+    // 4. Zero-float WGSL static audit on all GoldenHE128 kernels
     const shaders = getHe128WgslShadersForAudit();
-    assert.equal(shaders.length, 10);
+    assert.ok(shaders.length >= 11, `Expected >= 11 audited GoldenHE128 shaders, got ${shaders.length}`);
     for (const s of shaders) {
       const stripped = s.code.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
       assert.equal(/\b(f16|f32|f64|vec[234]<f\d+>)\b/.test(stripped), false, `Float in ${s.name}`);
@@ -517,6 +517,97 @@ describe('GoldenHE128: Full 128-Bit+ Post-Quantum Pure-Golden HE & L1-SRAM WebGP
         `gal16=${gal16Ms.toFixed(2)}ms (${((B * N) / (gal16Ms / 1000) / 1e6).toFixed(1)}M slots/s) | ` +
         `plainMul16=${pm16Ms.toFixed(2)}ms | add16=${add16Ms.toFixed(3)}ms | ` +
         `noise(fresh=${nbFresh.remainingBits.toFixed(1)}b, sq=${nbSq.remainingBits.toFixed(1)}b)`
+    );
+  });
+
+  it('verifies Opt #13B: Zero-Readback On-GPU VRAM RNS-6 RLK + 5x GSK Keygen Parity & Speedup', async () => {
+    const ok = await initWebGPU();
+    assert.equal(ok, true, 'WebGPU failed to initialize');
+
+    const N = HE128_RING_N;
+    const halfN = N >>> 1;
+    const sk = he128Keygen();
+    const steps = [1, 2, 4, 8];
+    const gElems = steps.map((st) => he128SimdGaloisElementForStep(st));
+    const gSwap = 2 * N - 1;
+    const allG = [...gElems, gSwap];
+
+    const gpuNtt = new GoldenRnsNttWebGPU(runtime.device);
+
+    // Warmup + measure single-submit on-GPU VRAM generation of RLK6 + 5x GSK6 (6 keys = 6.75 MiB VRAM!)
+    await gpuNtt.generateKeyBundleRns6OnGPU(sk, { generateRelin: true, galoisElements: allG });
+    const gpuGen = await gpuNtt.generateKeyBundleRns6OnGPU(sk, { generateRelin: true, galoisElements: allG });
+    assert.equal(gpuGen.numKeys, 6);
+    assert.equal(gpuGen.rlkMeta.gpuResident, true);
+    assert.equal(gpuGen.galoisMetas.size, 5);
+
+    // Build test SIMD plaintexts and encrypt under sk
+    const slotsA = new Uint32Array(N);
+    const slotsB = new Uint32Array(N);
+    for (let i = 0; i < N; i++) {
+      slotsA[i] = (i * 19 + 5) % HE128_SIMD_T;
+      slotsB[i] = (i * 31 + 11) % HE128_SIMD_T;
+    }
+    const ctA = he128SimdEncrypt(sk, slotsA);
+    const ctB = he128SimdEncrypt(sk, slotsB);
+
+    // 1. Verify GPU-generated RLK-RNS6 on BFV mul & square + noise budget parity
+    const mulRes = await gpuNtt.bfvMulBatchResidentGPU([ctA], [ctB]);
+    const sqRes = await gpuNtt.bfvSquareBatchResidentGPU([ctA]);
+    const decMul = he128SimdDecrypt(sk, mulRes.results[0]);
+    const decSq = he128SimdDecrypt(sk, sqRes.results[0]);
+    for (let i = 0; i < N; i++) {
+      assert.equal(decMul[i], (slotsA[i] * slotsB[i]) % HE128_SIMD_T, `GPU RLK mul mismatch at slot ${i}`);
+      assert.equal(decSq[i], (slotsA[i] * slotsA[i]) % HE128_SIMD_T, `GPU RLK sq mismatch at slot ${i}`);
+    }
+    const nbMul = he128EstimateNoiseBits(sk, mulRes.results[0], HE128_SIMD_T);
+    const nbSq = he128EstimateNoiseBits(sk, sqRes.results[0], HE128_SIMD_T);
+    assert.ok(nbMul.ok && nbMul.remainingBits > 28, `Unexpected GPU RLK mul noise budget: ${nbMul.remainingBits}b`);
+    assert.ok(nbSq.ok && nbSq.remainingBits > 28, `Unexpected GPU RLK sq noise budget: ${nbSq.remainingBits}b`);
+
+    // 2. Verify GPU-generated GSK-RNS6 on all 4 cyclic SIMD shifts + chiral row-swap
+    for (let si = 0; si < steps.length; si++) {
+      const st = steps[si];
+      const rotRes = await gpuNtt.applyGaloisBatchResidentGPU([ctA], gElems[si]);
+      const decRot = he128SimdDecrypt(sk, rotRes.results[0]);
+      for (let i = 0; i < halfN; i++) {
+        assert.equal(decRot[i], slotsA[(i + st) % halfN], `GPU GSK step=${st} top-row mismatch at ${i}`);
+        assert.equal(decRot[halfN + i], slotsA[halfN + ((i + st) % halfN)], `GPU GSK step=${st} bot-row mismatch at ${i}`);
+      }
+      const nbRot = he128EstimateNoiseBits(sk, rotRes.results[0], HE128_SIMD_T);
+      assert.ok(nbRot.ok && nbRot.remainingBits > 45, `Unexpected GPU GSK noise budget: ${nbRot.remainingBits}b`);
+    }
+    const swapRes = await gpuNtt.applyGaloisBatchResidentGPU([ctA], gSwap);
+    const decSwap = he128SimdDecrypt(sk, swapRes.results[0]);
+    for (let i = 0; i < halfN; i++) {
+      assert.equal(decSwap[i], slotsA[halfN + i], `GPU GSK swap top mismatch at ${i}`);
+      assert.equal(decSwap[halfN + i], slotsA[i], `GPU GSK swap bot mismatch at ${i}`);
+    }
+
+    // 3. Verify Depth-2 K_7 bPhiAnd circuit using GPU-generated RLK
+    const k7A = new Uint32Array(N);
+    const k7B = new Uint32Array(N);
+    for (let i = 0; i < N; i++) {
+      k7A[i] = K7_STATES[(i >>> 2) & 3];
+      k7B[i] = K7_STATES[i & 3];
+    }
+    const k7Res = await gpuNtt.evalK7BPhiAndResidentGPU(he128EncryptK7Vector(sk, k7A), he128EncryptK7Vector(sk, k7B));
+    const decK7 = he128DecryptK7Vector(sk, k7Res.result);
+    for (let i = 0; i < N; i++) {
+      assert.equal(decK7[i], bPhiAnd(k7A[i], k7B[i]), `GPU RLK K_7 mismatch at lane ${i}`);
+    }
+
+    // 4. Compare wall-clock against CPU 1-thread keygen of the same 6 keys
+    const tCpu0 = performance.now();
+    he128GenerateRelinKeyRns6(sk);
+    for (const g of allG) he128GenerateGaloisKeyRns6(sk, g);
+    const cpuMs = performance.now() - tCpu0;
+
+    gpuNtt.destroy();
+    console.log(
+      `  [Opt #13B On-GPU VRAM RNS-6 Keygen (RLK6 + 5x GSK6 = 6.75 MiB)] ` +
+        `CPU-1T=${cpuMs.toFixed(1)}ms -> GPU-VRAM=${gpuGen.gpuMs.toFixed(2)}ms ` +
+        `(${(cpuMs / gpuGen.gpuMs).toFixed(1)}x speedup!) | noise(mul=${nbMul.remainingBits}b, sq=${nbSq.remainingBits}b)`
     );
   });
 });

@@ -717,6 +717,59 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 function buildGoldenLucasMacStripedL7WGSL() {
+  // Opt #14 (ported from b29a75e GoldenMetaScalingEngine):
+  // Fully codegen-unrolled scalar-GPR L = 7 CIOS Montgomery & carry-safe addMod7!
+  // Zero runtime-indexed local `var array<u32, 7>` => 0% Metal stack/thread-local spill!
+  const addLines = ['  var carry = 0u;'];
+  for (let j = 0; j < 7; j++) {
+    addLines.push(
+      `  let s1_${j} = a[${j}u] + b[${j}u]; let c1_${j} = select(0u, 1u, s1_${j} < a[${j}u]);` +
+        ` let s_${j} = s1_${j} + carry; let c2_${j} = select(0u, 1u, s_${j} < s1_${j}); carry = c1_${j} + c2_${j};`
+    );
+  }
+  addLines.push('  var borrow = 0u;');
+  for (let j = 0; j < 7; j++) {
+    addLines.push(
+      `  let d1_${j} = s_${j} - p[${j}u]; let b1_${j} = select(0u, 1u, s_${j} < p[${j}u]);` +
+        ` let d_${j} = d1_${j} - borrow; let b2_${j} = select(0u, 1u, d1_${j} < borrow); borrow = b1_${j} + b2_${j};`
+    );
+  }
+  // Exact carry-safe guard ported from b29a75e: handles full-width 224-bit moduli without wrap-around!
+  addLines.push('  let take_diff = (carry != 0u) || (borrow == 0u);');
+  addLines.push(
+    `  return array<u32, 7>(${Array.from({ length: 7 }, (_, j) => `select(s_${j}, d_${j}, take_diff)`).join(', ')});`
+  );
+
+  const ciosLines = [
+    '  var t0 = 0u; var t1 = 0u; var t2 = 0u; var t3 = 0u; var t4 = 0u; var t5 = 0u; var t6 = 0u;'
+  ];
+  for (let i = 0; i < 7; i++) {
+    ciosLines.push(`  {`);
+    ciosLines.push(`    let ai = a[${i}u]; var c = 0u;`);
+    for (let j = 0; j < 7; j++) {
+      ciosLines.push(`    { let r = mac32(ai, b[${j}u], t${j}, c); t${j} = r.x; c = r.y; }`);
+    }
+    ciosLines.push(`    let t7 = c;`);
+    ciosLines.push(`    let m = t0 * p_inv32;`);
+    ciosLines.push(`    c = mac32(m, p[0u], t0, 0u).y;`);
+    for (let j = 1; j < 7; j++) {
+      ciosLines.push(`    { let r = mac32(m, p[${j}u], t${j}, c); t${j - 1} = r.x; c = r.y; }`);
+    }
+    ciosLines.push(`    t6 = t7 + c;`);
+    ciosLines.push(`  }`);
+  }
+  ciosLines.push('  var borrow = 0u;');
+  for (let j = 0; j < 7; j++) {
+    ciosLines.push(
+      `  let d1_${j} = t${j} - p[${j}u]; let b1_${j} = select(0u, 1u, t${j} < p[${j}u]);` +
+        ` let d_${j} = d1_${j} - borrow; let b2_${j} = select(0u, 1u, d1_${j} < borrow); borrow = b1_${j} + b2_${j};`
+    );
+  }
+  ciosLines.push('  let take_diff = borrow == 0u;');
+  ciosLines.push(
+    `  return array<u32, 7>(${Array.from({ length: 7 }, (_, j) => `select(t${j}, d_${j}, take_diff)`).join(', ')});`
+  );
+
   return /* wgsl */ `
 struct MacUniforms {
   num_blocks: u32,     // floor(ct_bytes / 24) full 24-byte blocks
@@ -756,84 +809,12 @@ fn mac32(a: u32, b: u32, c: u32, d: u32) -> vec2<u32> {
 }
 
 fn add_mod_p7(a: array<u32, 7>, b: array<u32, 7>, p: array<u32, 7>) -> array<u32, 7> {
-  var s: array<u32, 7>;
-  var carry = 0u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    let aj = a[j];
-    let s1 = aj + b[j];
-    let c1 = select(0u, 1u, s1 < aj);
-    let s2 = s1 + carry;
-    let c2 = select(0u, 1u, s2 < s1);
-    s[j] = s2;
-    carry = c1 + c2;
-  }
-  var diff: array<u32, 7>;
-  var borrow = 0u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    let sj = s[j];
-    let pj = p[j];
-    let d1 = sj - pj;
-    let b1 = select(0u, 1u, sj < pj);
-    let d2 = d1 - borrow;
-    let b2 = select(0u, 1u, d1 < borrow);
-    diff[j] = d2;
-    borrow = b1 + b2;
-  }
-  var out: array<u32, 7>;
-  let take_diff = borrow == 0u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    out[j] = select(s[j], diff[j], take_diff);
-  }
-  return out;
+${addLines.join('\n')}
 }
 
-// Unrolled L = 7 CIOS Montgomery multiplication mod 218-bit Lucas prime L_313
-// (2 * L_313 < 2^219 << 2^224 => guaranteed zero overflow in top limb t[6], t[7] == 0!)
+// Opt #14: Zero-spill scalar-GPR unrolled L = 7 CIOS Montgomery mod 218-bit Lucas prime L_313
 fn mont_mul7(a: array<u32, 7>, b: array<u32, 7>, p: array<u32, 7>, p_inv32: u32) -> array<u32, 7> {
-  var t: array<u32, 7>;
-  for (var z: u32 = 0u; z < 7u; z = z + 1u) {
-    t[z] = 0u;
-  }
-
-  for (var i: u32 = 0u; i < 7u; i = i + 1u) {
-    let ai = a[i];
-    var c = 0u;
-    for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-      let r = mac32(ai, b[j], t[j], c);
-      t[j] = r.x;
-      c = r.y;
-    }
-    let t7 = c;
-
-    let m = t[0] * p_inv32;
-    let r0 = mac32(m, p[0], t[0], 0u);
-    c = r0.y;
-    for (var j: u32 = 1u; j < 7u; j = j + 1u) {
-      let r = mac32(m, p[j], t[j], c);
-      t[j - 1u] = r.x;
-      c = r.y;
-    }
-    t[6] = t7 + c;
-  }
-
-  var diff: array<u32, 7>;
-  var borrow = 0u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    let tj = t[j];
-    let pj = p[j];
-    let d1 = tj - pj;
-    let b1 = select(0u, 1u, tj < pj);
-    let d2 = d1 - borrow;
-    let b2 = select(0u, 1u, d1 < borrow);
-    diff[j] = d2;
-    borrow = b1 + b2;
-  }
-  var out: array<u32, 7>;
-  let take_diff = borrow == 0u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    out[j] = select(t[j], diff[j], take_diff);
-  }
-  return out;
+${ciosLines.join('\n')}
 }
 
 @compute @workgroup_size(128)
@@ -860,8 +841,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var first = true;
 
   // Standard Horner along stripe k = tid + j * W: acc = acc * r^W + B_k (mod L_313)
-  // Keeping acc in standard form and rw in Montgomery form (r^W * 2^224 mod L_313)
-  // yields exact acc * r^W mod L_313 in ONE mont_mul7 with ZERO toMont/fromMont conversions!
   while (k < M) {
     let w_off = k * 6u;
     let blk = array<u32, 7>(
@@ -883,9 +862,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let out_base = tid * 7u;
-  for (var j: u32 = 0u; j < 7u; j = j + 1u) {
-    stripe_out[out_base + j] = acc[j];
-  }
+  stripe_out[out_base] = acc[0u];
+  stripe_out[out_base + 1u] = acc[1u];
+  stripe_out[out_base + 2u] = acc[2u];
+  stripe_out[out_base + 3u] = acc[3u];
+  stripe_out[out_base + 4u] = acc[4u];
+  stripe_out[out_base + 5u] = acc[5u];
+  stripe_out[out_base + 6u] = acc[6u];
 }
 `;
 }
