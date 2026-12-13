@@ -43,12 +43,16 @@ import {
     verifyPureGoldenHardwareCertificate,
     profileCircuitSpecComplexity,
     SMT_RNS7_PRODUCT_BIG,
+    SECP256K1_FIELD_PRIME_BIG,
     LLIMB_OP,
+    GoldenWideMiterGPUArena,
+    PartitionedOrbitDedupeTable,
     verifyWidePolynomialMiterRNS7WebGPU,
     verifyWideLLimbDatapathWebGPU,
     decodeGolay24BatchWebGPU,
     synthesizeDeepCircuitWithLazyOrbitReduction,
     governSmtSiqsAndDiffusionScale,
+    sealAndVerifyHardwareIpBundleGPU,
     synthesizePureGoldenCryptoVerilogCores
 } from '../../numerak.js';
 
@@ -339,10 +343,126 @@ async function main() {
             'Diffused `ZeckendorfLowPairCanonicalizer` + Clocked `GoldenArxSpongeLane` Materialized to Verilog-2005',
             `both CONFIRMED (UNSAT), 0 round-trip mismatches, Golden-Sponge-512 + 218b F_{L_313} Lucas-MAC verified & tamper-proof`
         );
+
+        // Suite 6 (Wave-2 Merged Crypto & Math Upgrades):
+        //   (6A) Shoup30 Precomputed Modular Mul + Persistent 2-Slot Ping-Pong GPU Arena (`Opts #1-#3, #7-#8`)
+        //   (6B) Zero-Spill Scalar-GPR `L = 9` (288-Bit L1-SRAM!) Full-Width 256-Bit `secp256k1` Carry-Safe `ADD_MOD_P` Miter (`b29a75e` + `Opt #14`)
+        //   (6C) 64-Shard L2-Grouped `PartitionedOrbitDedupeTable` (`5fd3a66`) + Wide Macro-Hole Superscale (`d15ccd5`)
+        //   (6D) Dawn WebGPU Fused `GoldenAeadWebGPU` (1024-Way Striped `L = 7` Lucas-$L_{313}$ Poly-MAC) Sealed Hardware IP Bundle (`7bb2606` + `1952528`)
+        console.log('\n=== Suite 6 (Wave-2 Crypto Upgrades): Shoup30 + Ping-Pong Arena, L=9 secp256k1 ADD_MOD_P, 64-Shard Orbit & GoldenAeadWebGPU ===');
+
+        // (6A) Shoup30 constant-folding polynomial miter + 4-wave 2-slot async ping-pong arena sweep!
+        const shoupMiterRtl = `
+            module shoup_const_poly_160 (
+                input wire [63:0] x,
+                input wire [63:0] y,
+                output wire ok
+            );
+                wire [159:0] zx = {96'd0, x};
+                wire [159:0] zy = {96'd0, y};
+                // (2654435769 * x + 1640531527 * y) * 3 == 7963307307 * x + 4921594581 * y
+                wire [159:0] lhs = (zx * 160'd2654435769 + zy * 160'd1640531527) * 160'd3;
+                wire [159:0] rhs = (zx * 160'd7963307307) + (zy * 160'd4921594581);
+                assign ok = (lhs == rhs);
+                assert(lhs == rhs);
+            endmodule
+        `;
+        const shoupJson = emulateVerilogToYosysJson(shoupMiterRtl, { topModule: 'shoup_const_poly_160' });
+        // Warm call + 4-wave async ping-pong over 8,192 samples (`57,344` 30-bit RNS lanes!)
+        await verifyWidePolynomialMiterRNS7WebGPU(shoupJson, { device, numSchwartzZippelPoints: 1024 });
+        const shoupRes = await verifyWidePolynomialMiterRNS7WebGPU(shoupJson, {
+            device,
+            numWaves: 4,
+            numSchwartzZippelPoints: 8192
+        });
+        assert.equal(shoupRes.verdict, KLEENE3.CONFIRMED);
+        assert.equal(shoupRes.cpuParityAgree, true);
+        assert.ok(shoupRes.shoupConstMulCount >= 5, `Expected >= 5 constant muls folded to Shoup30, got ${shoupRes.shoupConstMulCount}`);
+        logPass(
+            'Shoup30 (`MUL_CONST_SHOUP`) + 2-Slot Ping-Pong GPU Arena (8,192 Samples = 57,344 RNS Lanes)',
+            `shoupMuls=${shoupRes.shoupConstMulCount}, waves=${shoupRes.pingPongWaves}, gpuDispatch=${shoupRes.gpuDispatchMs} ms, wall=${shoupRes.wallMs} ms`
+        );
+
+        // (6B) Full-Width 256-Bit `secp256k1` (`p = 2^256 - 2^32 - 977`) Carry-Safe Modular Adder Miter at `L = 9` (288-bit L1 SRAM, WG = 16 <= 16 KiB!):
+        // Verifies `((a + b) mod p + (p - b) mod p) mod p == a` even when `a + b >= 2^256` (where naive 256b add wraps around!)
+        const P_SECP = SECP256K1_FIELD_PRIME_BIG;
+        const secpProgram = {
+            numInputs: 2,
+            numRegs: 10,
+            constants: [P_SECP],
+            instrs: [
+                { op: LLIMB_OP.LOAD_INPUT, dst: 0, srcA: 0 }, // r0 = a < p
+                { op: LLIMB_OP.LOAD_INPUT, dst: 1, srcA: 1 }, // r1 = b < p
+                { op: LLIMB_OP.LOAD_CONST, dst: 2, srcA: 0 }, // r2 = p_secp256k1
+                // r3 = (a + b) mod p
+                { op: LLIMB_OP.ADD_MOD_P, dst: 3, srcA: 0, srcB: (2 << 16) | 1 },
+                // r4 = ((a + b) mod p - b) mod p == a!
+                { op: LLIMB_OP.SUB_MOD_P, dst: 4, srcA: 3, srcB: (2 << 16) | 1 },
+                { op: LLIMB_OP.ASSERT_EQ, dst: 0, srcA: 4, srcB: 0 }
+            ]
+        };
+        const secpSamples = [
+            [P_SECP - 1n, P_SECP - 1n], // `a + b = 2p - 2 > 2^256` (triggers 257th-bit carry overflow if not carry-safe!)
+            [P_SECP - 1n, 1n],
+            [0n, P_SECP - 1n],
+            [1n << 255n, (1n << 255n) + 123456789n]
+        ];
+        for (let i = 0; i < 1020; i++) {
+            const a = (P_SECP - 1n - BigInt(i * 987654321)) % P_SECP;
+            const b = (P_SECP - 1n - BigInt(i * 123456789)) % P_SECP;
+            secpSamples.push([a, b]);
+        }
+        const secpL8 = await verifyWideLLimbDatapathWebGPU(secpProgram, {
+            device,
+            bitWidth: 256,
+            limbCountOverride: 8,
+            samples: secpSamples
+        });
+        const secpL9 = await verifyWideLLimbDatapathWebGPU(secpProgram, {
+            device,
+            bitWidth: 288,
+            limbCountOverride: 9,
+            samples: secpSamples
+        });
+        assert.equal(secpL8.verdict, KLEENE3.CONFIRMED, 'Carry-safe L=8 256b secp256k1 ADD_MOD_P/SUB_MOD_P must pass 100%!');
+        assert.equal(secpL9.verdict, KLEENE3.CONFIRMED, 'Zero-spill L=9 (288b, WG=16) secp256k1 ADD_MOD_P/SUB_MOD_P must pass 100%!');
+        assert.ok(secpL9.l1SramBytesPerWorkgroup <= 16384, `Expected L=9 L1 SRAM <= 16384 B, got ${secpL9.l1SramBytesPerWorkgroup}`);
+        logPass(
+            'Zero-Spill Scalar-GPR `L = 8` (256b) & `L = 9` (288b) Carry-Safe `secp256k1` `ADD_MOD_P` Miter',
+            `1,024 boundary+overflow samples CONFIRMED, L=9 WG=${secpL9.workgroupSize} (${secpL9.l1SramBytesPerWorkgroup} B L1 SRAM <= 16 KiB, ${secpL9.wallMs} ms)`
+        );
+
+        // (6C) Verify 64-Shard L2-Grouped `PartitionedOrbitDedupeTable` & Wide Macro-Hole Superscale Governor
+        const orbitTbl = new PartitionedOrbitDedupeTable({ numShardsPow2: 64, initSlotsPerShard: 64 });
+        assert.equal(orbitTbl.hasOrInsert(0xdeadbeefcafebaben, 3), false);
+        assert.equal(orbitTbl.hasOrInsert(0xdeadbeefcafebaben, 3), true);
+        assert.equal(orbitTbl.hasOrInsert(0xdeadbeefcafebaben, 4), false);
+
+        const gov60 = governSmtSiqsAndDiffusionScale({ targetBitWidth: 60 });
+        assert.ok(gov60.wideMacroHolePrescription.macroHoleBitsD >= 2);
+        assert.ok(gov60.corridorGloatPrescriptions.forSub50MOps.maxCorridorWidthBits > 40);
+        logPass(
+            '64-Shard L2 Orbit Radix Table + Wide Macro-Hole Superscale ($R^2 = 1.000$) Governor',
+            `60b macroHoleBitsD=${gov60.wideMacroHolePrescription.macroHoleBitsD}, sub50M corridor=${gov60.corridorGloatPrescriptions.forSub50MOps.maxCorridorWidthBits}b`
+        );
+
+        // (6D) Dawn WebGPU Fused `GoldenAeadWebGPU` (1024-Stripe L=7 Lucas-L313 Poly-MAC) Hardware IP Bundle Seal!
+        const sealedBundle = await sealAndVerifyHardwareIpBundleGPU({
+            zeckendorfVerilog: cores.zeckendorfCore.synthesizableVerilog,
+            goldenArxVerilog: cores.goldenArxCore.synthesizableVerilog
+        }, { device });
+        assert.equal(sealedBundle.gpuCpuCiphertextBitExact, true, 'GoldenAeadWebGPU ciphertext must match CPU goldenAeadEncrypt bit-for-bit!');
+        assert.equal(sealedBundle.gpuCpuTagBitExact, true, 'GoldenAeadWebGPU 1024-stripe L=7 Lucas-L313 tag must match CPU bit-for-bit!');
+        assert.equal(sealedBundle.decryptedMatchesOriginal, true);
+        assert.equal(sealedBundle.tamperRejected, true);
+        logPass(
+            'Dawn WebGPU Fused `GoldenAeadWebGPU` (1024-Stripe `L=7` Lucas-$L_{313}$ Poly-MAC) Sealed Verilog IP Bundle',
+            `payload=${sealedBundle.payloadBytes} B, tag=${sealedBundle.tagBytes} B, GPU==CPU 0-bit drift, gpuMs=${sealedBundle.gpuMs} ms, tamperRejected=true`
+        );
     }
 
     const elapsed = (performance.now() - t0).toFixed(1);
-    console.log(`\nALL 5 NON-FHE CRYPTO & BASE-FACTORIAL META-SCALING FOLD-IN SUITES PASSED (0 errors in ${elapsed} ms)`);
+    console.log(`\nALL 6 NON-FHE CRYPTO & BASE-FACTORIAL META-SCALING FOLD-IN SUITES PASSED (0 errors in ${elapsed} ms)`);
     process.exit(0);
 }
 
