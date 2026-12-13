@@ -602,15 +602,45 @@ describe('GoldenHomomorphicArithmetic: 100% Pure-Golden SIMD Gloat HE, Chiral Au
       }
       assert.equal(thrOk, B, `Expected 100% PBS Threshold accuracy, got ${thrOk}/${B}`);
 
-      // Zero-float WGSL static audit on all 6 GoldenHomomorphicArithmetic shaders
+      // Zero-float WGSL static audit on all GoldenHomomorphicArithmetic shaders (incl. Opt #12A & #13A)
       const shaders = getHeHomomorphicWgslShadersForAudit();
-      assert.equal(shaders.length, 6);
+      assert.ok(shaders.length >= 8, `Expected >= 8 audited shaders, got ${shaders.length}`);
       for (const s of shaders) {
         const stripped = s.code.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
         assert.equal(/\b(f16|f32|f64|vec[234]<f\d+>)\b/.test(stripped), false, `Float in ${s.name}`);
       }
 
-      console.log(`  [Opt #11 Turbo Radix-4 Shoup30 PBS] ${summaryParts.join(' | ')} | PBS ReLU=bit-exact | Threshold=${thrOk}/${B}`);
+      console.log(`  [Opt #11+#12A Strip-4 2D-Broadcast Turbo PBS] ${summaryParts.join(' | ')} | PBS ReLU=bit-exact | Threshold=${thrOk}/${B}`);
+
+      // Opt #13A: Zero-Readback On-GPU VRAM BSK + kskOut + kskIn Keygen (gb=3 & gb=4)
+      await gpuBr.generateBootstrappingKeyOnGPU(sk, { nBr: 1024, nLwe: 64, gadgetBits: 3 }); // warmup GPU pipelines
+      const gpuGen3 = await gpuBr.generateBootstrappingKeyOnGPU(sk, { nBr: 1024, nLwe: 64, gadgetBits: 3 });
+      const resGpuBsk3 = await gpuBr.addPositiveBatchGPU(ctX, ctY, slots64, gpuGen3.bskMeta);
+      let sumErr3 = 0;
+      let maxErr3 = 0;
+      for (let i = 0; i < B; i++) {
+        const dec = heDecryptLweGloatPositive(sk, resGpuBsk3.results[i]);
+        const err = relErr(dec.value, vecX[i] + vecY[i]);
+        sumErr3 += err;
+        if (err > maxErr3) maxErr3 = err;
+        assert.ok(err < 0.05, `GPU-Keygen BSK(gb=3) add err at slot ${i}: ${(err * 100).toFixed(2)}%`);
+      }
+
+      const gpuGen4 = await gpuBr.generateBootstrappingKeyOnGPU(sk, { nBr: 1024, nLwe: 64, gadgetBits: 4 });
+      const resGpuBsk4 = await gpuBr.addPositiveBatchGPU(ctX, ctY, slots64, gpuGen4.bskMeta);
+      let sumErr4 = 0;
+      for (let i = 0; i < B; i++) {
+        const dec = heDecryptLweGloatPositive(sk, resGpuBsk4.results[i]);
+        const err = relErr(dec.value, vecX[i] + vecY[i]);
+        sumErr4 += err;
+        assert.ok(err < 0.05, `GPU-Keygen BSK(gb=4) add err at slot ${i}: ${(err * 100).toFixed(2)}%`);
+      }
+
+      console.log(
+        `  [Opt #13A Zero-Readback On-GPU VRAM BSK Keygen] ` +
+          `gb=3(L=11): GPU-keygen=${gpuGen3.keygenGpuMs.toFixed(1)}ms, B=64=${resGpuBsk3.totalMs.toFixed(1)}ms (${resGpuBsk3.msPerAdd.toFixed(3)}ms/add, meanErr=${((sumErr3 / B) * 100).toFixed(2)}%, maxErr=${(maxErr3 * 100).toFixed(2)}%) | ` +
+          `gb=4(L=8): GPU-keygen=${gpuGen4.keygenGpuMs.toFixed(1)}ms, B=64=${resGpuBsk4.totalMs.toFixed(1)}ms (${resGpuBsk4.msPerAdd.toFixed(3)}ms/add = ${resGpuBsk4.addsPerSec.toFixed(0)} adds/s, meanErr=${((sumErr4 / B) * 100).toFixed(2)}%)`
+      );
     } finally {
       gpuBr.destroy();
       await pool.destroy();

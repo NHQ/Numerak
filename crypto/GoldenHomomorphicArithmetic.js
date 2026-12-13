@@ -1877,30 +1877,69 @@ function emitRadix4Ntt1024LoopWGSL(twBufName) {
 `;
 }
 
-// Opt #11: GPU-Resident Input LWE Key-Switch (kskIn) + Pure-u32 Exact Torus Rounding!
-// Eliminates ~25-35ms of host JS lweKeySwitch CPU latency for B=64 batches with 100% bit-exact parity!
-function buildBrKskInAndRoundWGSL() {
+// Opt #12A (ported from 4a0e390/5fd3a66/d15ccd5):
+// 4-Way Stripped Radix-4 Shoup30 L1-SRAM 1024-pt NTT inside exact 16 KiB dual-workgroup SRAM!
+// Processes 4 polynomials simultaneously using ONLY 5 total barriers and 1 twiddle fetch per 4 polys!
+function emitRadix4Ntt1024Strip4LoopWGSL(twBufName, actMaskVar) {
   return /* wgsl */ `
-struct KskInUniforms {
-  batch: u32,
-  n_user: u32,
-  n_lwe: u32,
-  has_ksk_in: u32,
-  gain: u32,
-  gain_shoup: u32,
-  _p0: u32,
-  _p1: u32,
-};
+  {
+    let tw2 = ${twBufName}[2u];
+    let i0 = lid << 2u;
+    for (var slot: u32 = 0u; slot < 4u; slot = slot + 1u) {
+      if ((${actMaskVar} & (1u << slot)) != 0u) {
+        let base = slot << 10u;
+        let a0 = smem[base + i0];
+        let a1 = smem[base + i0 + 1u];
+        let a2 = smem[base + i0 + 2u];
+        let a3 = smem[base + i0 + 3u];
+        let x0 = add_mod_q(a0, a1);
+        let x1 = sub_mod_q(a0, a1);
+        let x2 = add_mod_q(a2, a3);
+        let x3 = mul_shoup(sub_mod_q(a2, a3), tw2.x, tw2.y);
+        smem[base + i0] = add_mod_q(x0, x2);
+        smem[base + i0 + 1u] = add_mod_q(x1, x3);
+        smem[base + i0 + 2u] = sub_mod_q(x0, x2);
+        smem[base + i0 + 3u] = sub_mod_q(x1, x3);
+      }
+    }
+    workgroupBarrier();
+  }
+  for (var rs: u32 = 1u; rs < 5u; rs = rs + 1u) {
+    let st0 = rs << 1u;
+    let qtr = 1u << st0;
+    let mask = qtr - 1u;
+    let blk = lid >> st0;
+    let j = lid & mask;
+    let i0 = (blk << (st0 + 2u)) + j;
+    let i1 = i0 + qtr;
+    let i2 = i1 + qtr;
+    let i3 = i2 + qtr;
+    let tw0 = ${twBufName}[mask + j];
+    let tw1 = ${twBufName}[(qtr << 1u) - 1u + j];
+    let tw2 = ${twBufName}[(qtr * 3u) - 1u + j];
+    for (var slot: u32 = 0u; slot < 4u; slot = slot + 1u) {
+      if ((${actMaskVar} & (1u << slot)) != 0u) {
+        let base = slot << 10u;
+        let a0 = smem[base + i0];
+        let t1 = mul_shoup(smem[base + i1], tw0.x, tw0.y);
+        let a2 = smem[base + i2];
+        let t3 = mul_shoup(smem[base + i3], tw0.x, tw0.y);
+        let x0 = add_mod_q(a0, t1);
+        let x1 = sub_mod_q(a0, t1);
+        let x2 = mul_shoup(add_mod_q(a2, t3), tw1.x, tw1.y);
+        let x3 = mul_shoup(sub_mod_q(a2, t3), tw2.x, tw2.y);
+        smem[base + i0] = add_mod_q(x0, x2);
+        smem[base + i1] = add_mod_q(x1, x3);
+        smem[base + i2] = sub_mod_q(x0, x2);
+        smem[base + i3] = sub_mod_q(x1, x3);
+      }
+    }
+    workgroupBarrier();
+  }
+`;
+}
 
-@group(0) @binding(0) var<uniform> uni: KskInUniforms;
-@group(0) @binding(1) var<storage, read> lwe_in: array<u32>;   // [batch * (n_user + 1)]
-@group(0) @binding(2) var<storage, read> ksk_in_a: array<u32>; // [n_user * 16 * n_lwe] (or dummy 4 u32)
-@group(0) @binding(3) var<storage, read> ksk_in_b: array<u32>; // [n_user * 16] (or dummy 4 u32)
-@group(0) @binding(4) var<storage, read_write> b_tildes: array<u32>; // [batch]
-@group(0) @binding(5) var<storage, read_write> a_tildes: array<u32>; // [batch * n_lwe]
-
-${BR_WGSL_MOD_Q}
-
+const BR_WGSL_DIV64_Q = /* wgsl */ `
 fn mul32_u64(a: u32, b: u32) -> vec2<u32> {
   let a0 = a & 0xffffu;
   let a1 = a >> 16u;
@@ -1945,6 +1984,95 @@ fn div64_by_q(val: vec2<u32>) -> u32 {
   }
   return q_acc;
 }
+
+// Exact pure-u32 Shoup30 precomputation floor((w << 30) / Q) directly on GPU!
+fn compute_shoup30(w: u32) -> u32 {
+  return div64_by_q(vec2<u32>(w << 30u, w >> 2u));
+}
+`;
+
+const BR_WGSL_ARX512 = /* wgsl */ `
+fn rotl32(v: u32, s: u32) -> u32 {
+  return (v << s) | (v >> (32u - s));
+}
+
+fn golden_arx512_block(
+  k0: u32, k1: u32, k2: u32, k3: u32,
+  k4: u32, k5: u32, k6: u32, k7: u32,
+  ctr: u32, n0: u32, n1: u32, n2: u32
+) -> array<u32, 16> {
+  let iv0: u32 = 0x9e3779b9u;
+  let iv1: u32 = 0x61c88647u;
+  let iv2: u32 = 0x3c6ef372u;
+  let iv3: u32 = 0x7b30b2bbu;
+
+  var x0 = iv0; var x1 = iv1; var x2 = iv2; var x3 = iv3;
+  var x4 = k0;  var x5 = k1;  var x6 = k2;  var x7 = k3;
+  var x8 = k4;  var x9 = k5;  var x10 = k6; var x11 = k7;
+  var x12 = ctr; var x13 = n0; var x14 = n1; var x15 = n2;
+
+  for (var r: u32 = 0u; r < 10u; r = r + 1u) {
+    x0 = x0 ^ ((r + 1u) * 0x9e3779b9u);
+    x15 = x15 ^ ((r + 1u) * 0x61c88647u);
+
+    x0 = x0 + x4;  x12 = rotl32(x12 ^ x0, 13u); x8 = x8 + x12;  x4 = rotl32(x4 ^ x8, 8u);
+    x0 = x0 + x4;  x12 = rotl32(x12 ^ x0, 21u); x8 = x8 + x12;  x4 = rotl32(x4 ^ x8, 5u);
+
+    x1 = x1 + x5;  x13 = rotl32(x13 ^ x1, 13u); x9 = x9 + x13;  x5 = rotl32(x5 ^ x9, 8u);
+    x1 = x1 + x5;  x13 = rotl32(x13 ^ x1, 21u); x9 = x9 + x13;  x5 = rotl32(x5 ^ x9, 5u);
+
+    x2 = x2 + x6;  x14 = rotl32(x14 ^ x2, 13u); x10 = x10 + x14; x6 = rotl32(x6 ^ x10, 8u);
+    x2 = x2 + x6;  x14 = rotl32(x14 ^ x2, 21u); x10 = x10 + x14; x6 = rotl32(x6 ^ x10, 5u);
+
+    x3 = x3 + x7;  x15 = rotl32(x15 ^ x3, 13u); x11 = x11 + x15; x7 = rotl32(x7 ^ x11, 8u);
+    x3 = x3 + x7;  x15 = rotl32(x15 ^ x3, 21u); x11 = x11 + x15; x7 = rotl32(x7 ^ x11, 5u);
+
+    x0 = x0 + x5;  x15 = rotl32(x15 ^ x0, 13u); x10 = x10 + x15; x5 = rotl32(x5 ^ x10, 8u);
+    x0 = x0 + x5;  x15 = rotl32(x15 ^ x0, 21u); x10 = x10 + x15; x5 = rotl32(x5 ^ x10, 5u);
+
+    x1 = x1 + x6;  x12 = rotl32(x12 ^ x1, 13u); x11 = x11 + x12; x6 = rotl32(x6 ^ x11, 8u);
+    x1 = x1 + x6;  x12 = rotl32(x12 ^ x1, 21u); x11 = x11 + x12; x6 = rotl32(x6 ^ x11, 5u);
+
+    x2 = x2 + x7;  x13 = rotl32(x13 ^ x2, 13u); x8 = x8 + x13;  x7 = rotl32(x7 ^ x8, 8u);
+    x2 = x2 + x7;  x13 = rotl32(x13 ^ x2, 21u); x8 = x8 + x13;  x7 = rotl32(x7 ^ x8, 5u);
+
+    x3 = x3 + x4;  x14 = rotl32(x14 ^ x3, 13u); x9 = x9 + x14;  x4 = rotl32(x4 ^ x9, 8u);
+    x3 = x3 + x4;  x14 = rotl32(x14 ^ x3, 21u); x9 = x9 + x14;  x4 = rotl32(x4 ^ x9, 5u);
+  }
+
+  return array<u32, 16>(
+    x0 + iv0, x1 + iv1, x2 + iv2, x3 + iv3,
+    x4 + k0,  x5 + k1,  x6 + k2,  x7 + k3,
+    x8 + k4,  x9 + k5,  x10 + k6, x11 + k7,
+    x12 + ctr, x13 + n0, x14 + n1, x15 + n2
+  );
+}
+`;
+
+// Opt #11: GPU-Resident Input LWE Key-Switch (kskIn) + Pure-u32 Exact Torus Rounding!
+// Eliminates ~25-35ms of host JS lweKeySwitch CPU latency for B=64 batches with 100% bit-exact parity!
+function buildBrKskInAndRoundWGSL() {
+  return /* wgsl */ `
+struct KskInUniforms {
+  batch: u32,
+  n_user: u32,
+  n_lwe: u32,
+  has_ksk_in: u32,
+  gain: u32,
+  gain_shoup: u32,
+  _p0: u32,
+  _p1: u32,
+};
+
+@group(0) @binding(0) var<uniform> uni: KskInUniforms;
+@group(0) @binding(1) var<storage, read> lwe_in: array<u32>;   // [batch * (n_user + 1)]
+@group(0) @binding(2) var<storage, read> ksk_in_a: array<u32>; // [n_user * 16 * n_lwe] (or dummy 4 u32)
+@group(0) @binding(3) var<storage, read> ksk_in_b: array<u32>; // [n_user * 16] (or dummy 4 u32)
+@group(0) @binding(4) var<storage, read_write> b_tildes: array<u32>; // [batch]
+@group(0) @binding(5) var<storage, read_write> a_tildes: array<u32>; // [batch * n_lwe]
+
+${BR_WGSL_MOD_Q}
+${BR_WGSL_DIV64_Q}
 
 // Exact pure-u32 Math.round((x * 2048) / Q) % 2048 (proven 100% exact since Q is odd => zero .5 ties!)
 fn round_torus_2048(x: u32) -> u32 {
@@ -2057,9 +2185,12 @@ fn main(
 `;
 }
 
+// Opt #12A: 4-Digit Stripped Prep + Radix-4 Shoup30 Forward NTT inside exact 16 KiB L1-SRAM!
+// Computes (X^{a_tilde} - 1)*ACC ONCE and extracts 4 consecutive digits in 1 pass -> 4x fewer acc reads,
+// 4x fewer decomposition loops, 4x fewer workgroups, 4x fewer barriers & twiddle loads!
 function buildBrStepPrepFwdNtt1024WGSL() {
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 1024>; // Exact 4 KiB L1-SRAM (8 concurrent workgroups/core on Metal!)
+var<workgroup> smem: array<u32, 4096>; // Exact 16 KiB dual-workgroup L1-SRAM (4 x 1024-pt NTTs!)
 
 struct StepUniforms {
   batch: u32,
@@ -2088,7 +2219,8 @@ fn main(
 ) {
   let wg = wgid.x;
   let L = uni.gadget_digits;
-  let wg_per_b = L << 1u;
+  let strips_per_ab = (L + 3u) >> 2u;
+  let wg_per_b = strips_per_ab << 1u;
   let b = wg / wg_per_b;
   if (b >= uni.batch) {
     return;
@@ -2099,9 +2231,17 @@ fn main(
   }
 
   let lid = lid_v.x;
-  let d_ab = wg % wg_per_b;
-  let ab = select(0u, 1u, d_ab >= L);
-  let digit = select(d_ab, d_ab - L, d_ab >= L);
+  let rem = wg % wg_per_b;
+  let ab = select(0u, 1u, rem >= strips_per_ab);
+  let strip_d = select(rem, rem - strips_per_ab, rem >= strips_per_ab);
+  let d0 = strip_d << 2u;
+
+  var act_mask = 0u;
+  for (var m: u32 = 0u; m < 4u; m = m + 1u) {
+    if (d0 + m < L) {
+      act_mask = act_mask | (1u << m);
+    }
+  }
 
   let neg_outer = a_tilde >= 1024u;
   let s = select(a_tilde, a_tilde - 1024u, neg_outer);
@@ -2112,7 +2252,7 @@ fn main(
   let g_mask = g_base - 1;
   let g_half = g_base >> 1u;
 
-  // 1. On-the-fly (X^{a_tilde} - 1)*ACC + balanced base-B digit extraction + Shoup30 psi twist into L1-SRAM!
+  // 1. Single-read (X^{a_tilde} - 1)*ACC -> extract 4 consecutive balanced digits + shared psi twist!
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let idx = lid + k * 256u;
     let wrap = idx < s;
@@ -2123,35 +2263,50 @@ fn main(
     let diff_v = sub_mod_q(rot_v, acc[acc_base + idx]);
 
     var sval: i32 = select(i32(diff_v), i32(diff_v) - i32(Q), diff_v > half_q);
-    var d_signed: i32 = 0;
-    for (var ll: u32 = 0u; ll <= digit; ll = ll + 1u) {
+    for (var ll: u32 = 0u; ll < d0; ll = ll + 1u) {
       var d = sval & g_mask;
       if (d >= g_half) { d = d - g_base; }
-      d_signed = d;
       sval = (sval - d) >> g_bits;
     }
-    let d_mod = u32(select(d_signed, i32(Q) + d_signed, d_signed < 0));
+
     let ps = psi_shoup[idx];
     let br = reverseBits(idx) >> 22u;
-    smem[br] = mul_shoup(d_mod, ps.x, ps.y);
+    for (var m: u32 = 0u; m < 4u; m = m + 1u) {
+      if ((act_mask & (1u << m)) != 0u) {
+        var d = sval & g_mask;
+        if (d >= g_half) { d = d - g_base; }
+        sval = (sval - d) >> g_bits;
+        let d_mod = u32(select(d, i32(Q) + d, d < 0));
+        smem[(m << 10u) + br] = mul_shoup(d_mod, ps.x, ps.y);
+      }
+    }
   }
   workgroupBarrier();
 
-  // 2. All 5 Radix-4 Shoup30 butterfly stages inside 4 KiB L1-SRAM (5 barriers vs 10!)
-${emitRadix4Ntt1024LoopWGSL('fwd_tw_shoup')}
+  // 2. All 5 shared-barrier Radix-4 Shoup30 forward NTT stages across all 4 digits in 16 KiB L1-SRAM!
+${emitRadix4Ntt1024Strip4LoopWGSL('fwd_tw_shoup', 'act_mask')}
 
-  let out_base = wg * 1024u;
-  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-    let idx = lid + k * 256u;
-    digits_hat[out_base + idx] = smem[idx];
+  let b_ab_base = (b * (L << 1u) + ab * L + d0) * 1024u;
+  for (var m: u32 = 0u; m < 4u; m = m + 1u) {
+    if ((act_mask & (1u << m)) != 0u) {
+      let out_base = b_ab_base + (m << 10u);
+      let sm_base = m << 10u;
+      for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        let idx = lid + k * 256u;
+        digits_hat[out_base + idx] = smem[sm_base + idx];
+      }
+    }
   }
 }
 `;
 }
 
+// Opt #12A (ported from 4a0e390/5fd3a66 2D-Strip Broadcast):
+// Loads each `bsk_shoup` coefficient ONCE into registers and broadcasts across 4 parallel batch items!
+// Cuts BSK global VRAM bandwidth by 4.0x, barriers by 4.0x, and twiddle reads by 4.0x inside 16 KiB L1-SRAM!
 function buildBrStepDotInvNtt1024AccumWGSL() {
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 1024>;
+var<workgroup> smem: array<u32, 4096>; // Exact 16 KiB dual-workgroup L1-SRAM (4 x 1024-pt INTTs!)
 
 struct StepUniforms {
   batch: u32,
@@ -2180,48 +2335,292 @@ fn main(
   @builtin(local_invocation_id) lid_v: vec3<u32>
 ) {
   let wg = wgid.x;
-  let b = wg >> 1u;
-  if (b >= uni.batch) {
+  let strip_b = wg >> 1u;
+  let b0 = strip_b << 2u;
+  if (b0 >= uni.batch) {
     return;
   }
-  let a_tilde = a_tildes[b * uni.n_lwe + uni.step] & 2047u;
-  if (a_tilde == 0u) {
+
+  let act0 = (b0 < uni.batch) && ((a_tildes[b0 * uni.n_lwe + uni.step] & 2047u) != 0u);
+  let act1 = ((b0 + 1u) < uni.batch) && ((a_tildes[(b0 + 1u) * uni.n_lwe + uni.step] & 2047u) != 0u);
+  let act2 = ((b0 + 2u) < uni.batch) && ((a_tildes[(b0 + 2u) * uni.n_lwe + uni.step] & 2047u) != 0u);
+  let act3 = ((b0 + 3u) < uni.batch) && ((a_tildes[(b0 + 3u) * uni.n_lwe + uni.step] & 2047u) != 0u);
+  let act_mask = select(0u, 1u, act0) | select(0u, 2u, act1) | select(0u, 4u, act2) | select(0u, 8u, act3);
+  if (act_mask == 0u) {
     return;
   }
 
   let lid = lid_v.x;
   let out_ab = wg & 1u; // 0 = outA (rAA, rBA), 1 = outB (rAB, rBB)
   let L = uni.gadget_digits;
+  let dig_stride = (L << 1u) * 1024u;
   let step_bsk_base = uni.step * (L * 4u) * 1024u;
-  let b_dig_base = b * (L << 1u) * 1024u;
+  let base0 = b0 * dig_stride;
+  let base1 = base0 + dig_stride;
+  let base2 = base1 + dig_stride;
+  let base3 = base2 + dig_stride;
 
-  // 1. Fused RGSW L-digit Shoup30 dot product straight into bit-reversed L1-SRAM (17 ops/mul vs 35!)
+  // 1. 4-Way 2D-Strip BSK Broadcast Dot-Product: load r_a & r_b ONCE, reuse across all 4 batch items!
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let idx = lid + k * 256u;
-    var dot = 0u;
+    var dot0 = 0u;
+    var dot1 = 0u;
+    var dot2 = 0u;
+    var dot3 = 0u;
     for (var l: u32 = 0u; l < L; l = l + 1u) {
-      let da = digits_hat[b_dig_base + l * 1024u + idx];
-      let db = digits_hat[b_dig_base + (L + l) * 1024u + idx];
       let bsk_l = step_bsk_base + (l * 4u) * 1024u + idx;
       let r_a = bsk_shoup[bsk_l + out_ab * 1024u];
       let r_b = bsk_shoup[bsk_l + (2u + out_ab) * 1024u];
-      dot = add_mod_q(dot, mul_shoup(da, r_a.x, r_a.y));
-      dot = add_mod_q(dot, mul_shoup(db, r_b.x, r_b.y));
+      let off_a = l * 1024u + idx;
+      let off_b = (L + l) * 1024u + idx;
+
+      if (act0) {
+        dot0 = add_mod_q(dot0, mul_shoup(digits_hat[base0 + off_a], r_a.x, r_a.y));
+        dot0 = add_mod_q(dot0, mul_shoup(digits_hat[base0 + off_b], r_b.x, r_b.y));
+      }
+      if (act1) {
+        dot1 = add_mod_q(dot1, mul_shoup(digits_hat[base1 + off_a], r_a.x, r_a.y));
+        dot1 = add_mod_q(dot1, mul_shoup(digits_hat[base1 + off_b], r_b.x, r_b.y));
+      }
+      if (act2) {
+        dot2 = add_mod_q(dot2, mul_shoup(digits_hat[base2 + off_a], r_a.x, r_a.y));
+        dot2 = add_mod_q(dot2, mul_shoup(digits_hat[base2 + off_b], r_b.x, r_b.y));
+      }
+      if (act3) {
+        dot3 = add_mod_q(dot3, mul_shoup(digits_hat[base3 + off_a], r_a.x, r_a.y));
+        dot3 = add_mod_q(dot3, mul_shoup(digits_hat[base3 + off_b], r_b.x, r_b.y));
+      }
     }
-    smem[reverseBits(idx) >> 22u] = dot;
+    let br = reverseBits(idx) >> 22u;
+    if (act0) { smem[br] = dot0; }
+    if (act1) { smem[1024u + br] = dot1; }
+    if (act2) { smem[2048u + br] = dot2; }
+    if (act3) { smem[3072u + br] = dot3; }
   }
   workgroupBarrier();
 
-  // 2. All 5 Radix-4 Shoup30 inverse butterfly stages inside 4 KiB L1-SRAM (5 barriers vs 10!)
-${emitRadix4Ntt1024LoopWGSL('inv_tw_shoup')}
+  // 2. All 5 shared-barrier Radix-4 Shoup30 inverse NTT stages inside 16 KiB L1-SRAM!
+${emitRadix4Ntt1024Strip4LoopWGSL('inv_tw_shoup', 'act_mask')}
 
-  // 3. Single-mul pre-merged (inv_n * inv_psi) Shoup30 untwist + in-place accumulate into ACC!
-  let acc_base = wg * 1024u;
+  // 3. Shared (inv_n * inv_psi) Shoup30 untwist + in-place accumulate into all 4 active ACCs!
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let idx = lid + k * 256u;
     let ip = inv_psi_scaled_shoup[idx];
-    let delta_v = mul_shoup(smem[idx], ip.x, ip.y);
-    acc[acc_base + idx] = add_mod_q(acc[acc_base + idx], delta_v);
+    if (act0) {
+      let ab_off = ((b0 * 2u) + out_ab) * 1024u + idx;
+      acc[ab_off] = add_mod_q(acc[ab_off], mul_shoup(smem[idx], ip.x, ip.y));
+    }
+    if (act1) {
+      let ab_off = (((b0 + 1u) * 2u) + out_ab) * 1024u + idx;
+      acc[ab_off] = add_mod_q(acc[ab_off], mul_shoup(smem[1024u + idx], ip.x, ip.y));
+    }
+    if (act2) {
+      let ab_off = (((b0 + 2u) * 2u) + out_ab) * 1024u + idx;
+      acc[ab_off] = add_mod_q(acc[ab_off], mul_shoup(smem[2048u + idx], ip.x, ip.y));
+    }
+    if (act3) {
+      let ab_off = (((b0 + 3u) * 2u) + out_ab) * 1024u + idx;
+      acc[ab_off] = add_mod_q(acc[ab_off], mul_shoup(smem[3072u + idx], ip.x, ip.y));
+    }
+  }
+}
+`;
+}
+
+// Opt #13A (ported from 5fd3a66 Zero-Readback On-GPU VRAM Builder):
+// Generates ALL nLwe * L * 2 RGSW polynomials (uniform ARX-512 aHat + CBD_1 noise NTT + Shoup30)
+// directly into GPU VRAM `bsk_shoup` with ZERO host readback and ZERO 32 MiB CPU->GPU upload!
+function buildGpuGenBskRgsw1024WGSL() {
+  return /* wgsl */ `
+var<workgroup> smem: array<u32, 1024>;
+
+struct GenBskUniforms {
+  n_lwe: u32,
+  gadget_digits: u32,
+  domain_tag: u32,
+  _pad: u32,
+  seed: array<vec4<u32>, 2>,
+};
+
+@group(0) @binding(0) var<uniform> uni: GenBskUniforms;
+@group(0) @binding(1) var<storage, read> s_lwe: array<u32>;
+@group(0) @binding(2) var<storage, read> s_br_hat_shoup: array<vec2<u32>, 1024>;
+@group(0) @binding(3) var<storage, read> pow_b_table: array<u32>;
+@group(0) @binding(4) var<storage, read> psi_shoup: array<vec2<u32>, 1024>;
+@group(0) @binding(5) var<storage, read> fwd_tw_shoup: array<vec2<u32>, 1024>;
+@group(0) @binding(6) var<storage, read_write> bsk_shoup: array<vec2<u32>>;
+
+${BR_WGSL_MOD_Q}
+${BR_WGSL_DIV64_Q}
+${BR_WGSL_ARX512}
+
+@compute @workgroup_size(256)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let wg = wgid.x;
+  let L = uni.gadget_digits;
+  let total_wg = uni.n_lwe * L * 2u;
+  if (wg >= total_wg) {
+    return;
+  }
+  let lid = lid_v.x;
+  let row_ab = wg & 1u; // 0 = rowA, 1 = rowB
+  let sl = wg >> 1u;
+  let step = sl / L;
+  let l = sl % L;
+
+  let k0 = uni.seed[0].x; let k1 = uni.seed[0].y; let k2 = uni.seed[0].z; let k3 = uni.seed[0].w;
+  let k4 = uni.seed[1].x; let k5 = uni.seed[1].y; let k6 = uni.seed[1].z; let k7 = uni.seed[1].w;
+
+  // 1 Golden-ARX-512 block (16 u32s) per thread -> 4 uniform aHat + 1 CBD_1 word + 11 rejection backups!
+  let ks = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 1u, uni.domain_tag, wg, 0x42534b31u);
+  let noise_word = ks[4u];
+
+  var a_vals: array<u32, 4>;
+  var fb_idx: u32 = 5u;
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    var cand = ks[k] & 0x3fffffffu;
+    var extra_ctr: u32 = 1u;
+    while (cand >= Q) {
+      if (fb_idx < 16u) {
+        cand = ks[fb_idx] & 0x3fffffffu;
+        fb_idx = fb_idx + 1u;
+      } else {
+        let fb = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 1024u + extra_ctr * 256u + lid, uni.domain_tag, wg, 0x42534b32u);
+        cand = fb[0u] & 0x3fffffffu;
+        extra_ctr = extra_ctr + 1u;
+      }
+    }
+    a_vals[k] = cand;
+
+    // Exact CBD_1 noise in {-1, 0, +1} mod Q, psi-twisted into bit-reversed L1-SRAM
+    let bits2 = (noise_word >> (k * 2u)) & 3u;
+    let e_signed = i32(bits2 & 1u) - i32((bits2 >> 1u) & 1u);
+    let e_mod = u32(select(e_signed, i32(Q) + e_signed, e_signed < 0));
+    let idx = lid + k * 256u;
+    let ps = psi_shoup[idx];
+    smem[reverseBits(idx) >> 22u] = mul_shoup(e_mod, ps.x, ps.y);
+  }
+  workgroupBarrier();
+
+  // 5-barrier Radix-4 Shoup30 forward NTT of CBD_1 noise polynomial -> eHat
+${emitRadix4Ntt1024LoopWGSL('fwd_tw_shoup')}
+
+  let bit = s_lwe[step];
+  let pow_b = pow_b_table[l];
+  let out_pair_base = ((step * L + l) * 4u + row_ab * 2u) * 1024u;
+
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let idx = lid + k * 256u;
+    let a_raw = a_vals[k];
+    let sh = s_br_hat_shoup[idx];
+    let b_raw = add_mod_q(mul_shoup(a_raw, sh.x, sh.y), smem[idx]);
+
+    let a_fin = select(a_raw, add_mod_q(a_raw, pow_b), (row_ab == 0u) && (bit != 0u));
+    let b_fin = select(b_raw, add_mod_q(b_raw, pow_b), (row_ab == 1u) && (bit != 0u));
+
+    bsk_shoup[out_pair_base + idx] = vec2<u32>(a_fin, compute_shoup30(a_fin));
+    bsk_shoup[out_pair_base + 1024u + idx] = vec2<u32>(b_fin, compute_shoup30(b_fin));
+  }
+}
+`;
+}
+
+// Opt #13A Kernel 2: Zero-Readback On-GPU VRAM LWE Key-Switch Key Builder (generates kskOut & kskIn directly in VRAM!)
+function buildGpuGenLweKskWGSL() {
+  return /* wgsl */ `
+var<workgroup> wg_dot: array<u32, 64>;
+
+struct GenKskUniforms {
+  n_from: u32,
+  n_to: u32,
+  digits: u32,
+  domain_tag: u32,
+  seed: array<vec4<u32>, 2>,
+};
+
+@group(0) @binding(0) var<uniform> uni: GenKskUniforms;
+@group(0) @binding(1) var<storage, read> s_from: array<u32>;
+@group(0) @binding(2) var<storage, read> s_to: array<u32>;
+@group(0) @binding(3) var<storage, read> pow4_table: array<u32>;
+@group(0) @binding(4) var<storage, read_write> ksk_a: array<u32>;
+@group(0) @binding(5) var<storage, read_write> ksk_b: array<u32>;
+
+${BR_WGSL_MOD_Q}
+${BR_WGSL_ARX512}
+
+@compute @workgroup_size(64)
+fn main(
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(local_invocation_id) lid_v: vec3<u32>
+) {
+  let row_idx = wgid.x;
+  let total_rows = uni.n_from * uni.digits;
+  if (row_idx >= total_rows) {
+    return;
+  }
+  let lid = lid_v.x;
+  let n_to = uni.n_to;
+  let k0 = uni.seed[0].x; let k1 = uni.seed[0].y; let k2 = uni.seed[0].z; let k3 = uni.seed[0].w;
+  let k4 = uni.seed[1].x; let k5 = uni.seed[1].y; let k6 = uni.seed[1].z; let k7 = uni.seed[1].w;
+
+  var my_dot = 0u;
+  let row_base = row_idx * n_to;
+  // Each thread generates up to 4 columns per ARX block (64 threads * 4 cols = 256 cols in 1 ARX block!)
+  var blk_pass: u32 = 0u;
+  var col_start = lid * 4u;
+  while (col_start < n_to) {
+    let ks = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, blk_pass * 64u + lid + 1u, uni.domain_tag, row_idx, 0x4b534b31u);
+    var fb_idx: u32 = 4u;
+    for (var m: u32 = 0u; m < 4u; m = m + 1u) {
+      let col = col_start + m;
+      if (col >= n_to) { break; }
+      var cand = ks[m] & 0x3fffffffu;
+      var extra_ctr: u32 = 1u;
+      while (cand >= Q) {
+        if (fb_idx < 16u) {
+          cand = ks[fb_idx] & 0x3fffffffu;
+          fb_idx = fb_idx + 1u;
+        } else {
+          let fb = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 4096u + extra_ctr * 64u + lid, uni.domain_tag, row_idx, 0x4b534b32u);
+          cand = fb[0u] & 0x3fffffffu;
+          extra_ctr = extra_ctr + 1u;
+        }
+      }
+      ksk_a[row_base + col] = cand;
+      if (s_to[col] != 0u) {
+        my_dot = add_mod_q(my_dot, cand);
+      }
+    }
+    col_start = col_start + 256u;
+    blk_pass = blk_pass + 1u;
+  }
+
+  wg_dot[lid] = my_dot;
+  workgroupBarrier();
+
+  // 6-step parallel tree reduction mod Q across 64 threads
+  for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
+    if (lid < stride) {
+      wg_dot[lid] = add_mod_q(wg_dot[lid], wg_dot[lid + stride]);
+    }
+    workgroupBarrier();
+  }
+
+  if (lid == 0u) {
+    let i_from = row_idx / uni.digits;
+    let l = row_idx % uni.digits;
+    let n_ks = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 0u, uni.domain_tag, row_idx, 0x4b534b45u);
+    let bits2 = n_ks[0u] & 3u;
+    let e_signed = i32(bits2 & 1u) - i32((bits2 >> 1u) & 1u);
+    let e_mod = u32(select(e_signed, i32(Q) + e_signed, e_signed < 0));
+    var bv = add_mod_q(wg_dot[0u], e_mod);
+    if (s_from[i_from] != 0u) {
+      bv = add_mod_q(bv, pow4_table[l]);
+    }
+    ksk_b[row_idx] = bv;
   }
 }
 `;
@@ -2305,9 +2704,11 @@ export function getHeHomomorphicWgslShadersForAudit() {
     { name: 'GoldenHeDepth0', code: buildGoldenHeDepth0WGSL() },
     { name: 'GoldenBrKskInRound', code: buildBrKskInAndRoundWGSL() },
     { name: 'GoldenBrInitAcc1024', code: buildBrInitAcc1024WGSL() },
-    { name: 'GoldenBrStepPrepFwdRadix4Shoup1024', code: buildBrStepPrepFwdNtt1024WGSL() },
-    { name: 'GoldenBrStepDotInvRadix4Shoup1024Accum', code: buildBrStepDotInvNtt1024AccumWGSL() },
-    { name: 'GoldenBrExtractKeySwitch', code: buildBrExtractAndKeySwitchWGSL() }
+    { name: 'GoldenBrStepPrepFwdStrip4Radix4Shoup1024', code: buildBrStepPrepFwdNtt1024WGSL() },
+    { name: 'GoldenBrStepDotInvStrip4Broadcast1024Accum', code: buildBrStepDotInvNtt1024AccumWGSL() },
+    { name: 'GoldenBrExtractKeySwitch', code: buildBrExtractAndKeySwitchWGSL() },
+    { name: 'GoldenBrGpuGenBskRgsw1024', code: buildGpuGenBskRgsw1024WGSL() },
+    { name: 'GoldenBrGpuGenLweKsk', code: buildGpuGenLweKskWGSL() }
   ];
 }
 
@@ -2331,9 +2732,11 @@ export class GoldenBlindRotationWebGPU {
 
     this.kskInRoundPipeline = mkPipe('GoldenBrKskInRound', buildBrKskInAndRoundWGSL());
     this.initPipeline = mkPipe('GoldenBrInitAcc1024', buildBrInitAcc1024WGSL());
-    this.prepFwdPipeline = mkPipe('GoldenBrStepPrepFwdRadix4Shoup1024', buildBrStepPrepFwdNtt1024WGSL());
-    this.dotInvAccumPipeline = mkPipe('GoldenBrStepDotInvRadix4Shoup1024Accum', buildBrStepDotInvNtt1024AccumWGSL());
+    this.prepFwdPipeline = mkPipe('GoldenBrStepPrepFwdStrip4Radix4Shoup1024', buildBrStepPrepFwdNtt1024WGSL());
+    this.dotInvAccumPipeline = mkPipe('GoldenBrStepDotInvStrip4Broadcast1024Accum', buildBrStepDotInvNtt1024AccumWGSL());
     this.extractKsPipeline = mkPipe('GoldenBrExtractKeySwitch', buildBrExtractAndKeySwitchWGSL());
+    this.genBskRgswPipeline = mkPipe('GoldenBrGpuGenBskRgsw1024', buildGpuGenBskRgsw1024WGSL());
+    this.genLweKskPipeline = mkPipe('GoldenBrGpuGenLweKsk', buildGpuGenLweKskWGSL());
 
     // Upload N = 1024 Shoup30 negacyclic NTT tables ONCE (~32 KiB total)
     const tbl = getHeNttTable(1024);
@@ -2428,6 +2831,204 @@ export class GoldenBlindRotationWebGPU {
     this._bskRef = bsk;
     this._activeTestPolyRef = testPoly;
     this._bgCache = null;
+  }
+
+  /**
+   * Opt #13A (ported from 5fd3a66 Zero-Readback On-GPU VRAM Builder):
+   * Generates the ENTIRE TFHE Bootstrapping Key (`bskRgsw` Shoup30 + `kskOut` + `kskIn`)
+   * directly inside Metal VRAM in ONE single command buffer using pure-Golden `Golden-ARX-512`
+   * + `CBD_1` + Radix-4 Shoup30 NTTs — ZERO 32 MiB host upload, ZERO host BigInt Shoup packing,
+   * and immediate destruction of temporary secret upload buffers after GPU completion!
+   */
+  async generateBootstrappingKeyOnGPU(
+    sk,
+    { nBr = 1024, nLwe = 64, maxDiffSub252 = 2048, gadgetBits = BR_GADGET_BITS, customTestPoly = null } = {}
+  ) {
+    if (nBr !== 1024) throw new RangeError(`generateBootstrappingKeyOnGPU requires nBr=1024, got ${nBr}`);
+    if ((HE_TLOG % (4 * maxDiffSub252)) !== 0) {
+      throw new RangeError(`4 * maxDiffSub252 (${4 * maxDiffSub252}) must divide HE_TLOG (${HE_TLOG})`);
+    }
+    const t0 = performance.now();
+    if (this._bskGpu) this._destroyBskGpu();
+
+    const dev = this.device;
+    const nUser = sk.N;
+    const gadgetDigits = computeBalancedGadgetDigits(gadgetBits);
+    const gadgetBase = 1 << gadgetBits;
+    const gain = Math.trunc(HE_TLOG / (4 * maxDiffSub252));
+    const hasKskIn = nLwe !== nUser ? 1 : 0;
+
+    // 1. Lightweight host key metadata & 256-bit OS CSPRNG master seed (< 0.5 ms, < 16 KiB upload!)
+    const skBr = heKeygen({ N: nBr });
+    const lweSeed = nextFreshSeed32();
+    const sLwe = nLwe === nUser ? sk.s : sampleBinarySecret(nLwe, lweSeed, 'numerak-he-lwe-sk');
+    const masterSeedBytes = nextFreshSeed32();
+    const seedU32 = new Uint32Array(masterSeedBytes.buffer, masterSeedBytes.byteOffset, 8);
+
+    const testPoly = customTestPoly || buildGoldenLutTestPoly(GOLDEN_PBS_LUTS.softplus, { nBr, maxDiffSub252 });
+
+    const powB = new Uint32Array(gadgetDigits);
+    let pCur = 1;
+    for (let l = 0; l < gadgetDigits; l++) {
+      powB[l] = pCur;
+      pCur = mulModQ30(pCur, gadgetBase);
+    }
+    const pow4 = new Uint32Array(BR_GADGET_DIGITS);
+    pCur = 1;
+    for (let l = 0; l < BR_GADGET_DIGITS; l++) {
+      pow4[l] = pCur;
+      pCur = mulModQ30(pCur, BR_GADGET_BASE);
+    }
+
+    const mkUpload = (arr) => {
+      const b = dev.createBuffer({ size: Math.max(16, arr.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      dev.queue.writeBuffer(b, 0, arr);
+      return b;
+    };
+    const mkStorage = (u32Count) => dev.createBuffer({
+      size: Math.max(16, u32Count * 4),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+
+    // Allocate persistent VRAM key buffers directly on GPU (ZERO host array allocation!)
+    const bskShoupBuf = mkStorage(nLwe * gadgetDigits * 4 * 1024 * 2);
+    const kskOutABuf = mkStorage(nBr * BR_GADGET_DIGITS * nUser);
+    const kskOutBBuf = mkStorage(nBr * BR_GADGET_DIGITS);
+    const kskInABuf = hasKskIn ? mkStorage(nUser * BR_GADGET_DIGITS * nLwe) : mkStorage(4);
+    const kskInBBuf = hasKskIn ? mkStorage(nUser * BR_GADGET_DIGITS) : mkStorage(4);
+    const testPolyBuf = mkUpload(testPoly);
+
+    // Ephemeral secret buffers (destroyed immediately after onSubmittedWorkDone!)
+    const sUserBuf = mkUpload(sk.s);
+    const sBrBuf = mkUpload(skBr.s);
+    const sBrHatShoupBuf = mkUpload(packShoupVec2Q(skBr.sHat));
+    const sLweBuf = mkUpload(sLwe);
+    const powBBuf = mkUpload(powB);
+    const pow4Buf = mkUpload(pow4);
+
+    const mkUni = (u32Arr) => {
+      const b = dev.createBuffer({ size: u32Arr.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      dev.queue.writeBuffer(b, 0, u32Arr);
+      return b;
+    };
+    const uBsk = new Uint32Array(12);
+    uBsk[0] = nLwe; uBsk[1] = gadgetDigits; uBsk[2] = 0x52475357; uBsk[3] = 0;
+    uBsk.set(seedU32, 4);
+    const genBskUniBuf = mkUni(uBsk);
+
+    const uKskOut = new Uint32Array(12);
+    uKskOut[0] = nBr; uKskOut[1] = nUser; uKskOut[2] = BR_GADGET_DIGITS; uKskOut[3] = 0x4b534b4f;
+    uKskOut.set(seedU32, 4);
+    const genKskOutUniBuf = mkUni(uKskOut);
+
+    const uKskIn = new Uint32Array(12);
+    uKskIn[0] = nUser; uKskIn[1] = nLwe; uKskIn[2] = BR_GADGET_DIGITS; uKskIn[3] = 0x4b534b49;
+    uKskIn.set(seedU32, 4);
+    const genKskInUniBuf = mkUni(uKskIn);
+
+    const bgGenBsk = dev.createBindGroup({
+      layout: this.genBskRgswPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: genBskUniBuf } },
+        { binding: 1, resource: { buffer: sLweBuf } },
+        { binding: 2, resource: { buffer: sBrHatShoupBuf } },
+        { binding: 3, resource: { buffer: powBBuf } },
+        { binding: 4, resource: { buffer: this.psiShoupBuf } },
+        { binding: 5, resource: { buffer: this.fwdTwShoupBuf } },
+        { binding: 6, resource: { buffer: bskShoupBuf } }
+      ]
+    });
+    const bgGenKskOut = dev.createBindGroup({
+      layout: this.genLweKskPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: genKskOutUniBuf } },
+        { binding: 1, resource: { buffer: sBrBuf } },
+        { binding: 2, resource: { buffer: sUserBuf } },
+        { binding: 3, resource: { buffer: pow4Buf } },
+        { binding: 4, resource: { buffer: kskOutABuf } },
+        { binding: 5, resource: { buffer: kskOutBBuf } }
+      ]
+    });
+    const bgGenKskIn = hasKskIn ? dev.createBindGroup({
+      layout: this.genLweKskPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: genKskInUniBuf } },
+        { binding: 1, resource: { buffer: sUserBuf } },
+        { binding: 2, resource: { buffer: sLweBuf } },
+        { binding: 3, resource: { buffer: pow4Buf } },
+        { binding: 4, resource: { buffer: kskInABuf } },
+        { binding: 5, resource: { buffer: kskInBBuf } }
+      ]
+    }) : null;
+
+    const enc = dev.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(this.genBskRgswPipeline);
+    pass.setBindGroup(0, bgGenBsk);
+    pass.dispatchWorkgroups(nLwe * gadgetDigits * 2);
+
+    pass.setPipeline(this.genLweKskPipeline);
+    pass.setBindGroup(0, bgGenKskOut);
+    pass.dispatchWorkgroups(nBr * BR_GADGET_DIGITS);
+
+    if (bgGenKskIn) {
+      pass.setBindGroup(0, bgGenKskIn);
+      pass.dispatchWorkgroups(nUser * BR_GADGET_DIGITS);
+    }
+    pass.end();
+    dev.queue.submit([enc.finish()]);
+    await dev.queue.onSubmittedWorkDone();
+
+    // Immediately destroy all temporary secret buffers from VRAM!
+    for (const b of [
+      sUserBuf, sBrBuf, sBrHatShoupBuf, sLweBuf, powBBuf, pow4Buf,
+      genBskUniBuf, genKskOutUniBuf, genKskInUniBuf
+    ]) b.destroy();
+
+    const stepUniBufs = Array.from({ length: nLwe }, () =>
+      dev.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    );
+    this._bskGpu = {
+      nLwe,
+      nUser,
+      gain,
+      gainShoup: computeShoup30Q(gain),
+      hasKskIn,
+      gadgetBits,
+      gadgetDigits,
+      bskShoupBuf,
+      kskInABuf,
+      kskInBBuf,
+      kskOutABuf,
+      kskOutBBuf,
+      testPolyBuf,
+      kskInUniBuf: dev.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      initUniBuf: dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      ksUniBuf: dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      stepUniBufs,
+      lastBatchConfigured: -1
+    };
+
+    const bskMeta = Object.freeze({
+      format: 'numerak-golden-he-bsk-gpu-v1',
+      nUser,
+      nBr,
+      nLwe,
+      maxDiffSub252,
+      gadgetBits,
+      gadgetDigits,
+      gain,
+      testPoly,
+      gpuResident: true
+    });
+    this._bskRef = bskMeta;
+    this._activeTestPolyRef = testPoly;
+    this._bgCache = null;
+
+    return {
+      bskMeta,
+      keygenGpuMs: performance.now() - t0
+    };
   }
 
   /**
@@ -2560,9 +3161,9 @@ export class GoldenBlindRotationWebGPU {
    * Matches CPU `heProgrammableBootstrapCPU` / `heGoldenSoftplusBlindRotate` 100% BIT-FOR-BIT!
    */
   async programmableBootstrapBatchGPU(lweInList, bsk = null, customTestPoly = null) {
-    if (bsk) this.uploadBootstrappingKey(bsk);
+    if (bsk && !bsk.gpuResident) this.uploadBootstrappingKey(bsk);
     const activeBsk = this._bskRef;
-    if (!activeBsk) throw new Error('Call uploadBootstrappingKey(bsk) or pass bsk');
+    if (!activeBsk) throw new Error('Call uploadBootstrappingKey(bsk) or generateBootstrappingKeyOnGPU(sk) first');
     this.uploadLutTestPoly(customTestPoly || activeBsk.testPoly);
 
     const B = lweInList.length;
@@ -2604,7 +3205,9 @@ export class GoldenBlindRotationWebGPU {
     }
 
     const outBytes = B * stride * 4;
-    const prepWgs = B * (bg.gadgetDigits << 1);
+    const stripsPerAb = (bg.gadgetDigits + 3) >>> 2;
+    const prepWgs = B * (stripsPerAb << 1);
+    const dotWgs = ((B + 3) >>> 2) << 1;
     const tGpu0 = performance.now();
     const enc = dev.createCommandEncoder();
     const pass = enc.beginComputePass();
@@ -2619,7 +3222,7 @@ export class GoldenBlindRotationWebGPU {
     pass.setBindGroup(0, cached.bgInit);
     pass.dispatchWorkgroups(B);
 
-    // 2. All nLwe Radix-4 Shoup30 Blind Rotation CMux steps inside ONE Metal command buffer!
+    // 2. All nLwe 4-Way Stripped 16 KiB L1-SRAM 2D-Strip Broadcast CMux steps in ONE Metal submit!
     for (let s = 0; s < nLwe; s++) {
       pass.setPipeline(this.prepFwdPipeline);
       pass.setBindGroup(0, cached.stepBGs[s].prep);
@@ -2627,7 +3230,7 @@ export class GoldenBlindRotationWebGPU {
 
       pass.setPipeline(this.dotInvAccumPipeline);
       pass.setBindGroup(0, cached.stepBGs[s].dotInv);
-      pass.dispatchWorkgroups(B * 2);
+      pass.dispatchWorkgroups(dotWgs);
     }
 
     // 3. Sample-Extract coeff 0 + LWE Key-Switch kskOut back to user key sk.s
