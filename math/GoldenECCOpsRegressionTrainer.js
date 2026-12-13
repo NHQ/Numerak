@@ -140,7 +140,8 @@ export function decodeSmoothQuantizedPolicy(uVec, bitScale, { mode = 'corridor',
 
     const baseWg = clamp(Math.round(sweet.workgroups * Math.pow(2, uWalkOff * 0.5)), 4, 64);
     const dpRef = Math.max(3, sweet.optimalDpBits - 1);
-    const dpBits = clamp(Math.round(dpRef + uDpOff), 2, 22);
+    const hitSafeDpFloor = bitScale > 128 ? Math.max(3, Math.floor(0.25 * effBits - 4.0)) : 2;
+    const dpBits = clamp(Math.round(dpRef + uDpOff), hitSafeDpFloor, 22);
     const towerRungs = effBits >= 50 ? 256 : 128;
     const stepsPerDispatch = effBits <= 50 ? 32 : 64;
 
@@ -570,7 +571,7 @@ export function buildZeroShotSnapFeatures(fieldBits, corridorWidthBits) {
       (cBits - 50.0) / 4.0,
       poly.d1LnFactorial_BaseHi - 3.0,
       10.0 * (poly.d2LnFactorial_Trigamma - 0.05),
-      limbCount - 2.0
+      Math.min(2.0, limbCount - 2.0)
     ]
   };
 }

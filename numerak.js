@@ -176,6 +176,7 @@ export {
 } from './math/GoldenFactorialTowerSmoothnessAnalyzer.js';
 export {
     GoldenSteepnessObservatory,
+    SECP256K1_PARAMS,
     computeBitScaleSmoothnessProfile,
     detectEisensteinGLV6,
     generateScaledMWNMontgomeryECCWGSL,
