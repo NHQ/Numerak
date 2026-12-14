@@ -77,8 +77,12 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
   const numTheoryJs = traceStaticImportGraph('distributions/number-theory.cpu.js');
   const cryptoBoot = traceStaticImportGraph('distributions/crypto-bootstrap.js');
   const cryptoBootJs = traceStaticImportGraph('distributions/crypto-bootstrap.cpu.js');
+  const cryptoMinJs = traceStaticImportGraph('distributions/crypto-minimal.cpu.js');
+  const cryptoMinGpu = traceStaticImportGraph('distributions/crypto-minimal.webgpu.js');
   const cryptoHe = traceStaticImportGraph('distributions/crypto-he.js');
   const cryptoHeJs = traceStaticImportGraph('distributions/crypto-he.cpu.js');
+  const fheMinJs = traceStaticImportGraph('distributions/fhe-minimal.cpu.js');
+  const fheMinGpu = traceStaticImportGraph('distributions/fhe-minimal.webgpu.js');
   const qcsp = traceStaticImportGraph('distributions/qcsp.js');
   const smt = traceStaticImportGraph('distributions/smt.js');
   const smtJs = traceStaticImportGraph('distributions/smt.cpu.js');
@@ -89,6 +93,8 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     `  [Footprint Audit] full=${fullGraph.fileCount} files (${fullGraph.totalKB} KB) | ` +
     `core-math/js=${coreJs.fileCount} files (${coreJs.totalKB} KB) | ` +
     `core-math/webgpu=${coreGpu.fileCount} files (${coreGpu.totalKB} KB) | ` +
+    `crypto-minimal/js=${cryptoMinJs.fileCount} file (${cryptoMinJs.totalKB} KB) | ` +
+    `fhe-minimal/js=${fheMinJs.fileCount} files (${fheMinJs.totalKB} KB) | ` +
     `number-theory=${numTheory.fileCount} files (${numTheory.totalKB} KB) | ` +
     `crypto-bootstrap=${cryptoBoot.fileCount} files (${cryptoBoot.totalKB} KB) | ` +
     `crypto-he=${cryptoHe.fileCount} files (${cryptoHe.totalKB} KB) | ` +
@@ -98,8 +104,17 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
     `ast-bridges=${astBridges.fileCount} files (${astBridges.totalKB} KB)`
   );
 
-  // 1. Zero deep_learning/* leakage in core-math, number-theory, crypto-bootstrap, crypto-he
-  for (const g of [coreHybrid, coreJs, coreGpu, numTheory, numTheoryJs, cryptoBoot, cryptoBootJs, cryptoHe, cryptoHeJs]) {
+  assert.equal(cryptoMinJs.fileCount, 2, 'crypto-minimal.cpu.js + GoldenRandom.js only');
+  assert.ok(cryptoMinJs.totalKB < 35, `crypto-minimal/js under 35 KB (got ${cryptoMinJs.totalKB} KB)`);
+  assert.equal(fheMinJs.fileCount, 3, 'fhe-minimal.cpu.js + GoldenRandom.js + GoldenFHEMinimal.js only');
+  assert.ok(fheMinJs.totalKB < 68, `fhe-minimal/js under 68 KB (got ${fheMinJs.totalKB} KB)`);
+
+  // 1. Zero deep_learning/* leakage in core-math, number-theory, crypto-bootstrap, crypto-he, minimal bootstraps
+  for (const g of [
+    coreHybrid, coreJs, coreGpu, numTheory, numTheoryJs,
+    cryptoBoot, cryptoBootJs, cryptoMinJs, cryptoMinGpu,
+    cryptoHe, cryptoHeJs, fheMinJs, fheMinGpu
+  ]) {
     const dlFiles = g.files.filter((f) => f.startsWith('deep_learning/'));
     assert.deepEqual(dlFiles, [], `${g.entry} must load zero deep_learning/* files`);
     const nodeBuiltins = g.externalSpecs.filter((s) => s.startsWith('node:'));

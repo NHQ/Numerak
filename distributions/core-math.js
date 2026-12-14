@@ -59,3 +59,4 @@ export * from '../engine/processes/SRSZKoggeStoneProcess.js';
 export * from '../engine/processes/GoldenGloatProcess.js';
 export * from '../engine/processes/GoldenFibonacciEntropyDecodeProcess.js';
 export * from '../engine/LucasDyadicTowerAndSRM.js';
+export * from '../engine/GoldenCoreRns7.js';

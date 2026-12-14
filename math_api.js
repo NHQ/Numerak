@@ -2885,6 +2885,18 @@ export class IntTensor extends BaseTensor {
         return new IntTensor(this.api, this.api.builder.div(this.ref, otherTensor.ref, this.size), this.shape);
     }
 
+    modMul(other, modulus) {
+        const otherTensor = other instanceof BaseTensor ? other : this.api.int(other);
+        const modTensor = modulus instanceof BaseTensor ? modulus : this.api.int(modulus);
+        return new IntTensor(this.api, this.api.builder.modMultiply(this.ref, otherTensor.ref, modTensor.ref), this.shape);
+    }
+
+    modExp(exponent, modulus) {
+        const expTensor = exponent instanceof BaseTensor ? exponent : this.api.int(exponent);
+        const modTensor = modulus instanceof BaseTensor ? modulus : this.api.int(modulus);
+        return new IntTensor(this.api, this.api.builder.modExp(this.ref, expTensor.ref, modTensor.ref), this.shape);
+    }
+
     lucasMultiply(other, options = {}) {
         return this.api.pbaGoldenMul(this, other, options);
     }
