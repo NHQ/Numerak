@@ -119,6 +119,7 @@ export default defineConfig({
         text: 'Backend SDK',
         items: [
           { text: 'Overview & SDK', link: '/backend/' },
+          { text: 'Hardware Intent DSL & SMT', link: '/backend/smt' },
           { text: 'Stack Failure Modes', link: '/backend/failure-modes' },
           { text: '5% Bottlenecks', link: '/backend/bottlenecks' }
         ]
