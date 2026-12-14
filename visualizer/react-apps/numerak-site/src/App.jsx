@@ -196,6 +196,12 @@ export default function App({ initialPage = 'overview' }) {
                 Overview
               </a>
               <a
+                href="/backend/smt"
+                className="nmk-page-btn"
+              >
+                SMT &amp; Hardware DSL
+              </a>
+              <a
                 href={buildPageHref('failures')}
                 className="nmk-page-btn"
                 aria-current={activePage === 'failures' ? 'page' : undefined}
