@@ -429,6 +429,8 @@ export * from './deep_learning/GoldenSmtOptimizationUpgrades.js';
 export * from './deep_learning/GoldenCircuitDiffusionEngine.js';
 export * from './deep_learning/GoldenHardwareIntentDSL.js';
 export * from './deep_learning/GoldenCryptoMetaScaledSmtFoldIn.js';
+export * from './deep_learning/GoldenTiledEnergyManifoldStack.js';
+export * from './deep_learning/GoldenEnergyBasedTiledTransformerWebGPU.js';
 
 processRegistry.register('PbaZeckendorfLookaheadProcess', PbaZeckendorfLookaheadProcess);
 processRegistry.register('lucas_multiply_pipeline', LucasMultiplyPipelineProcess);
