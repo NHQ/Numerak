@@ -98,7 +98,7 @@ export class NumerakEngineV2 {
                 // For batch sizes > 1, scatter each job's input into its exact TOTAL_HEAP_PER_JOB partition
                 const elementsPerJob = dataBuffer.length / batch_size;
                 for (let j = 0; j < batch_size; j++) {
-                    const jobData = dataBuffer.slice(j * elementsPerJob, (j + 1) * elementsPerJob);
+                    const jobData = dataBuffer.subarray(j * elementsPerJob, (j + 1) * elementsPerJob);
                     const byteOffset = (j * totalHeapPerJob + heap_info.heap_index * limbCount) * 4;
                     device.queue.writeBuffer(heapBuffer, byteOffset, jobData);
                 }
@@ -379,12 +379,25 @@ export class NumerakEngineV2 {
                     entries: bindGroupEntries,
                 });
 
+                const activeReadbackWords = Math.max(
+                    1,
+                    (batch_size - 1) * totalHeapPerJob + Math.max(1, compiled.heap_gen_id) * this.compiler.options.limbCount
+                );
+                const readbackByteSize = activeReadbackWords * 4;
+                const readbackBuffer = device.createBuffer({
+                    size: readbackByteSize,
+                    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+                });
+
                 cached = {
                     compiled,
                     baseCompiled: compiled,
                     wasStreamed: false,
                     heapBuffer,
                     scratchBuffer,
+                    readbackBuffer,
+                    readbackByteSize,
+                    readbackBusy: false,
                     bindGroup,
                     instructionBuffer,
                     instructionBufferSize,
@@ -435,28 +448,53 @@ export class NumerakEngineV2 {
 
             this._writeInputsToHeap(heapBuffer, heap_map, inputs, batch_size, totalHeapPerJob);
 
+            const limbCount = this.compiler.options.limbCount;
+            const fpBits = this.compiler.options.fpBits;
+            const activeWords = Math.max(
+                1,
+                (batch_size - 1) * totalHeapPerJob + Math.max(1, compiled.heap_gen_id) * limbCount
+            );
+            const copyBytes = Math.min(heapBuffer.size, activeWords * 4);
+
             const commandEncoder = device.createCommandEncoder();
             const pass = commandEncoder.beginComputePass();
             pass.setPipeline(megakernelPipeline);
             pass.setBindGroup(0, bindGroup);
             pass.dispatchWorkgroups(batch_size);
             pass.end();
-            device.queue.submit([commandEncoder.finish()]);
-            await device.queue.onSubmittedWorkDone();
 
             if (!do_readback) {
+                device.queue.submit([commandEncoder.finish()]);
+                await device.queue.onSubmittedWorkDone();
                 this.emit(job_id, null, { status: 'dispatched' });
                 return;
             }
 
-            const result_buffer = heapBuffer;
+            // Single-submit fused active-heap readback using pooled staging buffer (skips SCRATCH_VAR_COUNT tail)
+            let usePooled = Boolean(cached.readbackBuffer && !cached.readbackBusy && copyBytes <= cached.readbackByteSize);
+            let stagingBuf = usePooled
+                ? cached.readbackBuffer
+                : device.createBuffer({ size: copyBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            if (usePooled) cached.readbackBusy = true;
+
+            commandEncoder.copyBufferToBuffer(heapBuffer, 0, stagingBuf, 0, copyBytes);
+            device.queue.submit([commandEncoder.finish()]);
+
+            let full_heap_array;
+            try {
+                await stagingBuf.mapAsync(GPUMapMode.READ, 0, copyBytes);
+                const mappedCopy = stagingBuf.getMappedRange(0, copyBytes).slice(0);
+                stagingBuf.unmap();
+                full_heap_array = new Uint32Array(mappedCopy);
+            } finally {
+                if (usePooled) {
+                    cached.readbackBusy = false;
+                } else {
+                    stagingBuf.destroy();
+                }
+            }
+
             const results = [];
-            
-            // Read back the entire HEAP once
-            const full_heap_array = await this.runtime.readback(result_buffer, Uint32Array);
-            
-            const limbCount = this.compiler.options.limbCount;
-            const fpBits = this.compiler.options.fpBits;
             const TOTAL_HEAP_PER_JOB = totalHeapPerJob;
             const finalSize = final_output_var ? (final_output_var.size || 1) : 1;
             for (let i = 0; i < batch_size; i++) {
