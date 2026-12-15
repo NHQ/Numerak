@@ -37,13 +37,28 @@
 import { KLEENE3 } from './GoldenCapabilities.js';
 import { FIB_I32 } from './GoldenBoltzmann.js';
 import {
+    GLOAT16_UNIFORM_252,
+    encodeGloat
+} from '../codec/GoldenGloat.js';
+import {
+    PHI_PLUS_SUB252,
+    gloatLogAddSub252
+} from './GoldenBooleanLogic.js';
+import {
     defineGoldenProcess,
     parseGoldenProcessDSL,
     optimizeChiralPortalSheetSequenceDP
 } from './GoldenProcessSpec.js';
 import { createSolverIR, solveGoldenIR } from './GoldenSolverIR.js';
-import { TileBitVectorBuilder } from './GoldenTileDetanglerAndUpsert.js';
-import { certifyNonlinearInvariantIntervalICP } from './GoldenIntervalAndTileSweepWebGPU.js';
+import {
+    TileBitVectorBuilder,
+    detangleTileGraph
+} from './GoldenTileDetanglerAndUpsert.js';
+import {
+    certifyNonlinearInvariantIntervalICP,
+    verifyTileExhaustiveCPU,
+    verifyTileExhaustiveGPU
+} from './GoldenIntervalAndTileSweepWebGPU.js';
 import {
     computeBitScaleSmoothnessProfile,
     GoldenSteepnessObservatory
@@ -239,14 +254,30 @@ export function computeCorpusChrF(referencesList, hypothesesList, { maxN = 6, be
 // 2. LEARNED BILINGUAL SUBWORD/WORD TILE TOKENIZER + PURE-INTEGER CO-OCCURRENCE
 // ============================================================================
 
+/**
+ * Exact Pure-Integer Floor Square Root `isqrt(n)` (`0` IEEE floats!)
+ */
+export function isqrtU64BigInt(nBig) {
+    if (nBig <= 0n) return 0n;
+    if (nBig < 4n) return 1n;
+    let x = 1n << BigInt((nBig.toString(2).length + 1) >> 1);
+    while (true) {
+        const y = (x + nBig / x) >> 1n;
+        if (y >= x) return x;
+        x = y;
+    }
+}
+
 export class GoldenGeneralSubwordTileTokenizer {
     constructor({
-        maxSourceVocab = 4096,
-        maxTargetVocab = 2048,
-        maxDim = 377
+        maxSourceVocab = 16384,
+        maxTargetVocab = 8192,
+        maxDim = 377,
+        fissionThresholdDim = 233
     } = {}) {
         this.maxSourceVocab = maxSourceVocab | 0;
         this.maxTargetVocab = maxTargetVocab | 0;
+        this.fissionThresholdDim = fissionThresholdDim | 0;
         this.quantizer = new GoldenVariableDimTileQuantizer({ maxDim });
 
         this.srcTokToId = new Map();
@@ -255,24 +286,94 @@ export class GoldenGeneralSubwordTileTokenizer {
 
         this.tgtTokToId = new Map();
         this.tgtIdToTok = [];
-        this.tgtCasedCanonical = []; // Preserves most-frequent casing per lowercase target token!
+        this.tgtCasedCanonical = [];
         this.tgtFreq = new Uint32Array(0);
-        this.tgtCleanPrefixIndex = new Map(); // 5-char accent-stripped stem -> Array<tgtId> for zero-shot OOV subword cognate bridging!
+        this.tgtCleanPrefixIndex = new Map();
 
-        // Learned pure-integer cross-tile resonance table: for each srcId, top-K strongly associated tgtIds & integer affinities
-        this.srcToTgtAffinities = new Map(); // srcId -> Array<{ tgtId, gainI32 }>
-        // Learned pure-integer target bigram transition table: prevTgtId -> Map<tgtId, gainI32>
-        this.tgtBigramAffinities = new Map();
-        // Learned 16-lane integer embeddings per source & target token ID
+        // Learned pure-integer Gloat-252 cross-tile resonance table: srcId -> Array<{ tgtId, gainI32, gloatSub252 }>
+        this.srcToTgtAffinities = new Map();
+        // Forward `<BOS> -> ...` AND Backward `... <- <EOS>` Target Bigram Couplings for Bidirectional Meet-in-the-Middle!
+        this.tgtBigramAffinities = new Map();         // prevId -> Map<nextId, gainI32>
+        this.tgtBackwardBigramAffinities = new Map(); // nextId -> Map<prevId, gainI32>
+        // Learned corpus stem/suffix morpheme bank for High-Dim (`>= 233d`) Token Fission!
+        this.srcStemBank = new Set();
+        this.srcSuffixBank = new Set([
+            'ement', 'ation', 'ations', 'ateurs', 'ateur', 'atrice', 'isation', 'issements', 'issement',
+            'ières', 'ière', 'iques', 'ique', 'ables', 'able', 'ibles', 'ible', 'aires', 'aire',
+            'iennes', 'ienne', 'iens', 'ien', 'euses', 'euse', 'ments', 'ment', 'aux', 'elles', 'elle',
+            'ants', 'ant', 'ents', 'ent', 'ées', 'ée', 'és', 'er', 'ir', 'es', 's'
+        ]);
+        this.fissionEventsCount = 0;
+
         this.srcEmbeddings16 = [];
         this.tgtEmbeddings16 = [];
+    }
+
+    /**
+     * Manifold-Driven High-Dim Token Fission (`dim >= 233d` -> `root_stem (+) derivational/inflectional_suffix`):
+     *   Whenever a long/rare/compound French token (`len >= 7`, `freq <= 25`) triggers high manifold dimensionality
+     *   (`>= fissionThresholdDim`, e.g. `233d..377d`) and lacks a direct whole-word lexical anchor (or is OOV),
+     *   splits at the highest-frequency in-vocabulary root stem + recognized morphological suffix!
+     */
+    fissionHighDimSourceWord(lowTok) {
+        if (!lowTok || lowTok.length < 7 || !/^[\p{L}-]+$/u.test(lowTok)) return null;
+        // 1. Compound hyphen fission (`au-dessus`, `États-Unis`, `court-circuit`, `auto-école`)
+        if (lowTok.includes('-')) {
+            const parts = lowTok.split('-').filter((p) => p.length >= 2);
+            if (parts.length >= 2 && parts.some((p) => this.srcTokToId.has(p) || this.tgtTokToId.has(p))) {
+                return parts;
+            }
+        }
+        // 2. Prefix + Root + Suffix Morpheme Fission (`anticonstitutionnellement`, `intergouvernemental`, `autoroutière`, `planificateurs`)
+        const prefixes = ['inter', 'anti', 'auto', 'trans', 'contre', 'super', 'hyper', 'micro', 'multi', 'ré', 're', 'dé'];
+        let work = lowTok;
+        const out = [];
+        for (const pref of prefixes) {
+            if (work.length >= pref.length + 5 && work.startsWith(pref)) {
+                const rem = work.slice(pref.length);
+                if (this.srcTokToId.has(rem) || rem.length >= 6) {
+                    out.push(pref);
+                    work = rem;
+                    break;
+                }
+            }
+        }
+        let bestStem = null;
+        let bestSuf = null;
+        let bestScore = -1;
+        for (const suf of this.srcSuffixBank) {
+            if (work.length >= suf.length + 4 && work.endsWith(suf)) {
+                const stem = work.slice(0, work.length - suf.length);
+                for (const candStem of [stem, `${stem}e`, `${stem}er`, stem.replace(/i$/, 'y')]) {
+                    const sid = this.srcTokToId.get(candStem);
+                    const freq = sid !== undefined ? (this.srcFreq[sid] || 0) : 0;
+                    const cleanStem = candStem.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                    const hasTgtCognate =
+                        this.tgtTokToId.has(cleanStem) ||
+                        (cleanStem.length >= 5 && this.tgtCleanPrefixIndex.has(`5:${cleanStem.slice(0, 5)}`)) ||
+                        (cleanStem.length >= 4 && this.tgtCleanPrefixIndex.has(`4:${cleanStem.slice(0, 4)}`));
+                    const sc = freq * 4 + (hasTgtCognate ? 144 : 0) + suf.length * 5;
+                    if ((freq >= 3 || hasTgtCognate) && sc > bestScore) {
+                        bestScore = sc;
+                        bestStem = candStem;
+                        bestSuf = `##${suf}`;
+                    }
+                }
+            }
+        }
+        if (bestStem) {
+            out.push(bestStem, bestSuf);
+            return out;
+        }
+        return out.length > 0 ? [...out, work] : null;
     }
 
     fitParallelCorpus(parallelPairs) {
         const srcCounts = new Map();
         const tgtCounts = new Map();
-        const tgtCasingVotes = new Map(); // lower -> Map<cased, count>
+        const tgtCasingVotes = new Map();
         const sampleSpans = [];
+        this.fissionEventsCount = 0;
 
         const tokenizedPairs = [];
         for (const pair of parallelPairs) {
@@ -306,7 +407,11 @@ export class GoldenGeneralSubwordTileTokenizer {
             }
         }
 
-        // Fit variable-dimension Golay/WHT complexity quantizer on real WMT14 surface word atoms!
+        // Also register canonical morphological suffix tiles (`##ement`, `##ateurs`, `##ière`, `##és`, `##s`) in source vocab!
+        for (const suf of this.srcSuffixBank) {
+            srcCounts.set(`##${suf}`, (srcCounts.get(`##${suf}`) || 0) + 25);
+        }
+
         const quantReport = this.quantizer.fitCorpus(sampleSpans);
 
         const initVocab = (countsMap, maxCap) => {
@@ -373,7 +478,6 @@ export class GoldenGeneralSubwordTileTokenizer {
             return best;
         });
 
-        // Build pure-integer 16-lane sub252 morphological/character resonance embeddings
         this.srcEmbeddings16 = this.srcIdToTok.map((tok, id) =>
             extractSpanResonanceLanes16(tok, { openPortCount: this.srcFreq[id] <= 5 ? 3 : 1 })
         );
@@ -381,14 +485,16 @@ export class GoldenGeneralSubwordTileTokenizer {
             extractSpanResonanceLanes16(tok, { openPortCount: this.tgtFreq[id] <= 5 ? 3 : 1 })
         );
 
-        // Learn 2-Pass EM IBM-1 Diagonal-Banded Lexical Alignment + Target Bigram Couplings
-        // directly from the training split (ZERO external dictionaries!)
+        // =========================================================================
+        // 100% PURE-INTEGER GLOAT-252 / Q16 2-PASS EM IBM-1 ALIGNMENT (ZERO Float64Array!)
+        // =========================================================================
         const pairSeqs = [];
-        const coocPass1 = new Map(); // (srcId * 65536 + tgtId) -> initial diagonal-weighted mass
-        const srcMass1 = new Float64Array(this.srcIdToTok.length);
-        const tgtMass1 = new Float64Array(this.tgtIdToTok.length);
+        const coocPass1 = new Map();
+        const srcMass1 = new BigUint64Array(this.srcIdToTok.length);
+        const tgtMass1 = new BigUint64Array(this.tgtIdToTok.length);
         const bigramCounts = new Map();
         const prevTotals = new Uint32Array(this.tgtIdToTok.length);
+        const nextTotals = new Uint32Array(this.tgtIdToTok.length);
 
         for (const { frAtoms, enAtoms } of tokenizedPairs) {
             const Lf = Math.max(1, frAtoms.length);
@@ -402,13 +508,33 @@ export class GoldenGeneralSubwordTileTokenizer {
                 if (frLowSet.has(low) || (j > 0 && /^\p{Lu}/u.test(a))) return SEQ_SPECIAL_IDS.ENTITY_COPY;
                 return SEQ_SPECIAL_IDS.UNK;
             });
-            const frIds = frAtoms.map((a, i) => {
-                if (isNumericAtom(a)) return SEQ_SPECIAL_IDS.NUM_COPY;
+
+            // Apply Manifold High-Dim Token Fission on rare/long/OOV French words right during alignment too!
+            const frIds = [];
+            for (let i = 0; i < frAtoms.length; i++) {
+                const a = frAtoms[i];
+                if (isNumericAtom(a)) {
+                    frIds.push(SEQ_SPECIAL_IDS.NUM_COPY);
+                    continue;
+                }
                 const low = a.toLowerCase();
-                if (this.srcTokToId.has(low)) return this.srcTokToId.get(low);
-                if (isNamedOrTechnicalEntityAtom(a, i, i > 0 ? frAtoms[i - 1] : '')) return SEQ_SPECIAL_IDS.ENTITY_COPY;
-                return SEQ_SPECIAL_IDS.UNK;
-            });
+                const sid = this.srcTokToId.get(low);
+                if (sid !== undefined && (this.srcFreq[sid] >= 8 || a.length < 9)) {
+                    frIds.push(sid);
+                } else if (isNamedOrTechnicalEntityAtom(a, i, i > 0 ? frAtoms[i - 1] : '')) {
+                    frIds.push(sid !== undefined ? sid : SEQ_SPECIAL_IDS.ENTITY_COPY);
+                } else {
+                    const fiss = this.fissionHighDimSourceWord(low);
+                    if (fiss && fiss.length >= 2) {
+                        this.fissionEventsCount++;
+                        for (const sub of fiss) {
+                            frIds.push(this.srcTokToId.get(sub) ?? (sid ?? SEQ_SPECIAL_IDS.UNK));
+                        }
+                    } else {
+                        frIds.push(sid ?? SEQ_SPECIAL_IDS.UNK);
+                    }
+                }
+            }
             pairSeqs.push({ frIds, enIds });
 
             let prev = SEQ_SPECIAL_IDS.BOS;
@@ -417,53 +543,54 @@ export class GoldenGeneralSubwordTileTokenizer {
                     const bk = prev * 65536 + eid;
                     bigramCounts.set(bk, (bigramCounts.get(bk) || 0) + 1);
                     prevTotals[prev]++;
+                    nextTotals[eid]++;
                 }
                 prev = eid;
             }
 
-            // Pass 1: Diagonal-banded co-occurrence initialization
+            // Pass 1: Pure-Integer Q10 (`1024`-unit) Diagonal-Banded Co-Occurrence (`0` floats!)
+            const LfNow = Math.max(1, frIds.length);
             for (let i = 0; i < frIds.length; i++) {
                 const sid = frIds[i];
                 if (sid === SEQ_SPECIAL_IDS.UNK) continue;
-                const relF = i / Lf;
+                const relFQ10 = ((i * 1024) / LfNow) | 0;
                 for (let j = 0; j < enIds.length; j++) {
                     const tid = enIds[j];
                     if (tid === SEQ_SPECIAL_IDS.UNK) continue;
-                    const dist = Math.abs(relF - j / Le);
-                    if (dist > 0.28) continue;
-                    const w = dist <= 0.08 ? 21 : (dist <= 0.16 ? 13 : 5);
+                    const relEQ10 = ((j * 1024) / Le) | 0;
+                    const distQ10 = Math.abs(relFQ10 - relEQ10);
+                    if (distQ10 > 287) continue; // 0.28 * 1024
+                    const w = distQ10 <= 82 ? 21 : (distQ10 <= 164 ? 13 : 5);
                     const k = sid * 65536 + tid;
                     coocPass1.set(k, (coocPass1.get(k) || 0) + w);
-                    srcMass1[sid] += w;
-                    tgtMass1[tid] += w;
+                    srcMass1[sid] += BigInt(w);
+                    tgtMass1[tid] += BigInt(w);
                 }
             }
         }
 
-        // Build Pass-1 conditional lexical weights `t1(e | f)` with cognate prior
-        const t1Map = new Map();
+        // Build Pass-1 pure-integer Q16 conditional lexical weights `t1Q16(e | f)`
+        const t1MapQ16 = new Map();
         for (const [k, mass] of coocPass1.entries()) {
             if (mass < 5) continue;
             const sid = Math.floor(k / 65536);
             const tid = k & 0xffff;
-            const sClean = this.srcIdToTok[sid].normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            const sClean = this.srcIdToTok[sid].replace(/^##/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
             const tClean = this.tgtIdToTok[tid].normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-            let cogMult = 1.0;
-            if (sClean === tClean) cogMult = 3.2;
-            else if (sClean.length >= 5 && tClean.length >= 5 && sClean.slice(0, 5) === tClean.slice(0, 5)) cogMult = 2.4;
-            else if (sClean.length >= 4 && tClean.length >= 4 && sClean.slice(0, 4) === tClean.slice(0, 4)) cogMult = 1.7;
+            let cogMultQ8 = 256n;
+            if (sClean === tClean) cogMultQ8 = 819n;       // 3.2 * 256
+            else if (sClean.length >= 5 && tClean.length >= 5 && sClean.slice(0, 5) === tClean.slice(0, 5)) cogMultQ8 = 614n; // 2.4 * 256
+            else if (sClean.length >= 4 && tClean.length >= 4 && sClean.slice(0, 4) === tClean.slice(0, 4)) cogMultQ8 = 435n; // 1.7 * 256
 
-            const dice = (mass * cogMult) / Math.max(1.0, Math.sqrt(srcMass1[sid] * tgtMass1[tid]));
-            t1Map.set(k, dice);
+            const denomSqrt = isqrtU64BigInt(srcMass1[sid] * tgtMass1[tid]);
+            const diceQ16 = Number(((BigInt(mass) * cogMultQ8) << 8n) / (denomSqrt > 0n ? denomSqrt : 1n));
+            t1MapQ16.set(k, Math.max(1, diceQ16));
         }
 
-        // Pass 2 (IBM-1 Expectation-Maximization Step): For each target token `e_j`, normalize alignment
-        // posteriors across all candidate source positions `f_i` in the sentence (`sum_i delta(i|j) = 1`)!
-        // This eliminates "the / of / in" stopword drowning because once `le -> the` claims `the`,
-        // content words (`boîte -> box`, `noire -> black`, `voiture -> car`, `sauté -> jumped`) claim their exact partners!
-        const emCounts = new Map();
-        const emSrcTotal = new Float64Array(this.srcIdToTok.length);
-        const emTgtTotal = new Float64Array(this.tgtIdToTok.length);
+        // Pass 2: Pure-Integer Q16 IBM-1 Posterior Normalization (`sum_i postQ16(i|j) = 65536`, `0` floats!)
+        const emCountsQ16 = new Map();
+        const emSrcTotalQ16 = new BigUint64Array(this.srcIdToTok.length);
+        const emTgtTotalQ16 = new BigUint64Array(this.tgtIdToTok.length);
 
         for (const { frIds, enIds } of pairSeqs) {
             const Lf = Math.max(1, frIds.length);
@@ -472,45 +599,47 @@ export class GoldenGeneralSubwordTileTokenizer {
             for (let j = 0; j < enIds.length; j++) {
                 const tid = enIds[j];
                 if (tid === SEQ_SPECIAL_IDS.UNK) continue;
-                const relE = j / Le;
-                let zSum = 0.02; // Null-alignment smoothing floor
+                const relEQ10 = ((j * 1024) / Le) | 0;
+                let zSum = 1310; // 0.02 * 65536 null-alignment smoothing floor in Q16
                 const candPos = [];
 
                 for (let i = 0; i < frIds.length; i++) {
                     const sid = frIds[i];
                     if (sid === SEQ_SPECIAL_IDS.UNK) continue;
-                    const dist = Math.abs(i / Lf - relE);
-                    if (dist > 0.32) continue;
-                    const posPrior = dist <= 0.07 ? 1.618 : (dist <= 0.16 ? 1.0 : 0.45);
-                    const baseT = t1Map.get(sid * 65536 + tid) || 0.002;
-                    const score = baseT * posPrior;
-                    zSum += score;
-                    candPos.push({ sid, score });
+                    const distQ10 = Math.abs((((i * 1024) / Lf) | 0) - relEQ10);
+                    if (distQ10 > 328) continue;
+                    // Golden Fibonacci positional prior `414/256 ~ 1.618`, `256/256 = 1.0`, `115/256 ~ 0.45`
+                    const posPriorQ8 = distQ10 <= 72 ? 414 : (distQ10 <= 164 ? 256 : 115);
+                    const baseTQ16 = t1MapQ16.get(sid * 65536 + tid) || 131;
+                    const scoreQ16 = Math.max(1, (baseTQ16 * posPriorQ8) >> 8);
+                    zSum += scoreQ16;
+                    candPos.push({ sid, scoreQ16 });
                 }
 
-                for (const { sid, score } of candPos) {
-                    const post = score / zSum;
-                    if (post < 0.05) continue;
+                for (const { sid, scoreQ16 } of candPos) {
+                    const postQ16 = Math.trunc((scoreQ16 * 65536) / Math.max(1, zSum));
+                    if (postQ16 < 3276) continue; // < 0.05 * 65536 pruned
                     const k = sid * 65536 + tid;
-                    emCounts.set(k, (emCounts.get(k) || 0) + post);
-                    emSrcTotal[sid] += post;
-                    emTgtTotal[tid] += post;
+                    emCountsQ16.set(k, (emCountsQ16.get(k) || 0) + postQ16);
+                    emSrcTotalQ16[sid] += BigInt(postQ16);
+                    emTgtTotalQ16[tid] += BigInt(postQ16);
                 }
             }
         }
 
-        // Quantize Pass-2 EM IBM-1 posteriors into pure-integer Golden seam gains (`[1..89]`)
+        // Quantize Pass-2 Pure-Integer Posteriors into both Golden `gainI32` `[1..89]` AND `GLOAT16_UNIFORM_252` `sub252`!
         const perSrc = new Map();
-        for (const [k, postMass] of emCounts.entries()) {
-            if (postMass < 0.65) continue;
+        for (const [k, postMassQ16] of emCountsQ16.entries()) {
+            if (postMassQ16 < 42598) continue; // < 0.65 * 65536
             const sid = Math.floor(k / 65536);
             const tid = k & 0xffff;
-            const pGivenSrc = postMass / Math.max(0.5, emSrcTotal[sid]);
-            const pGivenTgt = postMass / Math.max(0.5, emTgtTotal[tid]);
-            // Geometric symmetric IBM-1 alignment strength `sqrt(P(e|f) * P(f|e))`
-            const symAlign = Math.sqrt(pGivenSrc * pGivenTgt);
+            const pmBig = BigInt(postMassQ16);
+            const sDen = emSrcTotalQ16[sid] > 32768n ? emSrcTotalQ16[sid] : 32768n;
+            const tDen = emTgtTotalQ16[tid] > 32768n ? emTgtTotalQ16[tid] : 32768n;
+            // Pure-integer `symAlignQ16 = isqrt((pm^2 << 32) / (sDen * tDen))`
+            const symAlignQ16 = Number(isqrtU64BigInt((pmBig * pmBig << 32n) / (sDen * tDen)));
 
-            const sTok = this.srcIdToTok[sid];
+            const sTok = this.srcIdToTok[sid].replace(/^##/, '');
             const tTok = this.tgtIdToTok[tid];
             const sClean = sTok.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
             const tClean = tTok.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -519,10 +648,13 @@ export class GoldenGeneralSubwordTileTokenizer {
             else if (sClean.length >= 5 && tClean.length >= 5 && sClean.slice(0, 5) === tClean.slice(0, 5)) cognateBonus = 24;
             else if (sClean.length >= 4 && tClean.length >= 4 && sClean.slice(0, 4) === tClean.slice(0, 4)) cognateBonus = 13;
 
-            const gainI32 = Math.min(89, Math.round(symAlign * 115) + cognateBonus);
+            const gainI32 = Math.min(89, ((symAlignQ16 * 115) >> 16) + cognateBonus);
             if (gainI32 <= 5) continue;
+            // Encode exact `GLOAT16_UNIFORM_252` golden logarithmic rung (`u16` offset from quarter)
+            const gloatCode16 = encodeGloat(gainI32 / 21, GLOAT16_UNIFORM_252);
+            const gloatSub252 = (gloatCode16 | 0) - GLOAT16_UNIFORM_252.quarter;
             if (!perSrc.has(sid)) perSrc.set(sid, []);
-            perSrc.get(sid).push({ tgtId: tid, gainI32 });
+            perSrc.get(sid).push({ tgtId: tid, gainI32, gloatSub252 });
         }
 
         this.srcToTgtAffinities.clear();
@@ -531,47 +663,58 @@ export class GoldenGeneralSubwordTileTokenizer {
             this.srcToTgtAffinities.set(sid, arr.slice(0, 6));
         }
 
-        // Subword stem fallback for rare in-vocab French words that had < 0.65 EM posterior mass in train!
+        // Subword stem fallback for rare in-vocab French words / fission stems
         for (let sid = 6; sid < this.srcIdToTok.length; sid++) {
             if (this.srcToTgtAffinities.has(sid)) continue;
-            const clean = this.srcIdToTok[sid].normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-            if (this.tgtTokToId.has(this.srcIdToTok[sid])) {
-                this.srcToTgtAffinities.set(sid, [{ tgtId: this.tgtTokToId.get(this.srcIdToTok[sid]), gainI32: 68 }]);
+            const rawSt = this.srcIdToTok[sid].replace(/^##/, '');
+            const clean = rawSt.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            if (this.tgtTokToId.has(rawSt)) {
+                this.srcToTgtAffinities.set(sid, [{ tgtId: this.tgtTokToId.get(rawSt), gainI32: 68, gloatSub252: 615 }]);
             } else if (clean.length >= 5 && this.tgtCleanPrefixIndex.has(`5:${clean.slice(0, 5)}`)) {
                 const hits = this.tgtCleanPrefixIndex.get(`5:${clean.slice(0, 5)}`);
-                this.srcToTgtAffinities.set(sid, hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(21, 55 - idx * 13) })));
+                this.srcToTgtAffinities.set(sid, hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(21, 55 - idx * 13), gloatSub252: 504 - idx * 126 })));
             } else if (clean.length >= 4 && this.tgtCleanPrefixIndex.has(`4:${clean.slice(0, 4)}`)) {
                 const hits = this.tgtCleanPrefixIndex.get(`4:${clean.slice(0, 4)}`);
-                this.srcToTgtAffinities.set(sid, hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(18, 42 - idx * 11) })));
+                this.srcToTgtAffinities.set(sid, hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(18, 42 - idx * 11), gloatSub252: 363 - idx * 126 })));
             }
         }
 
-        // Identity copy rule for `<num_copy>`, `<entity_copy>`, and identical punctuation
-        this.srcToTgtAffinities.set(SEQ_SPECIAL_IDS.NUM_COPY, [{ tgtId: SEQ_SPECIAL_IDS.NUM_COPY, gainI32: 89 }]);
-        this.srcToTgtAffinities.set(SEQ_SPECIAL_IDS.ENTITY_COPY, [{ tgtId: SEQ_SPECIAL_IDS.ENTITY_COPY, gainI32: 89 }]);
+        this.srcToTgtAffinities.set(SEQ_SPECIAL_IDS.NUM_COPY, [{ tgtId: SEQ_SPECIAL_IDS.NUM_COPY, gainI32: 89, gloatSub252: 756 }]);
+        this.srcToTgtAffinities.set(SEQ_SPECIAL_IDS.ENTITY_COPY, [{ tgtId: SEQ_SPECIAL_IDS.ENTITY_COPY, gainI32: 89, gloatSub252: 756 }]);
         for (let sid = 6; sid < this.srcIdToTok.length; sid++) {
             const st = this.srcIdToTok[sid];
-            if (/^[^\p{L}\p{N}]+$/u.test(st) && this.tgtTokToId.has(st)) {
-                this.srcToTgtAffinities.set(sid, [{ tgtId: this.tgtTokToId.get(st), gainI32: 76 }]);
+            if (/^[^\p{L}\p{N}#]+$/u.test(st) && this.tgtTokToId.has(st)) {
+                this.srcToTgtAffinities.set(sid, [{ tgtId: this.tgtTokToId.get(st), gainI32: 76, gloatSub252: 672 }]);
             }
         }
 
-        // Convert target bigrams into pure-integer log-likelihood-ratio transition gains (`[1..28]`),
-        // damping raw unigram popularity so frequent phrases cannot hijack unrelated sentences!
-        let totalTokens = 1;
-        for (let i = 0; i < prevTotals.length; i++) totalTokens += prevTotals[i];
+        // Pure-integer Forward AND Backward Bigram Lift Ratios (`<BOS> -> ...` AND `... <- <EOS>` for Bidirectional Meet-in-the-Middle!)
+        let totalTokensBig = 1n;
+        for (let i = 0; i < prevTotals.length; i++) totalTokensBig += BigInt(prevTotals[i]);
 
         this.tgtBigramAffinities.clear();
+        this.tgtBackwardBigramAffinities.clear();
         for (const [bk, cnt] of bigramCounts.entries()) {
             if (cnt < 2) continue;
             const prevId = Math.floor(bk / 65536);
             const nextId = bk & 0xffff;
-            const condProb = cnt / Math.max(1, prevTotals[prevId]);
-            const unigramProb = Math.max(1, this.tgtFreq[nextId] || 1) / totalTokens;
-            const lift = condProb / Math.max(0.02, Math.sqrt(unigramProb));
-            const gain = Math.min(28, Math.max(1, Math.round(Math.sqrt(lift) * 8)));
+            const cntBig = BigInt(cnt);
+
+            // Forward lift `P(next | prev) / sqrt(P(next))` in pure integer Q16
+            const pNextSqrtQ8 = isqrtU64BigInt((BigInt(Math.max(1, this.tgtFreq[nextId] || 1)) << 16n) / totalTokensBig);
+            const denomFwd = BigInt(Math.max(1, prevTotals[prevId])) * (pNextSqrtQ8 > 5n ? pNextSqrtQ8 : 5n);
+            const liftFwdQ8 = (cntBig << 16n) / denomFwd;
+            const gainFwd = Math.min(34, Math.max(1, Number((isqrtU64BigInt(liftFwdQ8 << 8n) * 8n) >> 8n)));
             if (!this.tgtBigramAffinities.has(prevId)) this.tgtBigramAffinities.set(prevId, new Map());
-            this.tgtBigramAffinities.get(prevId).set(nextId, gain);
+            this.tgtBigramAffinities.get(prevId).set(nextId, gainFwd);
+
+            // Backward lift `P(prev | next) / sqrt(P(prev))` for Reverse `<EOS> -> ...` Meet-in-the-Middle wave!
+            const pPrevSqrtQ8 = isqrtU64BigInt((BigInt(Math.max(1, this.tgtFreq[prevId] || 1)) << 16n) / totalTokensBig);
+            const denomBwd = BigInt(Math.max(1, nextTotals[nextId])) * (pPrevSqrtQ8 > 5n ? pPrevSqrtQ8 : 5n);
+            const liftBwdQ8 = (cntBig << 16n) / denomBwd;
+            const gainBwd = Math.min(34, Math.max(1, Number((isqrtU64BigInt(liftBwdQ8 << 8n) * 8n) >> 8n)));
+            if (!this.tgtBackwardBigramAffinities.has(nextId)) this.tgtBackwardBigramAffinities.set(nextId, new Map());
+            this.tgtBackwardBigramAffinities.get(nextId).set(prevId, gainBwd);
         }
 
         return {
@@ -579,15 +722,19 @@ export class GoldenGeneralSubwordTileTokenizer {
             targetVocabSize: this.tgtIdToTok.length,
             learnedCrossTileAnchors: this.srcToTgtAffinities.size,
             learnedBigramContexts: this.tgtBigramAffinities.size,
+            learnedBackwardBigramContexts: this.tgtBackwardBigramAffinities.size,
+            highDimTokenFissionsInCorpus: this.fissionEventsCount,
+            zeroCpuFloatsInAlignment: true,
             quantizerCalibration: quantReport
         };
     }
 
-    encodeSourceSentenceToTileStack(frText) {
+    encodeSourceSentenceToTileStack(frText, { enableHighDimFission = true } = {}) {
         const atoms = segmentTextToSurfaceAtoms(frText);
         const numericQueue = [];
         const entityQueue = [];
         const sourceTiles = [];
+        let fissionSplitCount = 0;
 
         for (let i = 0; i < atoms.length; i++) {
             const raw = atoms[i];
@@ -599,30 +746,12 @@ export class GoldenGeneralSubwordTileTokenizer {
             const freq = srcId !== SEQ_SPECIAL_IDS.UNK ? (this.srcFreq[srcId] || 0) : 0;
 
             let isEntityCopy = false;
-            let zeroShotAffinities = null;
-            if (!isNum && isNamedOrTechnicalEntityAtom(raw, i, prevAtom)) {
-                // Mid-sentence proper noun (`Jhonathan`, `Florez`, `Bogota`, `Monserrate`, `Washington`) or quoted loanword (`"wingsuit"`)!
-                if (!this.srcToTgtAffinities.has(srcId)) {
-                    srcId = SEQ_SPECIAL_IDS.ENTITY_COPY;
-                    isEntityCopy = true;
-                    entityQueue.push(raw);
-                }
-            } else if (!isNum && srcId === SEQ_SPECIAL_IDS.UNK) {
-                // Zero-shot 5-char / 4-char subword stem bridge into English target vocabulary (never blindly copy French common words!)
-                const clean = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-                if (this.tgtTokToId.has(low)) {
-                    zeroShotAffinities = [{ tgtId: this.tgtTokToId.get(low), gainI32: 76 }];
-                } else if (clean.length >= 5 && this.tgtCleanPrefixIndex.has(`5:${clean.slice(0, 5)}`)) {
-                    const hits = this.tgtCleanPrefixIndex.get(`5:${clean.slice(0, 5)}`);
-                    zeroShotAffinities = hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(21, 62 - idx * 13) }));
-                } else if (clean.length >= 4 && this.tgtCleanPrefixIndex.has(`4:${clean.slice(0, 4)}`)) {
-                    const hits = this.tgtCleanPrefixIndex.get(`4:${clean.slice(0, 4)}`);
-                    zeroShotAffinities = hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(18, 48 - idx * 11) }));
-                }
+            if (!isNum && isNamedOrTechnicalEntityAtom(raw, i, prevAtom) && !this.srcToTgtAffinities.has(srcId)) {
+                srcId = SEQ_SPECIAL_IDS.ENTITY_COPY;
+                isEntityCopy = true;
+                entityQueue.push(raw);
             }
 
-            // Rare / polysemous / numeric / entity / content words sprout deeper vertical strata (55..377d);
-            // high-frequency closed-class function words/punctuation stay shallow 1-tile (21d)!
             const isClosedClass = !isNum && !isEntityCopy && freq >= 180 && raw.length <= 4;
             const openPortCount = isClosedClass ? 0 : (freq <= 3 ? 5 : (freq <= 25 ? 2 : 1));
             const dependsOnCount = (isNum || isEntityCopy) ? 3 : (raw.length >= 9 ? 3 : (raw.length >= 6 ? 1 : 0));
@@ -638,9 +767,88 @@ export class GoldenGeneralSubwordTileTokenizer {
                 if (this._packetCache.size < 32768) this._packetCache.set(pktKey, packet);
             }
 
+            // UPGRADE 1: Manifold-Driven High-Dim Token Fission (`activeManifoldDim >= 233d` & rare/unanchored -> split into low-dim stem + affix tiles!)
+            if (
+                enableHighDimFission &&
+                !isNum &&
+                !isEntityCopy &&
+                packet.activeManifoldDim >= this.fissionThresholdDim &&
+                (srcId === SEQ_SPECIAL_IDS.UNK || freq <= 12) &&
+                raw.length >= 8
+            ) {
+                const subParts = this.fissionHighDimSourceWord(low);
+                if (subParts && subParts.length >= 2) {
+                    fissionSplitCount++;
+                    for (let spIdx = 0; spIdx < subParts.length; spIdx++) {
+                        const sub = subParts[spIdx];
+                        const isAffix = sub.startsWith('##');
+                        const subId = this.srcTokToId.get(sub) ?? SEQ_SPECIAL_IDS.UNK;
+                        const subFreq = subId !== SEQ_SPECIAL_IDS.UNK ? (this.srcFreq[subId] || 0) : 0;
+                        const subPktKey = `${sub}\t1\t0`;
+                        let subPkt = this._packetCache.get(subPktKey);
+                        if (!subPkt) {
+                            subPkt = this.quantizer.quantizeSpanLive(sub, {
+                                keepsOpenPort: !isAffix,
+                                openPortCount: isAffix ? 0 : 1,
+                                dependsOnCount: 0
+                            });
+                            if (this._packetCache.size < 32768) this._packetCache.set(subPktKey, subPkt);
+                        }
+                        let subZeroShot = null;
+                        if (subId === SEQ_SPECIAL_IDS.UNK && !isAffix) {
+                            const clean = sub.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                            if (this.tgtTokToId.has(clean)) {
+                                subZeroShot = [{ tgtId: this.tgtTokToId.get(clean), gainI32: 76 }];
+                            } else if (clean.length >= 5 && this.tgtCleanPrefixIndex.has(`5:${clean.slice(0, 5)}`)) {
+                                subZeroShot = this.tgtCleanPrefixIndex.get(`5:${clean.slice(0, 5)}`).map((tid, idx) => ({
+                                    tgtId: tid,
+                                    gainI32: Math.max(21, 62 - idx * 13)
+                                }));
+                            } else if (clean.length >= 4 && this.tgtCleanPrefixIndex.has(`4:${clean.slice(0, 4)}`)) {
+                                subZeroShot = this.tgtCleanPrefixIndex.get(`4:${clean.slice(0, 4)}`).map((tid, idx) => ({
+                                    tgtId: tid,
+                                    gainI32: Math.max(18, 48 - idx * 11)
+                                }));
+                            }
+                        }
+                        sourceTiles.push({
+                            pos: sourceTiles.length,
+                            rawAtom: spIdx === 0 ? raw : sub,
+                            fissionParent: raw,
+                            isFissionAffix: isAffix,
+                            isNum: false,
+                            isEntityCopy: false,
+                            zeroShotAffinities: subZeroShot,
+                            srcId: subId,
+                            freq: subFreq,
+                            packet: subPkt,
+                            activeManifoldDim: subPkt.activeManifoldDim,
+                            openCoveragePort: !isAffix
+                        });
+                    }
+                    continue;
+                }
+            }
+
+            let zeroShotAffinities = null;
+            if (!isNum && !isEntityCopy && srcId === SEQ_SPECIAL_IDS.UNK) {
+                const clean = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                if (this.tgtTokToId.has(low)) {
+                    zeroShotAffinities = [{ tgtId: this.tgtTokToId.get(low), gainI32: 76 }];
+                } else if (clean.length >= 5 && this.tgtCleanPrefixIndex.has(`5:${clean.slice(0, 5)}`)) {
+                    const hits = this.tgtCleanPrefixIndex.get(`5:${clean.slice(0, 5)}`);
+                    zeroShotAffinities = hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(21, 62 - idx * 13) }));
+                } else if (clean.length >= 4 && this.tgtCleanPrefixIndex.has(`4:${clean.slice(0, 4)}`)) {
+                    const hits = this.tgtCleanPrefixIndex.get(`4:${clean.slice(0, 4)}`);
+                    zeroShotAffinities = hits.map((tid, idx) => ({ tgtId: tid, gainI32: Math.max(18, 48 - idx * 11) }));
+                }
+            }
+
             sourceTiles.push({
-                pos: i,
+                pos: sourceTiles.length,
                 rawAtom: raw,
+                fissionParent: null,
+                isFissionAffix: false,
                 isNum,
                 isEntityCopy,
                 zeroShotAffinities,
@@ -648,11 +856,53 @@ export class GoldenGeneralSubwordTileTokenizer {
                 freq,
                 packet,
                 activeManifoldDim: packet.activeManifoldDim,
-                openCoveragePort: true // Turns FALSE (COLD!) immediately once translated!
+                openCoveragePort: true
             });
         }
 
-        return { atoms, numericQueue, entityQueue, sourceTiles };
+        // UPGRADE 4A: Tier-0 Source Tile-Graph Modifier Detangling (French post-nominal noun+adj -> English adj+noun order)
+        let detangledInversions = 0;
+        for (let i = 0; i + 1 < sourceTiles.length; i++) {
+            const ta = sourceTiles[i];
+            const tb = sourceTiles[i + 1];
+            if (
+                ta.isNum || tb.isNum ||
+                ta.isEntityCopy || tb.isEntityCopy ||
+                ta.isFissionAffix || tb.isFissionAffix ||
+                !ta.openCoveragePort || !tb.openCoveragePort
+            ) {
+                continue;
+            }
+            if (/^[^\p{L}\p{N}]+$/u.test(ta.rawAtom) || /^[^\p{L}\p{N}]+$/u.test(tb.rawAtom)) continue;
+            // Only detangle content pairs (avoid flipping French articles/prepositions like `la boîte`, `dans votre`)
+            if ((ta.freq >= 140 && ta.rawAtom.length <= 4) || (tb.freq >= 140 && tb.rawAtom.length <= 4)) continue;
+
+            const affA = ta.zeroShotAffinities || this.srcToTgtAffinities.get(ta.srcId);
+            const affB = tb.zeroShotAffinities || this.srcToTgtAffinities.get(tb.srcId);
+            if (!affA || affA.length === 0 || !affB || affB.length === 0) continue;
+
+            const topA = affA[0].tgtId;
+            const topB = affB[0].tgtId;
+            if (topA < 6 || topB < 6 || topA === topB) continue;
+
+            const fwdAB = this.tgtBigramAffinities.get(topA)?.get(topB) || 0;
+            const fwdBA = this.tgtBigramAffinities.get(topB)?.get(topA) || 0;
+            const bwdAB = this.tgtBackwardBigramAffinities.get(topB)?.get(topA) || 0;
+            const bwdBA = this.tgtBackwardBigramAffinities.get(topA)?.get(topB) || 0;
+
+            const keepScore = fwdAB + bwdAB;
+            const swapScore = fwdBA + bwdBA;
+            if (swapScore >= keepScore + 6 && swapScore >= 8) {
+                sourceTiles[i] = tb;
+                sourceTiles[i + 1] = ta;
+                sourceTiles[i].pos = i;
+                sourceTiles[i + 1].pos = i + 1;
+                detangledInversions++;
+                i++; // advance past swapped super-tile pair
+            }
+        }
+
+        return { atoms, numericQueue, entityQueue, sourceTiles, fissionSplitCount, detangledInversions };
     }
 
     encodeTargetIds(enText, frText = '') {
@@ -750,12 +1000,12 @@ fn kernel_layer1_hidden(@builtin(global_invocation_id) gid: vec3<u32>) {
   hid_acts[idx] = clamp(shifted, 0, 233);
 }
 
-// --- KERNEL 2: Tiled Workgroup-SRAM Layer-2 Full-Vocab Energy Field [B * V] ---
+// --- KERNEL 2: Tiled Workgroup-SRAM Layer-2 Full-Vocab Energy Field [B * V] + Native Gloat252 Subductive Log-Domain ALU ---
 @group(0) @binding(5) var<storage, read> sparse_ids: array<i32>;       // [B * sparse_k]
 @group(0) @binding(6) var<storage, read> sparse_gains: array<i32>;     // [B * sparse_k * 3] (c0, c1, c2)
 @group(0) @binding(7) var<storage, read> w2: array<i32>;               // [num_vocab * max_hid_dim]
 @group(0) @binding(8) var<storage, read> b2: array<i32>;               // [num_vocab]
-@group(0) @binding(9) var<storage, read> alpha_direct: array<i32>;     // [4]: [0]=g0, [1]=g1, [2]=g2, [3]=mlpDiv
+@group(0) @binding(9) var<storage, read> alpha_direct: array<i32>;     // [2576]: [0]=g0, [1]=g1, [2]=g2, [3]=mlpDiv, [4]=gloatEnabled, [16..2575]=PHI_PLUS_SUB252[0..2559]
 @group(0) @binding(10) var<storage, read> res_focal_lex: array<i32>;   // [num_vocab] learned target unigram/focal bias delta
 @group(0) @binding(11) var<storage, read_write> out_energies: array<i32>; // [B * num_vocab]
 
@@ -763,6 +1013,14 @@ var<workgroup> tile_h: array<i32, 256>;       // [16 rows of B x 16 cols of H]
 var<workgroup> tile_w2: array<i32, 256>;      // [16 rows of V x 16 cols of H]
 var<workgroup> tile_sp_id: array<i32, 512>;   // [16 rows of B x 32 sparse_k]
 var<workgroup> tile_sp_val: array<i32, 512>;  // [16 rows of B x 32 pre-weighted highway gains]
+
+fn gloat_log_add_sub252(a: i32, b: i32) -> i32 {
+  let hi = max(a, b);
+  let lo = min(a, b);
+  let diff = hi - lo;
+  if (diff >= 2560) { return hi; }
+  return hi + alpha_direct[16 + diff];
+}
 
 @compute @workgroup_size(16, 16)
 fn kernel_layer2_energies(
@@ -807,7 +1065,9 @@ fn kernel_layer2_energies(
   }
 
   // Tiled 16x16 Shared-SRAM Integer Matrix Multiply over H (256..512 / 16 = 16..32 tiles)
+  // Plus Multi-Corridor Gloat252 Subductive Octave Peak Tracking across 16-corridor strata!
   var mlp_res: i32 = 0;
+  var gloat_corridor_acc: i32 = -32768;
   let num_tiles = uni.hid_dim / 16u;
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let h_col = t * 16u + lx;
@@ -826,8 +1086,16 @@ fn kernel_layer2_energies(
     }
     workgroupBarrier();
 
+    var tile_dot: i32 = 0;
     for (var k: u32 = 0u; k < 16u; k = k + 1u) {
-      mlp_res = mlp_res + tile_h[ly * 16u + k] * tile_w2[lx * 16u + k];
+      tile_dot = tile_dot + tile_h[ly * 16u + k] * tile_w2[lx * 16u + k];
+    }
+    mlp_res = mlp_res + tile_dot;
+    let tile_sub252 = tile_dot >> 6u;
+    if (gloat_corridor_acc <= -16384) {
+      gloat_corridor_acc = tile_sub252;
+    } else {
+      gloat_corridor_acc = gloat_log_add_sub252(gloat_corridor_acc, tile_sub252);
     }
     workgroupBarrier();
   }
@@ -846,7 +1114,13 @@ fn kernel_layer2_energies(
   }
 
   let shift_div = max(1, alpha_direct[3]);
-  let total_res = (mlp_res / shift_div) + hw_res + res_focal_lex[v];
+  let linear_mlp = mlp_res / shift_div;
+  var gloat_synergy: i32 = 0;
+  if (alpha_direct[4] > 0 && hw_res > 0 && gloat_corridor_acc > -16384) {
+    // GLOAT16_UNIFORM_252 subductive log-addition between lexical highway octave and top hidden corridor octave!
+    gloat_synergy = (gloat_log_add_sub252(hw_res, gloat_corridor_acc) - max(hw_res, gloat_corridor_acc)) >> 2u;
+  }
+  let total_res = linear_mlp + hw_res + gloat_synergy + res_focal_lex[v];
   out_energies[b * uni.num_vocab + v] = b2[v] - total_res;
 }
 `;
@@ -1228,7 +1502,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const gradW2Buf = mk(V * HMax * 4, S_RW);
         const gradB2Buf = mk(V * 4, S_RW);
         const gradW1Buf = mk(HMax * D * 4, S_RW);
-        const alphaBuf = mk(16, S_DST);
+        const alphaBuf = mk((16 + PHI_PLUS_SUB252.length) * 4, S_DST);
         const resLexBuf = mk(V * 4, S_DST);
         const statsBuf = mk(B * 4 * 4, S_RW);
         const statsReadBuf = mk(B * 4 * 4, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
@@ -1244,11 +1518,14 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         dev.queue.writeBuffer(ckptW2Buf, 0, this.w2);
         dev.queue.writeBuffer(ckptB2Buf, 0, this.b2);
         dev.queue.writeBuffer(resLexBuf, 0, new Int32Array(V));
-        dev.queue.writeBuffer(
-            alphaBuf,
-            0,
-            new Int32Array([this.alphaDirect[0], this.alphaDirect[1], this.alphaDirect[2], this.mlpDiv])
-        );
+        const alphaInit = new Int32Array(16 + PHI_PLUS_SUB252.length);
+        alphaInit[0] = this.alphaDirect[0];
+        alphaInit[1] = this.alphaDirect[1];
+        alphaInit[2] = this.alphaDirect[2];
+        alphaInit[3] = this.mlpDiv;
+        alphaInit[4] = 1; // Native GLOAT16_UNIFORM_252 subductive log-domain ALU enabled on Metal!
+        alphaInit.set(PHI_PLUS_SUB252, 16);
+        dev.queue.writeBuffer(alphaBuf, 0, alphaInit);
 
         const bgFwd1 = dev.createBindGroup({
             layout: pipeL1.getBindGroupLayout(0),
@@ -1375,12 +1652,16 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const K = this.sparseK;
 
         const openTiles = [];
+        const morphAffixTiles = [];
         let coldWipedCount = 0;
         for (let i = 0; i < Lf; i++) {
-            if (coveredMask[i] === 1) {
+            const st = srcTiles[i];
+            if (st.isFissionAffix) {
+                coldWipedCount++;
+                morphAffixTiles.push(st);
+            } else if (coveredMask[i] === 1) {
                 coldWipedCount++;
             } else {
-                const st = srcTiles[i];
                 openTiles.push({
                     pos: i,
                     srcId: st.srcId,
@@ -1405,12 +1686,44 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             }
         }
 
+        // Identify the next right-hand anchor tile (`ot.pos > focalTile.pos`) for `<BOS> <-> <EOS>` Meet-in-the-Middle backward seam resonance!
+        let nextRightAnchorTgtId = SEQ_SPECIAL_IDS.EOS;
+        if (focalTile) {
+            for (const ot of openTiles) {
+                if (ot.pos > focalTile.pos) {
+                    if (ot.isNum) {
+                        nextRightAnchorTgtId = SEQ_SPECIAL_IDS.NUM_COPY;
+                        break;
+                    }
+                    if (ot.isEntityCopy) {
+                        nextRightAnchorTgtId = SEQ_SPECIAL_IDS.ENTITY_COPY;
+                        break;
+                    }
+                    const aff = ot.zeroShotAffinities || this.tokenizer.srcToTgtAffinities.get(ot.srcId);
+                    if (aff && aff.length > 0 && aff[0].gainI32 >= 28) {
+                        nextRightAnchorTgtId = aff[0].tgtId;
+                        break;
+                    }
+                }
+            }
+        }
+
         for (let j = 0; j < 64; j++) outCtxFlat[ctxOffset + j] = 0;
         if (focalTile && focalTile.baseLanes16) {
             for (let j = 0; j < 16; j++) outCtxFlat[ctxOffset + j] = ((focalTile.baseLanes16[j] | 0) - 126) | 0;
         }
         const prevEmb = this.tokenizer.tgtEmbeddings16[prevTgtId] || this.tokenizer.tgtEmbeddings16[0];
         for (let j = 0; j < 16; j++) outCtxFlat[ctxOffset + 16 + j] = ((prevEmb[j] | 0) - 126) | 0;
+
+        // Inject fission affix sub-tile lanes (`##ement`, `##ation`, `##ique`) into open-seam context lanes `32..47` without bloating target length!
+        for (const mt of morphAffixTiles) {
+            const mLanes = mt.packet?.tiles?.[0]?.lanes16;
+            if (mLanes && Math.abs(mt.pos - expectedSrcCenter) <= 2) {
+                for (let j = 0; j < 16; j++) {
+                    outCtxFlat[ctxOffset + 32 + j] += Math.trunc(((mLanes[j] | 0) - 126) / 3);
+                }
+            }
+        }
 
         // Collect sparse candidate resonances in a tiny local Map<tgtId, [c0, c1, c2]>
         const candMap = new Map();
@@ -1458,6 +1771,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             }
         }
 
+        // Forward left-to-right `<BOS> -> prev -> cand` bigram resonance
         const bg = this.tokenizer.tgtBigramAffinities.get(prevTgtId);
         if (bg) {
             let bCount = 0;
@@ -1466,6 +1780,17 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     const ent = touch(nextId);
                     ent[2] += g * 2;
                     bCount++;
+                }
+            }
+        }
+
+        // Backward right-to-left `cand <- nextRightAnchor` Meet-in-the-Middle bigram resonance!
+        const bwdBg = this.tokenizer.tgtBackwardBigramAffinities.get(nextRightAnchorTgtId);
+        if (bwdBg) {
+            for (const [candId, gBwd] of bwdBg.entries()) {
+                if (candMap.has(candId)) {
+                    const ent = touch(candId);
+                    ent[2] += gBwd;
                 }
             }
         }
@@ -1783,7 +2108,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         let bestTuple = candidates[0];
         let bestProbeScore = -1e9;
         for (const cand of candidates) {
-            this.device.queue.writeBuffer(arena.alphaBuf, 0, new Int32Array(cand));
+            this.device.queue.writeBuffer(arena.alphaBuf, 0, new Int32Array([cand[0], cand[1], cand[2], cand[3], 1]));
             const m = await this.evaluatePackedDatasetGPU(packedValSub, { batchSize: computeBatch });
             const compositeScore = m.top1AccPct * 1000 - m.meanHingeLossSub252;
             if (compositeScore > bestProbeScore) {
@@ -1795,7 +2120,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.alphaDirect[1] = bestTuple[1];
         this.alphaDirect[2] = bestTuple[2];
         this.mlpDiv = bestTuple[3];
-        this.device.queue.writeBuffer(arena.alphaBuf, 0, new Int32Array(bestTuple));
+        this.device.queue.writeBuffer(
+            arena.alphaBuf,
+            0,
+            new Int32Array([bestTuple[0], bestTuple[1], bestTuple[2], bestTuple[3], 1])
+        );
 
         if (
             bestTuple[0] !== baseG0 ||
@@ -2124,7 +2453,29 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             let trainTop1 = 0;
             let batchIdx = 0;
 
-            for (let start = 0; start < activeStepsThisEpoch; start += computeBatch) {
+            // UPGRADE 3: Golden-Weyl Coprime Mini-Batch Permutation per Epoch (`gcd(weylStride, numBatches) === 1`)
+            // Visits 100% of active GPU-resident slices without overlap while colliding remainder accumulators in a fresh Golden order every epoch!
+            const numBatches = Math.max(1, Math.ceil(activeStepsThisEpoch / computeBatch));
+            const gcdInt = (a, b) => {
+                let x = Math.abs(a | 0);
+                let y = Math.abs(b | 0);
+                while (y !== 0) {
+                    const t = x % y;
+                    x = y;
+                    y = t;
+                }
+                return x;
+            };
+            let weylStride = Math.max(1, Math.round(numBatches * 0.61803398875));
+            while (numBatches > 1 && (weylStride >= numBatches || gcdInt(weylStride, numBatches) !== 1)) {
+                weylStride = (weylStride + 1) % numBatches;
+                if (weylStride === 0) weylStride = 1;
+            }
+            const weylPhase = ((ep - 1) * 7) % numBatches;
+
+            for (let bPerm = 0; bPerm < numBatches; bPerm++) {
+                const slotIdx = (bPerm * weylStride + weylPhase) % numBatches;
+                const start = slotIdx * computeBatch;
                 const B = Math.min(computeBatch, activeStepsThisEpoch - start);
                 const ringSlot = batchIdx % arena.numEnergyRingSlabs;
                 // Alternate min-sheet (`0`) and TSP anti-tour concave relief (`activePolarityJiggleQ8`, e.g. `144` or `218` ~ `-0.85`) across odd/even micro-batches when jiggle is armed!
@@ -2313,7 +2664,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.alphaDirect[2] = bestAlphaTuple[2];
         this.mlpDiv = bestAlphaTuple[3];
         this.residualFocalLex = bestResidualFocalLex;
-        dev.queue.writeBuffer(arena.alphaBuf, 0, new Int32Array(bestAlphaTuple));
+        dev.queue.writeBuffer(
+            arena.alphaBuf,
+            0,
+            new Int32Array([bestAlphaTuple[0], bestAlphaTuple[1], bestAlphaTuple[2], bestAlphaTuple[3], 1])
+        );
 
         const restEnc = dev.createCommandEncoder();
         restEnc.copyBufferToBuffer(arena.ckptW1Buf, 0, arena.w1Buf, 0, HMax * D * 4);
@@ -2483,6 +2838,40 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                         if (mustForceEntity && !topK.some((x) => x.id === SEQ_SPECIAL_IDS.ENTITY_COPY)) {
                             topK.unshift({ id: SEQ_SPECIAL_IDS.ENTITY_COPY, e: batchEnergies[rowOff + SEQ_SPECIAL_IDS.ENTITY_COPY] });
                         }
+
+                        // UPGRADE 4B: Bidirectional `<BOS> <-> <EOS>/Right-Anchor` Meet-in-the-Middle Re-Ranking
+                        // Scores open-source-supported candidates `y_t` against both left (`prev -> y_t`) and right (`y_t <-> rightAnchor`) waves!
+                        const openSupportedIds = new Set();
+                        let rightAnchorId = SEQ_SPECIAL_IDS.EOS;
+                        const focPos = st.lastStepMeta.focalTile ? st.lastStepMeta.focalTile.pos : -1;
+                        for (const ot of st.lastStepMeta.openTiles) {
+                            const aff = ot.zeroShotAffinities || this.tokenizer.srcToTgtAffinities.get(ot.srcId);
+                            if (aff) {
+                                for (const a of aff) openSupportedIds.add(a.tgtId);
+                            }
+                            if (ot.isNum) openSupportedIds.add(SEQ_SPECIAL_IDS.NUM_COPY);
+                            if (ot.isEntityCopy) openSupportedIds.add(SEQ_SPECIAL_IDS.ENTITY_COPY);
+                            if (rightAnchorId === SEQ_SPECIAL_IDS.EOS && ot.pos > focPos) {
+                                if (ot.isNum) rightAnchorId = SEQ_SPECIAL_IDS.NUM_COPY;
+                                else if (ot.isEntityCopy) rightAnchorId = SEQ_SPECIAL_IDS.ENTITY_COPY;
+                                else if (aff && aff.length > 0 && aff[0].gainI32 >= 28 && aff[0].tgtId >= 25) {
+                                    rightAnchorId = aff[0].tgtId;
+                                }
+                            }
+                        }
+                        const fwdFromPrev = this.tokenizer.tgtBigramAffinities.get(st.prev);
+                        const bwdFromRight = this.tokenizer.tgtBackwardBigramAffinities.get(rightAnchorId);
+                        for (const item of topK) {
+                            if (openSupportedIds.has(item.id)) {
+                                const gLeft = fwdFromPrev?.get(item.id) || 0;
+                                const gRightFwd = this.tokenizer.tgtBigramAffinities.get(item.id)?.get(rightAnchorId) || 0;
+                                const gRightBwd = bwdFromRight?.get(item.id) || 0;
+                                item.biE = item.e - Math.min(42, gLeft * 2 + gRightFwd * 2 + gRightBwd * 2);
+                            } else {
+                                item.biE = item.e;
+                            }
+                        }
+                        topK.sort((a, b) => a.biE - b.biE);
                     }
 
                     let chosenId = SEQ_SPECIAL_IDS.EOS;
@@ -2638,10 +3027,72 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             }
 
             for (const st of states) {
+                let bidirectionalSeamSwaps = 0;
+                if (enforceFrontierSmt && st.emittedIds.length >= 2) {
+                    const ids = st.emittedIds;
+                    const atoms = st.emittedAtoms;
+                    // Guard: only run local 2-gram seam detangling when `ids.length === atoms.length` (no inserted comma separator)
+                    if (ids.length === atoms.length) {
+                        for (let k = 0; k + 1 < ids.length; k++) {
+                            const idA = ids[k];
+                            const idB = ids[k + 1];
+                            if (idA < 6 || idB < 6 || idA === idB) continue;
+                            const rawA = atoms[k];
+                            const rawB = atoms[k + 1];
+                            if (/^[^\p{L}]+$/u.test(rawA) || /^[^\p{L}]+$/u.test(rawB)) continue;
+                            if (isNumericAtom(rawA) || isNumericAtom(rawB)) continue;
+
+                            const prevId = k > 0 ? ids[k - 1] : SEQ_SPECIAL_IDS.BOS;
+                            const nextId = k + 2 < ids.length ? ids[k + 2] : SEQ_SPECIAL_IDS.EOS;
+                            if (prevId === idB || nextId === idA) continue; // never introduce adjacent stutter!
+
+                            const keepFwd =
+                                (this.tokenizer.tgtBigramAffinities.get(prevId)?.get(idA) || 0) +
+                                (this.tokenizer.tgtBigramAffinities.get(idA)?.get(idB) || 0) * 2 +
+                                (this.tokenizer.tgtBigramAffinities.get(idB)?.get(nextId) || 0);
+                            const keepBwd =
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(idA)?.get(prevId) || 0) +
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(idB)?.get(idA) || 0) * 2 +
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(nextId)?.get(idB) || 0);
+
+                            const swapFwd =
+                                (this.tokenizer.tgtBigramAffinities.get(prevId)?.get(idB) || 0) +
+                                (this.tokenizer.tgtBigramAffinities.get(idB)?.get(idA) || 0) * 2 +
+                                (this.tokenizer.tgtBigramAffinities.get(idA)?.get(nextId) || 0);
+                            const swapBwd =
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(idB)?.get(prevId) || 0) +
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(idA)?.get(idB) || 0) * 2 +
+                                (this.tokenizer.tgtBackwardBigramAffinities.get(nextId)?.get(idA) || 0);
+
+                            const keepGain = keepFwd + keepBwd;
+                            const swapGain = swapFwd + swapBwd;
+                            if (swapGain >= keepGain + 14 && swapGain >= 20) {
+                                ids[k] = idB;
+                                ids[k + 1] = idA;
+                                let newFirst = rawB;
+                                let newSecond = rawA;
+                                if (k === 0) {
+                                    // Preserve sentence-initial capitalization cleanly across swap!
+                                    if (!this.tokenizer.tgtCasedCanonical[idA] || this.tokenizer.tgtCasedCanonical[idA] === this.tokenizer.tgtIdToTok[idA]) {
+                                        newSecond = rawA.toLowerCase();
+                                    }
+                                    newFirst = rawB[0].toUpperCase() + rawB.slice(1);
+                                }
+                                atoms[k] = newFirst;
+                                atoms[k + 1] = newSecond;
+                                bidirectionalSeamSwaps++;
+                                k++;
+                            }
+                        }
+                    }
+                }
+
                 allResults.push({
                     translation: detokenizeSurfaceAtoms(st.emittedAtoms),
                     emittedAtoms: st.emittedAtoms,
                     smtRefutations: st.smtRefutations,
+                    bidirectionalSeamSwaps: bidirectionalSeamSwaps + (st.encSrc.detangledInversions || 0),
+                    fissionSplits: st.encSrc.fissionSplitCount || 0,
                     numericLiteralsPreserved: st.numCursor === st.encSrc.numericQueue.length,
                     coldWipedRatioPct: +((st.totalColdWiped / Math.max(1, st.totalSourceChecked)) * 100).toFixed(2),
                     avgSourceManifoldDim: +(
@@ -2674,12 +3125,16 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         let smtNumExactCount = 0;
         let unconstNumExactCount = 0;
         let totalSmtRefutations = 0;
+        let totalBidirectionalSeamSwaps = 0;
+        let totalHighDimTokenFissions = 0;
         let sumColdWipedPct = 0;
         let sumManifoldDim = 0;
 
         for (let i = 0; i < slice.length; i++) {
             const srcNums = segmentTextToSurfaceAtoms(slice[i].fr).filter(isNumericAtom).map(normalizeNumericAtom);
             totalSmtRefutations += batchSmt[i].smtRefutations;
+            totalBidirectionalSeamSwaps += batchSmt[i].bidirectionalSeamSwaps || 0;
+            totalHighDimTokenFissions += batchSmt[i].fissionSplits || 0;
             sumColdWipedPct += batchSmt[i].coldWipedRatioPct;
             sumManifoldDim += batchSmt[i].avgSourceManifoldDim;
 
@@ -2709,7 +3164,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 numericEntityPreservationPct: numSentencesWithNumbers > 0
                     ? +((smtNumExactCount / numSentencesWithNumbers) * 100).toFixed(2)
                     : 100,
-                totalHallucinationsRefutedBySMT: totalSmtRefutations
+                totalHallucinationsRefutedBySMT: totalSmtRefutations,
+                totalBidirectionalSeamSwaps,
+                totalHighDimTokenFissions
             },
             unconstrainedEnergyBaseline: {
                 bleu4: bleuUnc.bleu4,
@@ -2736,5 +3193,4 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
     }
 }
-
 

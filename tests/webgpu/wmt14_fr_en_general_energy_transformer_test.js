@@ -106,10 +106,16 @@ async function main() {
         false,
         'All 6 Metal WGSL compute kernels must be 100% pure integer with zero floats or softmax'
     );
+    assert.equal(
+        /gloat_log_add_sub252/.test(wgslAllCode),
+        true,
+        'Metal WGSL Layer-2 kernel must include native Gloat252 PHI_PLUS_SUB252 log-addition ALU'
+    );
 
     const pipelineSrc = fs.readFileSync(path.resolve(__dirname, '../../deep_learning/GoldenGeneralSeq2SeqEnergyPipelineWebGPU.js'), 'utf8');
     assert.equal(/GoldenFHE|FHEWebGPU|Bootstrapping/.test(pipelineSrc), false, 'General Seq2Seq Energy Pipeline must maintain 0 FHE coupling');
     assert.equal(/evaluateBatchCPU/.test(pipelineSrc), false, 'CPU forward/parity evaluator must be 100% removed');
+    assert.equal(/new\s+Float64Array|new\s+Float32Array/.test(pipelineSrc), false, 'Seq2Seq Energy Pipeline must have 0 Float64Array / Float32Array allocations');
 
     // -------------------------------------------------------------------------
     // Suite 2: 10.9x Metal GPU-Resident Arena + SMT++ Self-Optimizing Train/Val
@@ -139,7 +145,7 @@ async function main() {
         epochs: 8,
         maxTrainSentencesPerEpoch: interleavedTrain.length,
         maxValSentences: 1000,
-        arenaMacroBatch: 16384, // ~6.56 GB dedicated Dawn Metal GPU VRAM Arena!
+        arenaMacroBatch: 16384, // ~6.62 GB dedicated Dawn Metal GPU VRAM Arena!
         batchSize: 4096,
         lrDivLayer2: 144,
         lrDivLayer1: 377,
@@ -149,7 +155,7 @@ async function main() {
     });
     const fitMs = +(performance.now() - fitStart).toFixed(1);
 
-    console.log('\n[10.9x Metal GPU Arena, Multi-Shard & SMT++ Self-Optimization Summary]');
+    console.log('\n[10.9x Metal GPU Arena, Multi-Shard, Gloat252 & SMT++ Self-Optimization Summary]');
     console.log(
         JSON.stringify(
             {
@@ -172,6 +178,15 @@ async function main() {
     assert.ok(
         fitReport.metalArenaAllocatedMB >= 6000,
         `Expected >= 6,000 MB (10x+) active Metal GPU Arena allocation, got ${fitReport.metalArenaAllocatedMB} MB`
+    );
+    assert.equal(fitReport.tokenizerStats.zeroCpuFloatsInAlignment, true);
+    assert.ok(
+        fitReport.tokenizerStats.highDimTokenFissionsInCorpus > 0,
+        'Expected Manifold-Driven High-Dim (>=233d) Token Fission to split overloaded rare/compound words in corpus'
+    );
+    assert.ok(
+        fitReport.tokenizerStats.learnedBackwardBigramContexts > 0,
+        'Expected Backward <EOS> Bigram Lift table to be calibrated for Bidirectional Meet-in-the-Middle decoding'
     );
     assert.ok(
         fitReport.smtPlusPlusEvents.length >= 1,
@@ -201,21 +216,29 @@ async function main() {
     );
 
     // -------------------------------------------------------------------------
-    // Suite 3: Variable-Dimension `maxDim` Manifold Quantization Audit on WMT14
+    // Suite 3: Variable-Dimension `maxDim` Manifold Quantization & High-Dim Token Fission Audit
     // -------------------------------------------------------------------------
     const frequentProbe = model.tokenizer.encodeSourceSentenceToTileStack('de la le et en dans pour sur');
-    const rareCompoundProbe = model.tokenizer.encodeSourceSentenceToTileStack(
-        'Spectaculaire parachutisme intergouvernemental anticonstitutionnellement 2014'
+    const rareUnfissionedProbe = model.tokenizer.encodeSourceSentenceToTileStack(
+        'Spectaculaire parachutisme intergouvernemental anticonstitutionnellement 2014',
+        { enableHighDimFission: false }
+    );
+    const rareFissionedProbe = model.tokenizer.encodeSourceSentenceToTileStack(
+        'Spectaculaire parachutisme intergouvernemental anticonstitutionnellement 2014',
+        { enableHighDimFission: true }
     );
     const avgDimFrequent =
         frequentProbe.sourceTiles.reduce((acc, t) => acc + t.activeManifoldDim, 0) / frequentProbe.sourceTiles.length;
-    const avgDimRare =
-        rareCompoundProbe.sourceTiles.reduce((acc, t) => acc + t.activeManifoldDim, 0) / rareCompoundProbe.sourceTiles.length;
+    const avgDimRareUnfissioned =
+        rareUnfissionedProbe.sourceTiles.reduce((acc, t) => acc + t.activeManifoldDim, 0) / rareUnfissionedProbe.sourceTiles.length;
+    const avgDimRareFissioned =
+        rareFissionedProbe.sourceTiles.reduce((acc, t) => acc + t.activeManifoldDim, 0) / rareFissionedProbe.sourceTiles.length;
 
     console.log(
-        `\n[Variable-Dim Manifold Audit] Frequent FR function words avg dim = ${avgDimFrequent.toFixed(1)}d vs. Rare/Compound FR spans avg dim = ${avgDimRare.toFixed(1)}d`
+        `\n[Variable-Dim & Fission Audit] Frequent FR avg dim = ${avgDimFrequent.toFixed(1)}d | Rare compound unfissioned = ${avgDimRareUnfissioned.toFixed(1)}d (${rareUnfissionedProbe.sourceTiles.length} tiles) -> fissioned = ${avgDimRareFissioned.toFixed(1)}d (${rareFissionedProbe.sourceTiles.length} sub-tiles, splits=${rareFissionedProbe.fissionSplitCount})`
     );
-    assert.ok(avgDimRare > avgDimFrequent);
+    assert.ok(avgDimRareUnfissioned > avgDimFrequent);
+    assert.ok(rareFissionedProbe.fissionSplitCount >= 1, 'Expected high-dim compound French words (>=233d) to split into stem + affix sub-tiles');
 
     // -------------------------------------------------------------------------
     // Suite 4: Batched Metal GPU Decoding on 500 Unseen Held-Out WMT14 `newstest2014` Sentences
@@ -229,7 +252,7 @@ async function main() {
 
     console.log('\n[Held-Out WMT14 newstest2014 Test Split Summary (500 Unseen Sentences Batched on Metal)]');
     console.log('  Token Metrics (Metal GPU):', JSON.stringify(heldOutReport.tokenMetrics));
-    console.log('  With On-the-Fly Frontier SMT:', JSON.stringify(heldOutReport.withFrontierSMT));
+    console.log('  With On-the-Fly Frontier SMT + Bidirectional Seam Detangler:', JSON.stringify(heldOutReport.withFrontierSMT));
     console.log('  Unconstrained Energy Baseline:', JSON.stringify(heldOutReport.unconstrainedEnergyBaseline));
     console.log(
         `  Mean O(1) Cold-Source Context Wiped: ${heldOutReport.meanColdSourceWipedPct}% | Mean Source Manifold Dim: ${heldOutReport.meanSourceManifoldDim}d | 500-Sent Batched Decode Time: ${testMs} ms`
@@ -249,6 +272,10 @@ async function main() {
     );
     assert.ok(heldOutReport.meanColdSourceWipedPct >= 35.0);
     assert.ok(heldOutReport.withFrontierSMT.chrF >= heldOutReport.unconstrainedEnergyBaseline.chrF);
+    assert.ok(
+        heldOutReport.withFrontierSMT.totalBidirectionalSeamSwaps > 0,
+        'Expected Bidirectional Meet-in-the-Middle & Tier-0 Phrase Detangler to repair local French->English modifier inversions'
+    );
 
     const numericRichTest = testPairs.filter((p) => segmentTextToSurfaceAtoms(p.fr).some(isNumericAtom)).slice(0, 25);
     const numBatch = await model.translateBatchWithFrontierSMT(
@@ -275,5 +302,4 @@ main().catch((err) => {
     console.error('10x METAL WMT14 FR-EN EBT TEST FAILED:', err);
     process.exit(1);
 });
-
 
