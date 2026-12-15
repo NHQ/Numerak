@@ -41,7 +41,6 @@ import {
   INV_PHI,
   quantxRungs
 } from '../codec/GoldenLogBridge.js';
-const SQRT_PHI = Math.sqrt(PHI);
 import {
   LATENT_NAMES_6,
   mapBotanicalLatent6ToChannels40
@@ -52,14 +51,40 @@ import {
   CHAMBER_MODES,
   computePoloidalSteleCurvature,
   smaxTau,
-  decodeChannels40ToOrganDag
+  decodeChannels40ToOrganDag,
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora
 } from './manifold_torus/CrossingBotanicalTorusEngine.js';
+
+const SQRT_PHI = Math.sqrt(PHI);
 
 export {
   LATENT_NAMES_6,
   GOLDEN_ANGLE_RAD,
   ORGAN_ROLES,
-  CHAMBER_MODES
+  CHAMBER_MODES,
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora
 };
 
 export const GOLDEN_BANDS_7 = Object.freeze(Array.from(quantxRungs(7)));
@@ -439,13 +464,13 @@ export function synthesizeWorldBotanicalMorphogens(pts2D, opts = {}) {
     };
   }
 
-  return {
+  return attachSpheroidWorldV2Helpers({
     M,
     center2D,
     maxSpan,
     baseAperture: effAperture,
     cities
-  };
+  });
 }
 
 /**
@@ -852,3 +877,753 @@ export function build3DBumblebeeFlightTrajectory(frameEval, tourOrder, opts = {}
 
   return { legs3D, totalArcLen3D };
 }
+
+// ============================================================================
+// Golden Game Engine V2 Additive World-Level Helpers (40D <-> 104D, Geo-Tokens,
+// V2 Geometric Primitives, and Decoupled Zero-Cross-Talk Flora Assembly)
+// ============================================================================
+
+const DECOUPLED_ORGAN_KEYS = Object.freeze([
+  'leaf',
+  'petal',
+  'corolla',
+  'stem',
+  'root',
+  'bract',
+  'calyx',
+  'tendril',
+  'branch',
+  'stele',
+  'stamen',
+  'sepal'
+]);
+
+const DECOUPLED_ORGAN_KEY_SET = new Set(DECOUPLED_ORGAN_KEYS);
+
+function hasOwnKeys(obj) {
+  return Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+}
+
+function deepClonePlain(value, seen = new WeakMap()) {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return Array.from(value);
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  if (Array.isArray(value)) {
+    const arr = new Array(value.length);
+    seen.set(value, arr);
+    for (let i = 0; i < value.length; i++) {
+      arr[i] = deepClonePlain(value[i], seen);
+    }
+    return arr;
+  }
+  const out = {};
+  seen.set(value, out);
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    out[k] = deepClonePlain(value[k], seen);
+  }
+  return out;
+}
+
+function cloneChannelVector(vec) {
+  if (!vec || (!Array.isArray(vec) && !ArrayBuffer.isView(vec))) return null;
+  if (vec instanceof Float64Array) return new Float64Array(vec);
+  if (vec instanceof Float32Array) return new Float32Array(vec);
+  return Array.from(vec);
+}
+
+function extractNumericVector(value, expectedLen) {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) {
+    return cloneChannelVector(value);
+  }
+  if (typeof value === 'object') {
+    const candidate =
+      (expectedLen === MANIFOLD_104D_DIM
+        ? (value.channels104 || value.vector104 || value.manifold104 || value.vector || value.channels || value.values)
+        : null) ||
+      (expectedLen === MANIFOLD_40D_DIM
+        ? (value.channels40 || value.vector40 || value.manifold40 || value.vector || value.channels || value.values)
+        : null) ||
+      value.vector ||
+      value.channels ||
+      value.values ||
+      value.manifold ||
+      value.tensor ||
+      value.data;
+    if (Array.isArray(candidate) || ArrayBuffer.isView(candidate)) {
+      return cloneChannelVector(candidate);
+    }
+  }
+  return null;
+}
+
+function normalizeWorldManifoldDimension(dimension, hasChannels104 = false) {
+  if (dimension === undefined || dimension === null) {
+    return hasChannels104 ? MANIFOLD_104D_DIM : MANIFOLD_40D_DIM;
+  }
+  if (typeof dimension === 'string') {
+    const trimmed = dimension.trim().toUpperCase();
+    if (trimmed === '40' || trimmed === '40D') return MANIFOLD_40D_DIM;
+    if (trimmed === '104' || trimmed === '104D') return MANIFOLD_104D_DIM;
+  }
+  const num = Number(dimension);
+  if (num === MANIFOLD_40D_DIM) return MANIFOLD_40D_DIM;
+  if (num === MANIFOLD_104D_DIM) return MANIFOLD_104D_DIM;
+  throw new RangeError(
+    `SpheroidBotanicalWorld V2 dimension must be ${MANIFOLD_40D_DIM} or ${MANIFOLD_104D_DIM}; received ${String(dimension)}`
+  );
+}
+
+function extractRawOrganOverrides(opts, city, cityIndex) {
+  if (!opts || typeof opts !== 'object') return null;
+
+  let raw = null;
+  if (opts.cityOrganOverrides !== undefined && opts.cityOrganOverrides !== null) {
+    if (typeof opts.cityOrganOverrides === 'function') {
+      raw = opts.cityOrganOverrides(city, cityIndex);
+    } else if (opts.cityOrganOverrides instanceof Map) {
+      raw = opts.cityOrganOverrides.get(cityIndex) ?? null;
+    } else if (Array.isArray(opts.cityOrganOverrides)) {
+      raw = opts.cityOrganOverrides[cityIndex] ?? null;
+    } else if (typeof opts.cityOrganOverrides === 'object') {
+      raw = opts.cityOrganOverrides[cityIndex] ?? null;
+    }
+  }
+
+  if (!hasOwnKeys(raw) && opts.organOverrides !== undefined && opts.organOverrides !== null) {
+    raw = typeof opts.organOverrides === 'function'
+      ? opts.organOverrides(city, cityIndex)
+      : opts.organOverrides;
+  }
+
+  if (!hasOwnKeys(raw) && opts.overrides !== undefined && opts.overrides !== null) {
+    raw = typeof opts.overrides === 'function'
+      ? opts.overrides(city, cityIndex)
+      : opts.overrides;
+  }
+
+  if (!hasOwnKeys(raw)) {
+    let foundDirect = false;
+    const direct = {};
+    for (let i = 0; i < DECOUPLED_ORGAN_KEYS.length; i++) {
+      const key = DECOUPLED_ORGAN_KEYS[i];
+      if (opts[key] !== undefined && opts[key] !== null) {
+        direct[key] = opts[key];
+        foundDirect = true;
+      }
+    }
+    if (foundDirect) raw = direct;
+  }
+
+  if (!hasOwnKeys(raw)) return null;
+  return deepClonePlain(raw);
+}
+
+function stripDirectOrganKeys(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  const out = {};
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k === 'overrides' || k === 'cityOrganOverrides' || DECOUPLED_ORGAN_KEY_SET.has(k)) {
+      continue;
+    }
+    out[k] = obj[k];
+  }
+  return out;
+}
+
+function coerceVectorInputToConfig(vecInput, extraOpts = {}) {
+  const vec = cloneChannelVector(vecInput);
+  if (!vec) return null;
+  if (vec.length === MANIFOLD_104D_DIM) {
+    return {
+      ...extraOpts,
+      channels104: vec,
+      dimension: extraOpts.dimension ?? MANIFOLD_104D_DIM
+    };
+  }
+  if (vec.length === MANIFOLD_40D_DIM) {
+    return {
+      ...extraOpts,
+      channels40: vec,
+      dimension: extraOpts.dimension ?? MANIFOLD_40D_DIM
+    };
+  }
+  if (vec.length === 6) {
+    const z6 = Array.from(vec);
+    return {
+      ...extraOpts,
+      z6,
+      channels40: mapBotanicalLatent6ToChannels40(z6)
+    };
+  }
+  return null;
+}
+
+function invokeDecoupledAssembler(assemblyConfig) {
+  if (typeof assembleDecoupledFlora === 'function') {
+    return assembleDecoupledFlora(assemblyConfig);
+  }
+  if (GoldenDecoupledFloraAssembler && typeof GoldenDecoupledFloraAssembler.assemble === 'function') {
+    return GoldenDecoupledFloraAssembler.assemble(assemblyConfig);
+  }
+  throw new TypeError('SpheroidBotanicalWorld V2 assembleDecoupledFlora export is unavailable');
+}
+
+/**
+ * Tokenizes botanical flora across a SpheroidBotanicalWorld (or a single flora/city state)
+ * into V2 GoldenBotanicalGeoTokenizer tokens supporting both 40D (rung k=5) and 104D (rung k=6)
+ * manifolds without mutating any legacy world state.
+ */
+export function tokenizeWorldFlora(worldOrInput, opts = {}) {
+  if (!worldOrInput || typeof worldOrInput !== 'object') {
+    if (opts && typeof opts === 'object') {
+      const merged = { ...opts };
+      const rawOverrides = extractRawOrganOverrides(merged, null, 0);
+      const clean = stripDirectOrganKeys(merged);
+      if (rawOverrides) {
+        clean.organOverrides = createDecoupledOrganOverrides(rawOverrides);
+      }
+      return tokenizeFlora(clean);
+    }
+    return tokenizeFlora(opts);
+  }
+
+  if (Array.isArray(worldOrInput) || ArrayBuffer.isView(worldOrInput)) {
+    const coerced = coerceVectorInputToConfig(worldOrInput, opts && typeof opts === 'object' ? opts : {});
+    if (!coerced) {
+      return tokenizeFlora(cloneChannelVector(worldOrInput));
+    }
+    return tokenizeWorldFlora(coerced);
+  }
+
+  const world = Array.isArray(worldOrInput.cities)
+    ? worldOrInput
+    : (worldOrInput.world && Array.isArray(worldOrInput.world.cities) ? worldOrInput.world : null);
+  const effectiveOpts = (world && world !== worldOrInput)
+    ? { ...worldOrInput, ...opts }
+    : (opts || {});
+
+  if (!world) {
+    const merged = { ...worldOrInput, ...effectiveOpts };
+    const dimension = normalizeWorldManifoldDimension(merged.dimension, Boolean(merged.channels104));
+    const rungK = dimension === MANIFOLD_104D_DIM ? 6 : 5;
+    const hasSeed = merged.seed !== undefined && Number.isFinite(Number(merged.seed));
+    const explicit104 = merged.channels104
+      ? (extractNumericVector(merged.channels104, MANIFOLD_104D_DIM) || cloneChannelVector(merged.channels104))
+      : null;
+    let channels40 = merged.channels40
+      ? (extractNumericVector(merged.channels40, MANIFOLD_40D_DIM) || cloneChannelVector(merged.channels40))
+      : ((Array.isArray(merged.z6) || ArrayBuffer.isView(merged.z6)) && merged.z6.length === 6
+        ? mapBotanicalLatent6ToChannels40(Array.from(merged.z6))
+        : null);
+    if (!channels40 && explicit104) {
+      const recovered = fromManifold104D(explicit104);
+      channels40 = extractNumericVector(recovered, MANIFOLD_40D_DIM) || recovered;
+    }
+    let channels104 = explicit104;
+    if (dimension === MANIFOLD_104D_DIM && !channels104 && channels40) {
+      const lifted = hasSeed
+        ? toManifold104D(channels40, Math.trunc(Number(merged.seed)))
+        : toManifold104D(channels40);
+      channels104 = extractNumericVector(lifted, MANIFOLD_104D_DIM) || lifted;
+    }
+    const rawOverrides = extractRawOrganOverrides(merged, worldOrInput, 0);
+    const cleanInput = stripDirectOrganKeys(merged);
+    if (channels40) cleanInput.channels40 = channels40;
+    if (channels104) cleanInput.channels104 = channels104;
+    cleanInput.dimension = dimension;
+    cleanInput.rungK = rungK;
+    if (rawOverrides) {
+      cleanInput.organOverrides = createDecoupledOrganOverrides(rawOverrides);
+    }
+    return tokenizeFlora(cleanInput);
+  }
+
+  const dimension = normalizeWorldManifoldDimension(
+    effectiveOpts.dimension,
+    Boolean(effectiveOpts.channels104)
+  );
+  const baseSeed = Number.isFinite(Number(effectiveOpts.seed))
+    ? Math.trunc(Number(effectiveOpts.seed))
+    : 1;
+  const rungK = dimension === MANIFOLD_104D_DIM ? 6 : 5;
+
+  let indices;
+  if (Number.isInteger(effectiveOpts.cityIndex)) {
+    const idx = effectiveOpts.cityIndex;
+    if (idx < 0 || idx >= world.cities.length) {
+      throw new RangeError(`City index ${idx} out of range [0, ${world.cities.length})`);
+    }
+    indices = [idx];
+  } else if (Array.isArray(effectiveOpts.cityIndices)) {
+    indices = effectiveOpts.cityIndices.map((idx) => {
+      const i = Math.trunc(Number(idx));
+      if (!Number.isInteger(i) || i < 0 || i >= world.cities.length) {
+        throw new RangeError(`City index ${idx} out of range [0, ${world.cities.length})`);
+      }
+      return i;
+    });
+  } else {
+    indices = new Array(world.cities.length);
+    for (let i = 0; i < world.cities.length; i++) indices[i] = i;
+  }
+
+  const cityTokens = new Array(indices.length);
+  for (let pos = 0; pos < indices.length; pos++) {
+    const idx = indices[pos];
+    const city = world.cities[idx];
+    const citySeed = baseSeed + idx;
+    const baseChannels40 = cloneChannelVector(city.channels40);
+    const explicit104 = (indices.length === 1 && effectiveOpts.channels104)
+      ? (extractNumericVector(effectiveOpts.channels104, MANIFOLD_104D_DIM) || cloneChannelVector(effectiveOpts.channels104))
+      : null;
+    const channels40 = explicit104
+      ? (extractNumericVector(fromManifold104D(explicit104), MANIFOLD_40D_DIM) || baseChannels40)
+      : baseChannels40;
+    const raw104 = explicit104
+      ? explicit104
+      : (dimension === MANIFOLD_104D_DIM ? toManifold104D(channels40, citySeed) : null);
+    const channels104 = raw104
+      ? (extractNumericVector(raw104, MANIFOLD_104D_DIM) || raw104)
+      : null;
+    const rawOverrides = extractRawOrganOverrides(effectiveOpts, city, idx);
+    const cleanOverrides = rawOverrides ? createDecoupledOrganOverrides(rawOverrides) : undefined;
+
+    const floraInput = {
+      index: city.index,
+      niche: city.niche,
+      z6: city.z6.slice(),
+      channels40,
+      ...(channels104 ? { channels104 } : {}),
+      dimension,
+      rungK,
+      seed: citySeed,
+      ...(cleanOverrides ? { organOverrides: cleanOverrides } : {}),
+      ...(effectiveOpts.primitiveType !== undefined ? { primitiveType: effectiveOpts.primitiveType } : {}),
+      ...(city.organDag ? { organDag: city.organDag } : {})
+    };
+
+    const tokenResult = tokenizeFlora(floraInput);
+    const tokens = (
+      tokenResult &&
+      typeof tokenResult === 'object' &&
+      !ArrayBuffer.isView(tokenResult) &&
+      !Array.isArray(tokenResult)
+    )
+      ? (tokenResult.tokens || tokenResult.tokenIds || tokenResult)
+      : tokenResult;
+
+    cityTokens[pos] = {
+      cityIndex: city.index,
+      niche: city.niche,
+      dimension,
+      rungK,
+      seed: citySeed,
+      tokens,
+      tokenResult
+    };
+  }
+
+  return {
+    M: world.M,
+    dimension,
+    rungK,
+    seed: baseSeed,
+    cityCount: cityTokens.length,
+    cities: cityTokens,
+    tokens: cityTokens.length === 1
+      ? cityTokens[0].tokens
+      : cityTokens.map((entry) => entry.tokens)
+  };
+}
+
+/**
+ * Assembles decoupled V2 flora across a SpheroidBotanicalWorld (or single flora/city spec),
+ * accepting optional `dimension = 40 | 104`, optional V2 geometric primitive evaluation, and
+ * freshly cloned decoupled per-organ alignment/albedo overrides enforcing exact 0.0 leaf/petal cross-talk.
+ */
+export function assembleDecoupledWorldFlora(worldOrConfig, opts = {}) {
+  if (!worldOrConfig || typeof worldOrConfig !== 'object') {
+    const cfg = (opts && typeof opts === 'object') ? { ...opts } : {};
+    const dimension = normalizeWorldManifoldDimension(cfg.dimension, Boolean(cfg.channels104));
+    const rawOverrides = extractRawOrganOverrides(cfg, null, 0);
+    const cleanOverrides = rawOverrides ? createDecoupledOrganOverrides(rawOverrides) : undefined;
+    const cleanCfg = stripDirectOrganKeys(cfg);
+    return invokeDecoupledAssembler({
+      ...cleanCfg,
+      dimension,
+      ...(cleanOverrides ? { organOverrides: cleanOverrides } : {})
+    });
+  }
+
+  if (Array.isArray(worldOrConfig) || ArrayBuffer.isView(worldOrConfig)) {
+    const coerced = coerceVectorInputToConfig(worldOrConfig, opts && typeof opts === 'object' ? opts : {});
+    if (coerced) {
+      return assembleDecoupledWorldFlora(coerced);
+    }
+  }
+
+  const world = Array.isArray(worldOrConfig.cities)
+    ? worldOrConfig
+    : (worldOrConfig.world && Array.isArray(worldOrConfig.world.cities) ? worldOrConfig.world : null);
+  const effectiveOpts = (world && world !== worldOrConfig)
+    ? { ...worldOrConfig, ...opts }
+    : (opts || {});
+
+  if (!world) {
+    const merged = { ...worldOrConfig, ...effectiveOpts };
+    const dimension = normalizeWorldManifoldDimension(merged.dimension, Boolean(merged.channels104));
+    const seed = Number.isFinite(Number(merged.seed)) ? Math.trunc(Number(merged.seed)) : 1;
+    const explicit104 = merged.channels104
+      ? (extractNumericVector(merged.channels104, MANIFOLD_104D_DIM) || cloneChannelVector(merged.channels104))
+      : null;
+    let channels40 = merged.channels40
+      ? (extractNumericVector(merged.channels40, MANIFOLD_40D_DIM) || cloneChannelVector(merged.channels40))
+      : ((Array.isArray(merged.z6) || ArrayBuffer.isView(merged.z6)) && merged.z6.length === 6
+        ? mapBotanicalLatent6ToChannels40(Array.from(merged.z6))
+        : null);
+    if (!channels40 && explicit104) {
+      const recovered = fromManifold104D(explicit104);
+      channels40 = extractNumericVector(recovered, MANIFOLD_40D_DIM) || recovered;
+    }
+    const rawOverrides = extractRawOrganOverrides(merged, worldOrConfig, 0);
+    const cleanOverrides = rawOverrides ? createDecoupledOrganOverrides(rawOverrides) : undefined;
+    const cleanMerged = stripDirectOrganKeys(merged);
+    const assembled = invokeDecoupledAssembler({
+      ...cleanMerged,
+      ...(channels40 ? { channels40 } : {}),
+      ...(explicit104 ? { channels104: explicit104 } : {}),
+      dimension,
+      seed,
+      ...(cleanOverrides ? { organOverrides: cleanOverrides } : {})
+    });
+    let channels104 = null;
+    if (dimension === MANIFOLD_104D_DIM) {
+      if (assembled && assembled.channels104) {
+        channels104 = extractNumericVector(assembled.channels104, MANIFOLD_104D_DIM) || cloneChannelVector(assembled.channels104);
+      } else if (explicit104) {
+        channels104 = explicit104;
+      } else if (channels40) {
+        const lifted = toManifold104D(channels40, seed);
+        channels104 = extractNumericVector(lifted, MANIFOLD_104D_DIM) || lifted;
+      }
+    }
+    const primitive = (assembled && assembled.primitive) || (
+      merged.primitiveType !== undefined
+        ? evaluateGeometricPrimitiveV2(merged.primitiveType, merged.primitiveParams || {})
+        : null
+    );
+    const resolvedOverrides = cleanOverrides
+      ? deepClonePlain(cleanOverrides)
+      : ((assembled && assembled.organOverrides) ? deepClonePlain(assembled.organOverrides) : null);
+    return {
+      ...assembled,
+      dimension,
+      seed,
+      channels40: (assembled && assembled.channels40) || channels40,
+      ...(channels104 ? { channels104 } : {}),
+      ...(primitive ? { primitive } : {}),
+      organOverrides: resolvedOverrides
+    };
+  }
+
+  const dimension = normalizeWorldManifoldDimension(
+    effectiveOpts.dimension,
+    Boolean(effectiveOpts.channels104)
+  );
+  const baseSeed = Number.isFinite(Number(effectiveOpts.seed))
+    ? Math.trunc(Number(effectiveOpts.seed))
+    : 1;
+
+  let indices;
+  if (Number.isInteger(effectiveOpts.cityIndex)) {
+    const idx = effectiveOpts.cityIndex;
+    if (idx < 0 || idx >= world.cities.length) {
+      throw new RangeError(`City index ${idx} out of range [0, ${world.cities.length})`);
+    }
+    indices = [idx];
+  } else if (Array.isArray(effectiveOpts.cityIndices)) {
+    indices = effectiveOpts.cityIndices.map((idx) => {
+      const i = Math.trunc(Number(idx));
+      if (!Number.isInteger(i) || i < 0 || i >= world.cities.length) {
+        throw new RangeError(`City index ${idx} out of range [0, ${world.cities.length})`);
+      }
+      return i;
+    });
+  } else {
+    indices = new Array(world.cities.length);
+    for (let i = 0; i < world.cities.length; i++) indices[i] = i;
+  }
+
+  const frameStates = (effectiveOpts.frameEval && Array.isArray(effectiveOpts.frameEval.states))
+    ? effectiveOpts.frameEval.states
+    : null;
+
+  const assembledCities = new Array(indices.length);
+
+  for (let pos = 0; pos < indices.length; pos++) {
+    const idx = indices[pos];
+    const city = world.cities[idx];
+    const citySeed = baseSeed + idx;
+    const baseChannels40 = cloneChannelVector(city.channels40);
+    const explicit104 = (indices.length === 1 && effectiveOpts.channels104)
+      ? (extractNumericVector(effectiveOpts.channels104, MANIFOLD_104D_DIM) || cloneChannelVector(effectiveOpts.channels104))
+      : null;
+    const channels40 = explicit104
+      ? (extractNumericVector(fromManifold104D(explicit104), MANIFOLD_40D_DIM) || baseChannels40)
+      : baseChannels40;
+
+    const rawOverrides = extractRawOrganOverrides(effectiveOpts, city, idx);
+    const cleanOverrides = rawOverrides ? createDecoupledOrganOverrides(rawOverrides) : undefined;
+
+    const assemblyConfig = {
+      channels40,
+      ...(explicit104 ? { channels104: explicit104 } : {}),
+      dimension,
+      seed: citySeed,
+      presetName: `city_${city.index}_${city.niche}`,
+      ...(cleanOverrides ? { organOverrides: cleanOverrides } : {}),
+      ...(effectiveOpts.primitiveType !== undefined ? { primitiveType: effectiveOpts.primitiveType } : {}),
+      ...(effectiveOpts.primitiveParams !== undefined ? { primitiveParams: deepClonePlain(effectiveOpts.primitiveParams) } : {})
+    };
+
+    const assembled = invokeDecoupledAssembler(assemblyConfig);
+
+    let channels104 = null;
+    if (dimension === MANIFOLD_104D_DIM) {
+      if (assembled && assembled.channels104) {
+        channels104 = extractNumericVector(assembled.channels104, MANIFOLD_104D_DIM) || assembled.channels104;
+      } else if (explicit104) {
+        channels104 = explicit104;
+      } else {
+        const lifted = toManifold104D(channels40, citySeed);
+        channels104 = extractNumericVector(lifted, MANIFOLD_104D_DIM) || lifted;
+      }
+    }
+
+    const primitive = (assembled && assembled.primitive) || (
+      effectiveOpts.primitiveType !== undefined
+        ? evaluateGeometricPrimitiveV2(effectiveOpts.primitiveType, effectiveOpts.primitiveParams || {})
+        : null
+    );
+
+    let tokens = (assembled && assembled.tokens) || null;
+    if (!tokens && effectiveOpts.includeTokens) {
+      const tokOut = tokenizeFlora({
+        index: city.index,
+        niche: city.niche,
+        z6: city.z6.slice(),
+        channels40,
+        ...(channels104 ? { channels104 } : {}),
+        dimension,
+        rungK: dimension === MANIFOLD_104D_DIM ? 6 : 5,
+        seed: citySeed,
+        ...(cleanOverrides ? { organOverrides: cleanOverrides } : {})
+      });
+      tokens = (
+        tokOut &&
+        typeof tokOut === 'object' &&
+        !ArrayBuffer.isView(tokOut) &&
+        !Array.isArray(tokOut)
+      )
+        ? (tokOut.tokens || tokOut.tokenIds || tokOut)
+        : tokOut;
+    }
+
+    const organDag = assembled ? (assembled.organDag || assembled.dag || null) : null;
+    const cityFrameState = frameStates ? frameStates[idx] : null;
+    const resolvedOverrides = cleanOverrides
+      ? deepClonePlain(cleanOverrides)
+      : ((assembled && assembled.organOverrides) ? deepClonePlain(assembled.organOverrides) : null);
+
+    assembledCities[pos] = {
+      index: city.index,
+      niche: city.niche,
+      dimension,
+      seed: citySeed,
+      z6: city.z6.slice(),
+      channels40,
+      channels104,
+      organDag,
+      organOverrides: resolvedOverrides,
+      primitive,
+      tokens,
+      assembled,
+      ...(cityFrameState ? {
+        surfacePos: cityFrameState.surfacePos.slice(),
+        crownWorld: cityFrameState.crownWorld.slice(),
+        cityLocusWorld: cityFrameState.cityLocusWorld.slice(),
+        plantScale: cityFrameState.plantScale
+      } : {})
+    };
+  }
+
+  const primary = assembledCities.length > 0 ? assembledCities[0] : null;
+
+  return {
+    M: world.M,
+    dimension,
+    seed: baseSeed,
+    primitiveType: effectiveOpts.primitiveType ?? null,
+    cityCount: assembledCities.length,
+    cities: assembledCities,
+    flora: primary,
+    organDag: primary ? primary.organDag : null,
+    channels40: primary ? primary.channels40 : null,
+    channels104: primary ? primary.channels104 : null,
+    primitive: primary ? primary.primitive : null,
+    tokens: primary ? primary.tokens : null,
+    organOverrides: (primary && primary.organOverrides) ? deepClonePlain(primary.organOverrides) : null
+  };
+}
+
+const SPHEROID_WORLD_V2_DESCRIPTOR = Object.freeze({
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora,
+  tokenizeWorldFlora,
+  assembleDecoupledWorldFlora
+});
+
+function attachSpheroidWorldV2Helpers(world) {
+  if (!world || typeof world !== 'object') return world;
+
+  Object.defineProperties(world, {
+    toManifold104D: {
+      value(channels40OrCity, ...rest) {
+        if (channels40OrCity === undefined || channels40OrCity === null) {
+          const seedArg = rest.length > 0 ? rest[0] : 1;
+          const baseSeed = Number.isFinite(Number(seedArg)) ? Math.trunc(Number(seedArg)) : 1;
+          return world.cities.map((c, idx) => toManifold104D(c.channels40, baseSeed + idx));
+        }
+        if (typeof channels40OrCity === 'number') {
+          const idx = Math.trunc(channels40OrCity);
+          if (idx < 0 || idx >= world.cities.length) {
+            throw new RangeError(`City index ${idx} out of range [0, ${world.cities.length})`);
+          }
+          return rest.length > 0
+            ? toManifold104D(world.cities[idx].channels40, ...rest)
+            : toManifold104D(world.cities[idx].channels40);
+        }
+        if (
+          typeof channels40OrCity === 'object' &&
+          !Array.isArray(channels40OrCity) &&
+          !ArrayBuffer.isView(channels40OrCity) &&
+          channels40OrCity.channels40
+        ) {
+          return rest.length > 0
+            ? toManifold104D(channels40OrCity.channels40, ...rest)
+            : toManifold104D(channels40OrCity.channels40);
+        }
+        return rest.length > 0
+          ? toManifold104D(channels40OrCity, ...rest)
+          : toManifold104D(channels40OrCity);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    fromManifold104D: {
+      value(channels104OrList, ...rest) {
+        if (
+          Array.isArray(channels104OrList) &&
+          channels104OrList.length > 0 &&
+          channels104OrList[0] !== null &&
+          typeof channels104OrList[0] === 'object'
+        ) {
+          return channels104OrList.map((vec) => (
+            rest.length > 0 ? fromManifold104D(vec, ...rest) : fromManifold104D(vec)
+          ));
+        }
+        return rest.length > 0
+          ? fromManifold104D(channels104OrList, ...rest)
+          : fromManifold104D(channels104OrList);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    tokenizeFlora: {
+      value(...args) {
+        return tokenizeFlora(...args);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    tokenizeWorldFlora: {
+      value(optsOrCityIndex = {}, maybeOpts = undefined) {
+        if (typeof optsOrCityIndex === 'number') {
+          return tokenizeWorldFlora(world, { ...(maybeOpts || {}), cityIndex: optsOrCityIndex });
+        }
+        return tokenizeWorldFlora(world, optsOrCityIndex || {});
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    evaluateGeometricPrimitiveV2: {
+      value(...args) {
+        return evaluateGeometricPrimitiveV2(...args);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    createDecoupledOrganOverrides: {
+      value(...args) {
+        return createDecoupledOrganOverrides(...args);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    assembleDecoupledFlora: {
+      value(...args) {
+        return assembleDecoupledFlora(...args);
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    assembleDecoupledWorldFlora: {
+      value(optsOrCityIndex = {}, maybeOpts = undefined) {
+        if (typeof optsOrCityIndex === 'number') {
+          return assembleDecoupledWorldFlora(world, { ...(maybeOpts || {}), cityIndex: optsOrCityIndex });
+        }
+        return assembleDecoupledWorldFlora(world, optsOrCityIndex || {});
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true
+    },
+    v2: {
+      value: SPHEROID_WORLD_V2_DESCRIPTOR,
+      enumerable: false,
+      configurable: true,
+      writable: false
+    }
+  });
+
+  return world;
+}
+    

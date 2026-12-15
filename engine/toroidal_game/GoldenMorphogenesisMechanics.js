@@ -1,6 +1,35 @@
 import { PHI, INV_PHI, LOG_PHI, CONSTANT_C, glog, gexp, fastParabolicGLog, fastParabolicGExp, quantxIndex, dequantx, quantizeGoldenHarmonicLadder, DEFAULT_GAMMA_PHI_RATIO, hLog, hExp, fBandJump, packEvenFibHarmonicChord, peelEvenFibHarmonicChord } from '../../codec/GoldenLogBridge.js';
 import { PHI_INV2, packGloatLensHeader, unpackGloatLensHeader, evalDualDensityCollar, pack4xUProb8, swarUProb8BeerLambertStep } from '../../codec/GoldenGloatLensAndSeam.js';
 import { lookAtQuat, quatFromAxisAngle } from './ToroidalManifoldEngine.js';
+import {
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora,
+} from '../manifold_torus/CrossingBotanicalTorusEngine.js';
+
+export {
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora,
+};
 
 export const GOLDEN_ANGLE_RAD = 2 * Math.PI * PHI_INV2;
 export const PLANT_INSTANCE_BYTE_SIZE = 64;
@@ -440,6 +469,84 @@ function crossVec3(a, b) {
   ];
 }
 
+function clampUnit01(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num >= 1 ? 1 : num;
+}
+
+/**
+ * Projects a morphogenesis plant snapshot, profile, and golden spectrum into a
+ * normalized 40D (34 active + 6 soil-locked) channel tensor for V2 scaling.
+ */
+export function buildMorphogenesisChannels40(
+  snapshot = {},
+  profile = null,
+  spectrum = null,
+  { soilAnchor = null } = {},
+) {
+  const dim40 = Number(MANIFOLD_40D_DIM) || 40;
+  const uMorph = clampUnit01(snapshot.uMorph ?? profile?.u ?? 0.5);
+  const modeIdx = Math.max(0, Math.min(4, Math.trunc(Number(snapshot.toroidMode) || 0)));
+  const prof = profile || evaluateMorphogenesisProfile(uMorph);
+  const spec = spectrum || evaluateGoldenSpectrum(uMorph, { modeIndex: modeIdx });
+
+  const channels = new Float32Array(dim40);
+  const goldenPhase = Number.isFinite(Number(snapshot.goldenPhaseRad)) ? Number(snapshot.goldenPhaseRad) : 0.0;
+  const wrappedPhase = ((goldenPhase % TWO_PI) + TWO_PI) % TWO_PI;
+  const hueShift = clampUnit01(snapshot.spectralHueShift ?? 0.0);
+  const majorR = Number.isFinite(Number(snapshot.toroidMajorR)) ? Number(snapshot.toroidMajorR) : 0.62;
+  const minorR = Number.isFinite(Number(snapshot.toroidMinorR)) ? Number(snapshot.toroidMinorR) : 0.34;
+  const plotX = Number.isFinite(Number(snapshot.plotCenterX)) ? Number(snapshot.plotCenterX) : 0.0;
+  const plotY = Number.isFinite(Number(snapshot.plotCenterY)) ? Number(snapshot.plotCenterY) : 0.0;
+
+  channels[0] = uMorph;
+  channels[1] = clampUnit01((snapshot.phaseId ?? prof.phaseId) / 3);
+  channels[2] = clampUnit01(snapshot.outerRadius ?? prof.outerRadius);
+  channels[3] = clampUnit01((snapshot.discThickness ?? prof.discThickness) * 10.0);
+  channels[4] = clampUnit01((snapshot.seedCoreRadius ?? prof.seedCoreRadius) * 5.0);
+  channels[5] = clampUnit01(Math.tanh((snapshot.energyDensity ?? prof.energyDensity) * 0.05));
+  channels[6] = clampUnit01(snapshot.shootHeight ?? prof.shootHeight);
+  channels[7] = clampUnit01(snapshot.rootDepth ?? prof.rootDepth);
+  channels[8] = clampUnit01((snapshot.whorlCount ?? prof.whorlCount) / 13);
+  channels[9] = clampUnit01(modeIdx / 4);
+  channels[10] = clampUnit01(wrappedPhase / TWO_PI);
+  channels[11] = hueShift;
+  channels[12] = clampUnit01(majorR);
+  channels[13] = clampUnit01(minorR);
+  channels[14] = clampUnit01(prof.bladeArch);
+  channels[15] = clampUnit01(prof.bladeSharpness);
+  channels[16] = clampUnit01(prof.rootHelixTwist / 5.0);
+  channels[17] = clampUnit01(prof.collarStrength);
+  channels[18] = clampUnit01(Math.tanh(spec.fundamental));
+  channels[19] = clampUnit01(Math.tanh(spec.overtonePhi * INV_PHI));
+  channels[20] = clampUnit01(Math.tanh(spec.overtonePhi2 * PHI_INV2));
+  channels[21] = clampUnit01(spec.envelopeBell);
+  channels[22] = clampUnit01(Math.tanh(spec.spectralEnergy));
+  channels[23] = clampUnit01(spec.activeWhorlCount / 13);
+
+  for (let k = 0; k < 10; k++) {
+    const theta = wrappedPhase + (k + 1) * GOLDEN_ANGLE_RAD + uMorph * Math.PI * PHI_INV2;
+    const harmonic = 0.5 + 0.5 * Math.sin(theta + hueShift * TWO_PI * INV_PHI);
+    channels[24 + k] = clampUnit01(harmonic);
+  }
+
+  if (soilAnchor && soilAnchor.length >= 6) {
+    for (let s = 0; s < 6; s++) {
+      channels[34 + s] = clampUnit01(soilAnchor[s]);
+    }
+  } else {
+    channels[34] = clampUnit01(0.5 + 0.5 * Math.tanh(plotX * 0.25));
+    channels[35] = clampUnit01(0.5 + 0.5 * Math.tanh(plotY * 0.25));
+    channels[36] = clampUnit01(prof.rootDepth);
+    channels[37] = clampUnit01(majorR / (majorR + minorR + 1e-6));
+    channels[38] = clampUnit01(minorR / (majorR + 1e-6));
+    channels[39] = clampUnit01(0.5 + 0.5 * Math.cos(wrappedPhase + prof.rootHelixTwist * INV_PHI));
+  }
+
+  return channels;
+}
+
 /**
  * Creates a zero-allocation Structure-of-Arrays toroidal garden simulation and
  * uniform/instance buffer packer for MxM square plant plots.
@@ -861,7 +968,125 @@ export function createToroidalGardenMechanics({
     };
   }
 
-  return {
+  function buildPlantChannels40(index, opts = {}) {
+    const snap = getPlantSnapshot(index);
+    const idx = Math.trunc(Number(index));
+    const prof = evaluateMorphogenesisProfile(snap.uMorph, {
+      quantizeBands: soa.quantizeFlag[idx] !== 0,
+      subBands: bands,
+    });
+    const spec = evaluateGoldenSpectrum(snap.uMorph, { modeIndex: snap.toroidMode });
+    return buildMorphogenesisChannels40(snap, prof, spec, opts);
+  }
+
+  function gardenToManifold104D(channelsOrIndex, seedOverride) {
+    if (typeof channelsOrIndex === 'number') {
+      const idx = Math.trunc(channelsOrIndex);
+      const vec40 = buildPlantChannels40(idx);
+      return toManifold104D(vec40, seedOverride !== undefined ? seedOverride : (seedNum + idx));
+    }
+    if (channelsOrIndex === undefined || channelsOrIndex === null) {
+      const vec40 = buildPlantChannels40(0);
+      return toManifold104D(vec40, seedOverride !== undefined ? seedOverride : seedNum);
+    }
+    return toManifold104D(channelsOrIndex, seedOverride !== undefined ? seedOverride : seedNum);
+  }
+
+  function gardenFromManifold104D(channels104) {
+    return fromManifold104D(channels104);
+  }
+
+  function gardenTokenizeFlora(floraInputOrIndex, opts = {}) {
+    if (typeof floraInputOrIndex === 'number' || floraInputOrIndex === undefined || floraInputOrIndex === null) {
+      const idx = typeof floraInputOrIndex === 'number' ? Math.trunc(floraInputOrIndex) : 0;
+      const channels40 = buildPlantChannels40(idx, opts);
+      const dim = opts.dimension === MANIFOLD_40D_DIM ? MANIFOLD_40D_DIM : MANIFOLD_104D_DIM;
+      const floraSeed = opts.seed !== undefined ? opts.seed : (seedNum + idx);
+      const channels104 = dim === MANIFOLD_104D_DIM ? toManifold104D(channels40, floraSeed) : undefined;
+      const organOverrides = opts.organOverrides !== undefined
+        ? createDecoupledOrganOverrides(opts.organOverrides)
+        : undefined;
+      return tokenizeFlora({
+        ...opts,
+        channels40,
+        ...(channels104 !== undefined ? { channels104 } : {}),
+        dimension: dim,
+        seed: floraSeed,
+        ...(organOverrides !== undefined ? { organOverrides } : {}),
+      });
+    }
+    return tokenizeFlora(floraInputOrIndex);
+  }
+
+  function gardenEvaluateGeometricPrimitiveV2(type, params = {}) {
+    return evaluateGeometricPrimitiveV2(type, params);
+  }
+
+  function gardenAssembleDecoupledFlora(configOrIndex = {}, opts = {}) {
+    if (typeof configOrIndex === 'number') {
+      const idx = Math.trunc(configOrIndex);
+      const channels40 = buildPlantChannels40(idx, opts);
+      const floraSeed = opts.seed !== undefined ? opts.seed : (seedNum + idx);
+      const organOverrides = opts.organOverrides !== undefined
+        ? createDecoupledOrganOverrides(opts.organOverrides)
+        : undefined;
+      return assembleDecoupledFlora({
+        ...opts,
+        channels40,
+        seed: floraSeed,
+        ...(organOverrides !== undefined ? { organOverrides } : {}),
+      });
+    }
+    const cfg = (configOrIndex && typeof configOrIndex === 'object') ? { ...configOrIndex } : {};
+    if (cfg.plantIndex !== undefined && cfg.channels40 === undefined && cfg.channels104 === undefined) {
+      cfg.channels40 = buildPlantChannels40(cfg.plantIndex);
+    } else if (cfg.channels40 === undefined && cfg.channels104 === undefined) {
+      cfg.channels40 = buildPlantChannels40(0);
+    }
+    if (cfg.seed === undefined) {
+      cfg.seed = seedNum;
+    }
+    if (cfg.organOverrides !== undefined) {
+      cfg.organOverrides = createDecoupledOrganOverrides(cfg.organOverrides);
+    }
+    return assembleDecoupledFlora(cfg);
+  }
+
+  function getV2Capabilities() {
+    return {
+      manifold40Dim: MANIFOLD_40D_DIM,
+      manifold104Dim: MANIFOLD_104D_DIM,
+      active40Dim: GoldenFibonacciDimensionalManifold?.ACTIVE_40D ?? 34,
+      soil40Dim: GoldenFibonacciDimensionalManifold?.SOIL_40D ?? 6,
+      shells104: GoldenFibonacciDimensionalManifold?.SHELLS_104D ?? 8,
+      aspects104: GoldenFibonacciDimensionalManifold?.ASPECTS_104D ?? 13,
+      gridSide: side,
+      plantCount,
+      seed: seedNum,
+      primitives: typeof GoldenGeometricPrimitivesV2?.listPrimitives === 'function'
+        ? GoldenGeometricPrimitivesV2.listPrimitives()
+        : [],
+    };
+  }
+
+  const v2Helpers = Object.freeze({
+    GoldenFibonacciDimensionalManifold,
+    GoldenBotanicalGeoTokenizer,
+    GoldenGeometricPrimitivesV2,
+    GoldenDecoupledFloraAssembler,
+    MANIFOLD_40D_DIM,
+    MANIFOLD_104D_DIM,
+    createDecoupledOrganOverrides,
+    buildPlantChannels40,
+    toManifold104D: gardenToManifold104D,
+    fromManifold104D: gardenFromManifold104D,
+    tokenizeFlora: gardenTokenizeFlora,
+    evaluateGeometricPrimitiveV2: gardenEvaluateGeometricPrimitiveV2,
+    assembleDecoupledFlora: gardenAssembleDecoupledFlora,
+    getCapabilities: getV2Capabilities,
+  });
+
+  const controller = {
     gridSide: side,
     plantCount,
     cellSize: cellSizeF,
@@ -874,5 +1099,35 @@ export function createToroidalGardenMechanics({
     packGardenUniformBuffer,
     getPlantSnapshot,
   };
+
+  Object.defineProperties(controller, {
+    buildPlantChannels40: { value: buildPlantChannels40, enumerable: false, configurable: true },
+    toManifold104D: { value: gardenToManifold104D, enumerable: false, configurable: true },
+    fromManifold104D: { value: gardenFromManifold104D, enumerable: false, configurable: true },
+    tokenizeFlora: { value: gardenTokenizeFlora, enumerable: false, configurable: true },
+    evaluateGeometricPrimitiveV2: { value: gardenEvaluateGeometricPrimitiveV2, enumerable: false, configurable: true },
+    assembleDecoupledFlora: { value: gardenAssembleDecoupledFlora, enumerable: false, configurable: true },
+    createDecoupledOrganOverrides: { value: createDecoupledOrganOverrides, enumerable: false, configurable: true },
+    getV2Capabilities: { value: getV2Capabilities, enumerable: false, configurable: true },
+    v2: { value: v2Helpers, enumerable: false, configurable: true },
+  });
+
+  return controller;
 }
+
+createToroidalGardenMechanics.v2 = Object.freeze({
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora,
+  buildMorphogenesisChannels40,
+});
     
