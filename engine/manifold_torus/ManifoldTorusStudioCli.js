@@ -13,6 +13,8 @@ import {
 } from '../../codec/ManifoldTorusGloatWireCodec.js';
 import {
   PRESET_NAMES,
+  POLYHEDRAL_PRESET_NAMES,
+  ALL_PRESET_NAMES,
   normalizePresetName,
   createPresetChannels
 } from './ManifoldTorusGeneralEngine.js';
@@ -191,6 +193,47 @@ export function composeWireComparisonPlate(panels, panelWidth, panelHeight, gap 
     width: totalWidth,
     height: panelHeight,
     panelCount: n
+  };
+}
+
+/**
+ * Composes multiple same-size RGBA panels into a cols x rows contact sheet grid
+ * with dark divider borders for polyhedral & manifold showcase plates.
+ */
+export function composeGridPlate(panels, panelWidth, panelHeight, cols = 4, gap = 2) {
+  if (!Array.isArray(panels) || panels.length === 0) {
+    throw new RangeError('composeGridPlate requires at least one panel');
+  }
+  const c = Math.max(1, Math.min(cols, panels.length));
+  const r = Math.ceil(panels.length / c);
+  const totalWidth = c * panelWidth + (c - 1) * gap;
+  const totalHeight = r * panelHeight + (r - 1) * gap;
+  const out = new Uint8Array(totalWidth * totalHeight * 4);
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = 10;
+    out[i + 1] = 14;
+    out[i + 2] = 24;
+    out[i + 3] = 255;
+  }
+  for (let p = 0; p < panels.length; p++) {
+    const raw = panels[p] instanceof Uint8Array ? panels[p] : panels[p].rgba;
+    const col = p % c;
+    const row = Math.floor(p / c);
+    const xOff = col * (panelWidth + gap);
+    const yOff = row * (panelHeight + gap);
+    for (let y = 0; y < panelHeight; y++) {
+      const srcStart = y * panelWidth * 4;
+      const dstStart = ((yOff + y) * totalWidth + xOff) * 4;
+      out.set(raw.subarray(srcStart, srcStart + panelWidth * 4), dstStart);
+    }
+  }
+  return {
+    rgba: out,
+    width: totalWidth,
+    height: totalHeight,
+    cols: c,
+    rows: r,
+    panelCount: panels.length
   };
 }
 
@@ -668,7 +711,10 @@ export function parseStudioCliArgs(argv = []) {
       case '--preset':
       case '-p': {
         const v = nextVal();
-        opts.preset = v.toLowerCase() === 'all' ? 'all' : normalizePresetName(v);
+        const lv = v.toLowerCase();
+        opts.preset = (lv === 'all' || lv === 'polyhedra' || lv === 'all-extended')
+          ? lv
+          : normalizePresetName(v);
         break;
       }
       case '--width':
@@ -818,7 +864,14 @@ export async function runStudioCli(argv = []) {
   const opts = parseStudioCliArgs(argv);
   const renderer = new ManifoldTorusWebGPURenderer();
   const outputs = [];
-  const presetsToRender = opts.preset === 'all' ? [...PRESET_NAMES] : [opts.preset];
+  const presetsToRender =
+    opts.preset === 'all'
+      ? [...PRESET_NAMES]
+      : opts.preset === 'polyhedra'
+        ? [...POLYHEDRAL_PRESET_NAMES]
+        : opts.preset === 'all-extended'
+          ? [...ALL_PRESET_NAMES]
+          : [opts.preset];
 
   const outIsPng = typeof opts.out === 'string' && opts.out.toLowerCase().endsWith('.png');
   const outIsApng = typeof opts.out === 'string' && opts.out.toLowerCase().endsWith('.apng');
@@ -849,8 +902,9 @@ export async function runStudioCli(argv = []) {
         opts.alpha4,
         opts.gamma4
       );
+      const isPolyPreset = String(presetName).startsWith('poly_');
       const camDist = opts.instances > 1 ? Math.max(opts.cameraDist, 4.8) : opts.cameraDist;
-      const camElev = opts.closeup ? 0.72 * camDist * 0.48 : 0.85;
+      const camElev = opts.closeup ? 0.72 * camDist * 0.48 : (isPolyPreset ? 1.38 : 0.85);
       const frameCount = outIsApng || opts.apng ? Math.max(2, opts.frames) : opts.frames;
 
       for (let dIdx = 0; dIdx < diaphModes.length; dIdx++) {
@@ -859,7 +913,8 @@ export async function runStudioCli(argv = []) {
         const framesRgba = [];
 
         for (let f = 0; f < frameCount; f++) {
-          const orbit = (f / Math.max(1, frameCount)) * 2.0 * Math.PI + (opts.closeup ? 0.58 : 0.0);
+          const baseOrbit = opts.closeup ? 0.58 : (isPolyPreset ? 0.62 : 0.0);
+          const orbit = (f / Math.max(1, frameCount)) * 2.0 * Math.PI + baseOrbit;
           const camera = {
             pos: [Math.sin(orbit) * camDist, camElev, Math.cos(orbit) * camDist],
             target: [0, 0, 0],

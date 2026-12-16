@@ -61,6 +61,42 @@ export const PRESET_NAMES = Object.freeze([
   'roots_and_shoots'
 ]);
 
+export const POLYHEDRAL_MODES = Object.freeze({
+  SMOOTH_TORUS: 0,
+  TETRAHEDRON: 1,
+  HEXAHEDRON: 2,
+  OCTAHEDRON: 3,
+  GOLDEN_DODECAHEDRON: 4,
+  GOLDEN_ICOSAHEDRON: 5,
+  RHOMBIC_DODECAHEDRON: 6,
+  KELVIN_CELL: 7,
+  STELLA_OCTANGULA: 8,
+  SMALL_STELLATED_DODECAHEDRON: 9,
+  NGON_PRISM: 10,
+  STAR_POLYGON_PRISM: 11,
+  POLYGONAL_TORUS: 12
+});
+
+export const POLYHEDRAL_PRESET_NAMES = Object.freeze([
+  'poly_tetrahedron',
+  'poly_cube',
+  'poly_octahedron',
+  'poly_golden_dodecahedron',
+  'poly_golden_icosahedron',
+  'poly_rhombic_dodecahedron',
+  'poly_kelvin_cell',
+  'poly_stella_octangula',
+  'poly_stellated_dodecahedron',
+  'poly_hex_prism',
+  'poly_star_pentagram_prism',
+  'poly_hex_torus'
+]);
+
+export const ALL_PRESET_NAMES = Object.freeze([
+  ...PRESET_NAMES,
+  ...POLYHEDRAL_PRESET_NAMES
+]);
+
 const PRESET_ALIAS_MAP = Object.freeze({
   coin: 'calibration_coin',
   calibration_coin: 'calibration_coin',
@@ -72,7 +108,44 @@ const PRESET_ALIAS_MAP = Object.freeze({
   villarceau_shell: 'villarceau_shell',
   roots: 'roots_and_shoots',
   roots_shoots: 'roots_and_shoots',
-  roots_and_shoots: 'roots_and_shoots'
+  roots_and_shoots: 'roots_and_shoots',
+  tetrahedron: 'poly_tetrahedron',
+  poly_tetrahedron: 'poly_tetrahedron',
+  cube: 'poly_cube',
+  hexahedron: 'poly_cube',
+  poly_cube: 'poly_cube',
+  poly_hexahedron: 'poly_cube',
+  octahedron: 'poly_octahedron',
+  poly_octahedron: 'poly_octahedron',
+  dodecahedron: 'poly_golden_dodecahedron',
+  golden_dodecahedron: 'poly_golden_dodecahedron',
+  poly_dodecahedron: 'poly_golden_dodecahedron',
+  poly_golden_dodecahedron: 'poly_golden_dodecahedron',
+  icosahedron: 'poly_golden_icosahedron',
+  golden_icosahedron: 'poly_golden_icosahedron',
+  poly_icosahedron: 'poly_golden_icosahedron',
+  poly_golden_icosahedron: 'poly_golden_icosahedron',
+  rhombic_dodecahedron: 'poly_rhombic_dodecahedron',
+  poly_rhombic_dodecahedron: 'poly_rhombic_dodecahedron',
+  kelvin: 'poly_kelvin_cell',
+  kelvin_cell: 'poly_kelvin_cell',
+  truncated_octahedron: 'poly_kelvin_cell',
+  poly_kelvin_cell: 'poly_kelvin_cell',
+  stella_octangula: 'poly_stella_octangula',
+  poly_stella_octangula: 'poly_stella_octangula',
+  stellated_dodecahedron: 'poly_stellated_dodecahedron',
+  small_stellated_dodecahedron: 'poly_stellated_dodecahedron',
+  poly_stellated_dodecahedron: 'poly_stellated_dodecahedron',
+  hex_prism: 'poly_hex_prism',
+  ngon_prism: 'poly_hex_prism',
+  poly_hex_prism: 'poly_hex_prism',
+  star_prism: 'poly_star_pentagram_prism',
+  pentagram_prism: 'poly_star_pentagram_prism',
+  star_pentagram_prism: 'poly_star_pentagram_prism',
+  poly_star_pentagram_prism: 'poly_star_pentagram_prism',
+  hex_torus: 'poly_hex_torus',
+  polygonal_torus: 'poly_hex_torus',
+  poly_hex_torus: 'poly_hex_torus'
 });
 
 export const CHANNEL_LAYOUT = Object.freeze({
@@ -360,8 +433,11 @@ export function evalWaveforms34(theta, psi, aspectWeights, channels, shellIndex 
     );
   }
 
-  // 5. Azimuthal Pinch + Golden-Bell Cusp Shaver
-  const pinchAmp = channels[CHANNEL_LAYOUT.PINCH_AMP] || 0.0;
+  // 5. Azimuthal Pinch + Golden-Bell Cusp Shaver (repurposed when PINCH_ORDER < -0.5 selects native polyhedral mode)
+  const rawPinchOrder = channels[CHANNEL_LAYOUT.PINCH_ORDER] || 0.0;
+  const isPolyMode = rawPinchOrder < -0.5;
+  const polyModeVal = isPolyMode ? Math.min(12, Math.max(1, Math.round(-rawPinchOrder))) : 0;
+  const pinchAmp = isPolyMode ? 0.0 : (channels[CHANNEL_LAYOUT.PINCH_AMP] || 0.0);
   if (pinchAmp !== 0.0) {
     const nPinch = Math.max(1, Math.round(Math.abs(channels[CHANNEL_LAYOUT.PINCH_ORDER] || 3)));
     const cp = Math.cos(nPinch * theta);
@@ -372,7 +448,7 @@ export function evalWaveforms34(theta, psi, aspectWeights, channels, shellIndex 
     dOsc_dTheta += -0.5 * pinchAmp * nPinch * sp * Math.cos(psi);
     dOsc_dPsi += -0.5 * pinchAmp * cp * Math.sin(psi);
   }
-  const cuspAmp = channels[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] || 0.0;
+  const cuspAmp = isPolyMode ? 0.0 : (channels[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] || 0.0);
   if (cuspAmp !== 0.0) {
     const sharp = Math.max(0.25, Math.abs(channels[CHANNEL_LAYOUT.CUSP_SHARPNESS] || 2.0));
     const uSum = psi + theta;
@@ -396,7 +472,7 @@ export function evalWaveforms34(theta, psi, aspectWeights, channels, shellIndex 
     dOsc_dPsi += dc * mp;
   }
 
-  const braidAmp = channels[CHANNEL_LAYOUT.BRAID_TWIST] || 0.0;
+  const braidAmp = polyModeVal >= 10 ? 0.0 : (channels[CHANNEL_LAYOUT.BRAID_TWIST] || 0.0);
   if (braidAmp !== 0.0) {
     const turns = Math.round(channels[CHANNEL_LAYOUT.BRAID_TURNS] || 1.0);
     const sc = Math.max(1, Math.round(shellCount));
@@ -448,6 +524,475 @@ function getShellCount(channels) {
 }
 
 const HALF_PI = 0.5 * Math.PI;
+const INV_SQRT2 = Math.SQRT1_2;
+const INV_SQRT3 = 1.0 / Math.sqrt(3.0);
+const KELVIN_HEX_RATIO = Math.sqrt(3.0) * 0.5;
+const ICO_A = INV_PHI * INV_SQRT3;
+const ICO_B = PHI * INV_SQRT3;
+
+// Exact 12 Golden Dodecahedron face normals using the Golden Clifford Torus pair (b_phi, a_phi).
+const DODEC_NORMALS_12 = Object.freeze([
+  [0.0, GOLDEN_CLIFFORD_B, GOLDEN_CLIFFORD_A],
+  [0.0, -GOLDEN_CLIFFORD_B, -GOLDEN_CLIFFORD_A],
+  [0.0, -GOLDEN_CLIFFORD_B, GOLDEN_CLIFFORD_A],
+  [0.0, GOLDEN_CLIFFORD_B, -GOLDEN_CLIFFORD_A],
+  [GOLDEN_CLIFFORD_B, GOLDEN_CLIFFORD_A, 0.0],
+  [-GOLDEN_CLIFFORD_B, -GOLDEN_CLIFFORD_A, 0.0],
+  [-GOLDEN_CLIFFORD_B, GOLDEN_CLIFFORD_A, 0.0],
+  [GOLDEN_CLIFFORD_B, -GOLDEN_CLIFFORD_A, 0.0],
+  [GOLDEN_CLIFFORD_A, 0.0, GOLDEN_CLIFFORD_B],
+  [-GOLDEN_CLIFFORD_A, 0.0, -GOLDEN_CLIFFORD_B],
+  [GOLDEN_CLIFFORD_A, 0.0, -GOLDEN_CLIFFORD_B],
+  [-GOLDEN_CLIFFORD_A, 0.0, GOLDEN_CLIFFORD_B]
+]);
+
+// Exact 5 adjacent face indices (dot = +1/sqrt(5)) for each of the 12 dodecahedron faces.
+const DODEC_NEIGHBORS_12 = Object.freeze([
+  [2, 4, 6, 8, 11],
+  [3, 5, 7, 9, 10],
+  [0, 5, 7, 8, 11],
+  [1, 4, 6, 9, 10],
+  [0, 3, 6, 8, 10],
+  [1, 2, 7, 9, 11],
+  [0, 3, 4, 9, 11],
+  [1, 2, 5, 8, 10],
+  [0, 2, 4, 7, 10],
+  [1, 3, 5, 6, 11],
+  [1, 3, 4, 7, 8],
+  [0, 2, 5, 6, 9]
+]);
+
+const TETRA_POS_NORMALS = Object.freeze([
+  [INV_SQRT3, INV_SQRT3, INV_SQRT3],
+  [INV_SQRT3, -INV_SQRT3, -INV_SQRT3],
+  [-INV_SQRT3, INV_SQRT3, -INV_SQRT3],
+  [-INV_SQRT3, -INV_SQRT3, INV_SQRT3]
+]);
+
+const TETRA_NEG_NORMALS = Object.freeze([
+  [-INV_SQRT3, -INV_SQRT3, -INV_SQRT3],
+  [-INV_SQRT3, INV_SQRT3, INV_SQRT3],
+  [INV_SQRT3, -INV_SQRT3, INV_SQRT3],
+  [INV_SQRT3, INV_SQRT3, -INV_SQRT3]
+]);
+
+const CUBE_NORMALS = Object.freeze([
+  [1.0, 0.0, 0.0],
+  [-1.0, 0.0, 0.0],
+  [0.0, 1.0, 0.0],
+  [0.0, -1.0, 0.0],
+  [0.0, 0.0, 1.0],
+  [0.0, 0.0, -1.0]
+]);
+
+const OCTA_NORMALS = Object.freeze([
+  ...TETRA_POS_NORMALS,
+  ...TETRA_NEG_NORMALS
+]);
+
+const ICO_NORMALS_20 = Object.freeze([
+  ...OCTA_NORMALS,
+  [0.0, ICO_A, ICO_B],
+  [0.0, -ICO_A, -ICO_B],
+  [0.0, -ICO_A, ICO_B],
+  [0.0, ICO_A, -ICO_B],
+  [ICO_A, ICO_B, 0.0],
+  [-ICO_A, -ICO_B, 0.0],
+  [-ICO_A, ICO_B, 0.0],
+  [ICO_A, -ICO_B, 0.0],
+  [ICO_B, 0.0, ICO_A],
+  [-ICO_B, 0.0, -ICO_A],
+  [ICO_B, 0.0, -ICO_A],
+  [-ICO_B, 0.0, ICO_A]
+]);
+
+const RHOMBIC_DODEC_NORMALS_12 = Object.freeze([
+  [INV_SQRT2, INV_SQRT2, 0.0],
+  [-INV_SQRT2, -INV_SQRT2, 0.0],
+  [INV_SQRT2, -INV_SQRT2, 0.0],
+  [-INV_SQRT2, INV_SQRT2, 0.0],
+  [INV_SQRT2, 0.0, INV_SQRT2],
+  [-INV_SQRT2, 0.0, -INV_SQRT2],
+  [INV_SQRT2, 0.0, -INV_SQRT2],
+  [-INV_SQRT2, 0.0, INV_SQRT2],
+  [0.0, INV_SQRT2, INV_SQRT2],
+  [0.0, -INV_SQRT2, -INV_SQRT2],
+  [0.0, INV_SQRT2, -INV_SQRT2],
+  [0.0, -INV_SQRT2, INV_SQRT2]
+]);
+
+export function getPolyhedralModeInfo(channels) {
+  const rawOrder = channels ? (channels[CHANNEL_LAYOUT.PINCH_ORDER] || 0.0) : 0.0;
+  if (!(rawOrder < -0.5)) {
+    return {
+      isPolyhedral: false,
+      polyMode: POLYHEDRAL_MODES.SMOOTH_TORUS,
+      polyBlend: 0.0,
+      kappa: 48.0,
+      sides: 6,
+      tubeSides: 4,
+      aspectHeight: 0.85,
+      twist: 0.0,
+      majorRadius: 0.92
+    };
+  }
+  const polyMode = Math.min(12, Math.max(1, Math.round(-rawOrder)));
+  const rawBlend = channels[CHANNEL_LAYOUT.PINCH_AMP];
+  const polyBlend = Number.isFinite(rawBlend) && rawBlend > 0.0 ? Math.min(1.0, rawBlend) : 1.0;
+  const rawKappa = Math.abs(channels[CHANNEL_LAYOUT.CUSP_SHARPNESS] || 0.0);
+  const kappa = rawKappa > 0.0 ? Math.min(96.0, Math.max(4.0, rawKappa)) : 48.0;
+  const rawTurns = Math.abs(channels[CHANNEL_LAYOUT.BRAID_TURNS] || 0.0);
+  const defaultSides = polyMode === POLYHEDRAL_MODES.STAR_POLYGON_PRISM ? 5 : 6;
+  const maxSides = polyMode === POLYHEDRAL_MODES.STAR_POLYGON_PRISM ? 10 : 12;
+  const sides = rawTurns > 0.5 ? Math.min(maxSides, Math.max(3, Math.round(rawTurns))) : defaultSides;
+  const rawCuspAmp = Math.abs(channels[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] || 0.0);
+  const tubeSides = rawCuspAmp > 0.5 ? Math.min(8, Math.max(3, Math.round(rawCuspAmp))) : 4;
+  const aspectHeight = rawCuspAmp > 0.05 ? Math.min(2.2, Math.max(0.25, rawCuspAmp)) : (polyMode === POLYHEDRAL_MODES.STAR_POLYGON_PRISM ? 0.72 : 0.85);
+  const twist = Number.isFinite(channels[CHANNEL_LAYOUT.BRAID_TWIST]) ? channels[CHANNEL_LAYOUT.BRAID_TWIST] : 0.0;
+  const rawMajor = channels[CHANNEL_LAYOUT.COLLAR_SEAM_RADIUS];
+  const majorRadius = Number.isFinite(rawMajor) && rawMajor > 0.0 ? Math.min(1.45, Math.max(0.40, rawMajor)) : 0.92;
+  return {
+    isPolyhedral: true,
+    polyMode,
+    polyBlend,
+    kappa,
+    sides,
+    tubeSides,
+    aspectHeight,
+    twist,
+    majorRadius
+  };
+}
+
+function evalS3PlaneSet(qp, dEff, normals, ratios, kappa) {
+  const qpx = qp[0];
+  const qpy = qp[1];
+  const qpz = qp[2];
+  const oneMinusW = 1.0 - qp[3];
+  const count = normals.length;
+  const vals = new Float64Array(count);
+  let maxVal = -Infinity;
+  for (let i = 0; i < count; i++) {
+    const n = normals[i];
+    const rho = ratios ? ratios[i] : 1.0;
+    const h = n[0] * qpx + n[1] * qpy + n[2] * qpz - rho * dEff * oneMinusW;
+    vals[i] = h;
+    if (h > maxVal) maxVal = h;
+  }
+  let sumW = 0.0;
+  let gx = 0.0;
+  let gy = 0.0;
+  let gz = 0.0;
+  let gw = 0.0;
+  let dD = 0.0;
+  for (let i = 0; i < count; i++) {
+    const w = Math.exp(kappa * (vals[i] - maxVal));
+    const n = normals[i];
+    const rho = ratios ? ratios[i] : 1.0;
+    sumW += w;
+    gx += w * n[0];
+    gy += w * n[1];
+    gz += w * n[2];
+    gw += w * (rho * dEff);
+    dD += w * (-rho * oneMinusW);
+  }
+  const invSum = 1.0 / sumW;
+  return {
+    val: maxVal + Math.log(sumW) / kappa,
+    gp: [gx * invSum, gy * invSum, gz * invSum, gw * invSum],
+    dD: dD * invSum
+  };
+}
+
+function combineSminFieldList(items, kappa) {
+  let minVal = Infinity;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].val < minVal) minVal = items[i].val;
+  }
+  let sumW = 0.0;
+  let gx = 0.0;
+  let gy = 0.0;
+  let gz = 0.0;
+  let gw = 0.0;
+  let dD = 0.0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const w = Math.exp(-kappa * (it.val - minVal));
+    sumW += w;
+    gx += w * it.gp[0];
+    gy += w * it.gp[1];
+    gz += w * it.gp[2];
+    gw += w * it.gp[3];
+    dD += w * it.dD;
+  }
+  const invSum = 1.0 / sumW;
+  return {
+    val: minVal - Math.log(sumW) / kappa,
+    gp: [gx * invSum, gy * invSum, gz * invSum, gw * invSum],
+    dD: dD * invSum
+  };
+}
+
+function combineSmaxFieldList(items, kappa) {
+  let maxVal = -Infinity;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].val > maxVal) maxVal = items[i].val;
+  }
+  let sumW = 0.0;
+  let gx = 0.0;
+  let gy = 0.0;
+  let gz = 0.0;
+  let gw = 0.0;
+  let dD = 0.0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const w = Math.exp(kappa * (it.val - maxVal));
+    sumW += w;
+    gx += w * it.gp[0];
+    gy += w * it.gp[1];
+    gz += w * it.gp[2];
+    gw += w * it.gp[3];
+    dD += w * it.dD;
+  }
+  const invSum = 1.0 / sumW;
+  return {
+    val: maxVal + Math.log(sumW) / kappa,
+    gp: [gx * invSum, gy * invSum, gz * invSum, gw * invSum],
+    dD: dD * invSum
+  };
+}
+
+function evalRegularNgon2D(u, v, sides, kappa) {
+  const step = TWO_PI / sides;
+  const vals = new Float64Array(sides);
+  const cs = new Float64Array(sides);
+  const sn = new Float64Array(sides);
+  let maxVal = -Infinity;
+  for (let j = 0; j < sides; j++) {
+    const ang = j * step;
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    cs[j] = c;
+    sn[j] = s;
+    const h = u * c + v * s;
+    vals[j] = h;
+    if (h > maxVal) maxVal = h;
+  }
+  let sumW = 0.0;
+  let gu = 0.0;
+  let gv = 0.0;
+  for (let j = 0; j < sides; j++) {
+    const w = Math.exp(kappa * (vals[j] - maxVal));
+    sumW += w;
+    gu += w * cs[j];
+    gv += w * sn[j];
+  }
+  const invSum = 1.0 / sumW;
+  return {
+    val: maxVal + Math.log(sumW) / kappa,
+    gu: gu * invSum,
+    gv: gv * invSum
+  };
+}
+
+/**
+ * Evaluates the native S^3 polyhedral manifold field s_poly(q', d_eff) with exact C^infinity
+ * partial derivatives w.r.t. q' = (q'_x, q'_y, q'_z, q'_w) and d_eff = b_k + delta_k.
+ * Under stereographic pullback with invLambda = (1 + |p|^2)/2:
+ *   - For alpha4 = gamma4 = 0, invLambda * s_poly(q, d_eff) produces exact zero-curvature flat
+ *     Euclidean polygonal faces with C^infinity Log-Sum-Exp dihedral sharpness kappa.
+ *   - For nonzero Hurwitz H4 (alpha4, gamma4), the 3D polyhedron rotates conformally in S^3.
+ */
+export function evalPolyhedralS3Field(qp, dEff, channels) {
+  const info = getPolyhedralModeInfo(channels);
+  const { polyMode, kappa, sides, tubeSides, aspectHeight, twist, majorRadius } = info;
+  const qpx = qp[0];
+  const qpy = qp[1];
+  const qpz = qp[2];
+  const oneMinusW = 1.0 - qp[3];
+
+  if (polyMode === POLYHEDRAL_MODES.TETRAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, TETRA_POS_NORMALS, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.HEXAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, CUBE_NORMALS, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.OCTAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, OCTA_NORMALS, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.GOLDEN_DODECAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, DODEC_NORMALS_12, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.GOLDEN_ICOSAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, ICO_NORMALS_20, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.RHOMBIC_DODECAHEDRON) {
+    return evalS3PlaneSet(qp, dEff, RHOMBIC_DODEC_NORMALS_12, null, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.KELVIN_CELL) {
+    const kelvinNormals = [...CUBE_NORMALS, ...OCTA_NORMALS];
+    const kelvinRatios = [
+      1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+      KELVIN_HEX_RATIO, KELVIN_HEX_RATIO, KELVIN_HEX_RATIO, KELVIN_HEX_RATIO,
+      KELVIN_HEX_RATIO, KELVIN_HEX_RATIO, KELVIN_HEX_RATIO, KELVIN_HEX_RATIO
+    ];
+    return evalS3PlaneSet(qp, dEff, kelvinNormals, kelvinRatios, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.STELLA_OCTANGULA) {
+    const tPos = evalS3PlaneSet(qp, dEff, TETRA_POS_NORMALS, null, kappa);
+    const tNeg = evalS3PlaneSet(qp, dEff, TETRA_NEG_NORMALS, null, kappa);
+    return combineSminFieldList([tPos, tNeg], kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.SMALL_STELLATED_DODECAHEDRON) {
+    const core = evalS3PlaneSet(qp, dEff, DODEC_NORMALS_12, null, kappa);
+    const parts = [core];
+    for (let m = 0; m < 12; m++) {
+      const nbrs = DODEC_NEIGHBORS_12[m];
+      const backNormal = DODEC_NORMALS_12[m ^ 1];
+      const pyrNormals = [
+        DODEC_NORMALS_12[nbrs[0]],
+        DODEC_NORMALS_12[nbrs[1]],
+        DODEC_NORMALS_12[nbrs[2]],
+        DODEC_NORMALS_12[nbrs[3]],
+        DODEC_NORMALS_12[nbrs[4]],
+        backNormal
+      ];
+      const pyrRatios = [1.0, 1.0, 1.0, 1.0, 1.0, -0.65];
+      parts.push(evalS3PlaneSet(qp, dEff, pyrNormals, pyrRatios, kappa));
+    }
+    return combineSminFieldList(parts, kappa);
+  }
+  if (polyMode === POLYHEDRAL_MODES.NGON_PRISM) {
+    const angTw = twist * qpy;
+    const cTw = Math.cos(angTw);
+    const sTw = Math.sin(angTw);
+    const ux = qpx * cTw - qpz * sTw;
+    const uz = qpx * sTw + qpz * cTw;
+    const step = TWO_PI / sides;
+    const planeNormals = [];
+    const planeRatios = [];
+    for (let j = 0; j < sides; j++) {
+      const ang = j * step;
+      planeNormals.push([Math.cos(ang), 0.0, Math.sin(ang)]);
+      planeRatios.push(1.0);
+    }
+    planeNormals.push([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
+    planeRatios.push(aspectHeight, aspectHeight);
+    const localRes = evalS3PlaneSet([ux, qpy, uz, qp[3]], dEff, planeNormals, planeRatios, kappa);
+    const gux = localRes.gp[0];
+    const gyRaw = localRes.gp[1];
+    const guz = localRes.gp[2];
+    const gpxOut = gux * cTw + guz * sTw;
+    const gpzOut = -gux * sTw + guz * cTw;
+    const gpyOut = gyRaw + twist * (-uz * gux + ux * guz);
+    return {
+      val: localRes.val,
+      gp: [gpxOut, gpyOut, gpzOut, localRes.gp[3]],
+      dD: localRes.dD
+    };
+  }
+  if (polyMode === POLYHEDRAL_MODES.STAR_POLYGON_PRISM) {
+    const angTw = twist * qpy;
+    const cTw = Math.cos(angTw);
+    const sTw = Math.sin(angTw);
+    const ux = qpx * cTw - qpz * sTw;
+    const uz = qpx * sTw + qpz * cTw;
+    const halfStep = Math.PI / sides;
+    const rTip = 1.38;
+    const rRatio = Math.max(0.32, 0.62 * Math.cos(halfStep) - 0.12);
+    const rIn = rTip * rRatio;
+    const vx = rIn * Math.cos(halfStep) - rTip;
+    const vz = rIn * Math.sin(halfStep);
+    const eLen = Math.hypot(vx, vz);
+    const nuA = (rIn * Math.sin(halfStep)) / eLen;
+    const nuB = (rTip - rIn * Math.cos(halfStep)) / eLen;
+    const rhoEdge = rTip * nuA;
+    const step = TWO_PI / sides;
+    const wedges = new Array(sides);
+    for (let j = 0; j < sides; j++) {
+      const phiJ = j * step;
+      const cj = Math.cos(phiJ);
+      const sj = Math.sin(phiJ);
+      // Local wedge frame (a_j, b_j): outward normals in (ux, uz) are rotated by phiJ
+      const nPlusX = nuA * cj - nuB * sj;
+      const nPlusZ = nuA * sj + nuB * cj;
+      const nMinusX = nuA * cj + nuB * sj;
+      const nMinusZ = nuA * sj - nuB * cj;
+      wedges[j] = evalS3PlaneSet(
+        [ux, qpy, uz, qp[3]],
+        dEff,
+        [
+          [nPlusX, 0.0, nPlusZ],
+          [nMinusX, 0.0, nMinusZ],
+          [-cj, 0.0, -sj]
+        ],
+        [rhoEdge, rhoEdge, 0.18],
+        kappa
+      );
+    }
+    const star2D = combineSminFieldList(wedges, kappa);
+    const topCap = {
+      val: qpy - aspectHeight * dEff * oneMinusW,
+      gp: [0.0, 1.0, 0.0, aspectHeight * dEff],
+      dD: -aspectHeight * oneMinusW
+    };
+    const botCap = {
+      val: -qpy - aspectHeight * dEff * oneMinusW,
+      gp: [0.0, -1.0, 0.0, aspectHeight * dEff],
+      dD: -aspectHeight * oneMinusW
+    };
+    const localRes = combineSmaxFieldList([star2D, topCap, botCap], kappa);
+    const gux = localRes.gp[0];
+    const gyRaw = localRes.gp[1];
+    const guz = localRes.gp[2];
+    const gpxOut = gux * cTw + guz * sTw;
+    const gpzOut = -gux * sTw + guz * cTw;
+    const gpyOut = gyRaw + twist * (-uz * gux + ux * guz);
+    return {
+      val: localRes.val,
+      gp: [gpxOut, gpyOut, gpzOut, localRes.gp[3]],
+      dD: localRes.dD
+    };
+  }
+
+  // Mode 12: POLYGONAL_TORUS — N-gon toroidal ring x M-gon poloidal tube cross-section on S^3
+  const ring = evalRegularNgon2D(qpx, qpz, sides, kappa);
+  const uRing = ring.val - majorRadius * oneMinusW;
+  const vTube = qpy;
+  const kMobius = Math.round(twist);
+  let uPol = uRing;
+  let vPol = vTube;
+  let cMob = 1.0;
+  let sMob = 0.0;
+  let dAlphaDx = 0.0;
+  let dAlphaDz = 0.0;
+  if (kMobius !== 0) {
+    const r1SqLoc = qpx * qpx + qpz * qpz + 1e-12;
+    const thLoc = safeAtan2(qpz, qpx);
+    const mobRate = kMobius / tubeSides;
+    const alphaMob = mobRate * thLoc;
+    cMob = Math.cos(alphaMob);
+    sMob = Math.sin(alphaMob);
+    uPol = uRing * cMob - vTube * sMob;
+    vPol = uRing * sMob + vTube * cMob;
+    dAlphaDx = -mobRate * (qpz / r1SqLoc);
+    dAlphaDz = mobRate * (qpx / r1SqLoc);
+  }
+  const tube = evalRegularNgon2D(uPol, vPol, tubeSides, kappa);
+  const gu = tube.gu * cMob + tube.gv * sMob;
+  const gv = -tube.gu * sMob + tube.gv * cMob;
+  const gAlpha = kMobius !== 0 ? (tube.gu * (-vPol) + tube.gv * uPol) : 0.0;
+  return {
+    val: tube.val - dEff * oneMinusW,
+    gp: [
+      gu * ring.gu + gAlpha * dAlphaDx,
+      gv,
+      gu * ring.gv + gAlpha * dAlphaDz,
+      gu * majorRadius + dEff
+    ],
+    dD: -oneMinusW
+  };
+}
 
 function getShellBaseB(channels, shellIndex, shellCount) {
   const rawB = channels[CHANNEL_LAYOUT.CLIFFORD_B];
@@ -464,10 +1009,12 @@ function getTorusColatitudeEta(channels) {
 }
 
 /**
- * Evaluates single-shell implicit field F_k(x) = invLambda * (d_T(q'; eta) - b_k - delta_k)
- * using the exact S^3 chordal torus distance d_T(q'; eta) = sqrt((r1 - sin(eta))^2 + q'_y^2 + (q'_w + cos(eta))^2),
- * guaranteeing d_T(NorthPole) = sqrt(2*(1 + cos(eta))) >= sqrt(2) (strictly compact in R^3),
- * with exact analytical R^3 gradient via stereographic pullback Jacobian.
+ * Evaluates single-shell implicit field F_k(x) = invLambda * S_k(q') on S^3:
+ * - For smooth torus mode (PINCH_ORDER >= -0.5): S_k(q') = d_T(q'; eta) - (b_k + delta_k).
+ * - For native polyhedral mode (PINCH_ORDER < -0.5): blends S_torus with exact S^3
+ *   polytope/polygon/polygonal-torus field s_poly(q', b_k + delta_k) via polyBlend in (0, 1],
+ *   preserving exact C^infinity analytical R^3 gradients via the Hurwitz H4 + stereographic
+ *   pullback Jacobian.
  */
 export function evalShellFieldFk(x, y, z, channels, shellIndex = 0) {
   const r2_3d = x * x + y * y + z * z;
@@ -504,23 +1051,44 @@ export function evalShellFieldFk(x, y, z, channels, shellIndex = 0) {
   const shellCount = getShellCount(channels);
   const bK = getShellBaseB(channels, shellIndex, shellCount);
   const wf = evalWaveforms34(theta, psi, aspect.weights, channels, shellIndex, shellCount, r1Sq, r2Sq);
+  const dEff = bK + wf.delta;
 
-  const sVal = dT - (bK + wf.delta);
+  const polyInfo = getPolyhedralModeInfo(channels);
+  const sTorus = dT - dEff;
+  let sVal = sTorus;
+  const dT_r1 = dr1 / (dT * r1);
+  let gpx = dT_r1 * qpx;
+  let gpy = qpy / dT;
+  let gpz = dT_r1 * qpz;
+  let gpw = dqw / dT;
+  let cDelta = -1.0;
+
+  if (polyInfo.isPolyhedral) {
+    const polyRes = evalPolyhedralS3Field(qp, dEff, channels);
+    const blend = polyInfo.polyBlend;
+    const invBlend = 1.0 - blend;
+    sVal = invBlend * sTorus + blend * polyRes.val;
+    gpx = invBlend * gpx + blend * polyRes.gp[0];
+    gpy = invBlend * gpy + blend * polyRes.gp[1];
+    gpz = invBlend * gpz + blend * polyRes.gp[2];
+    gpw = invBlend * gpw + blend * polyRes.gp[3];
+    cDelta = -invBlend + blend * polyRes.dD;
+  }
+
   const value = invLambda * sVal;
 
-  // Exact partial derivatives dS / dq' (including C^infinity vortex regularizer partials)
-  const dT_r1 = dr1 / (dT * r1);
-  let gpx = dT_r1 * qpx - wf.dDelta_dTheta * (-qpz / r1Sq) - wf.dDelta_dr1Sq * (2.0 * qpx);
-  let gpy = qpy / dT - wf.dDelta_dPsi * (-qpw / r2Sq) - wf.dDelta_dr2Sq * (2.0 * qpy);
-  let gpz = dT_r1 * qpz - wf.dDelta_dTheta * (qpx / r1Sq) - wf.dDelta_dr1Sq * (2.0 * qpz);
-  let gpw = dqw / dT - wf.dDelta_dPsi * (qpy / r2Sq) - wf.dDelta_dr2Sq * (2.0 * qpw);
+  // Exact chain-rule partial derivatives dS / dq' including waveform modulation delta(q')
+  gpx += cDelta * (wf.dDelta_dTheta * (-qpz / r1Sq) + wf.dDelta_dr1Sq * (2.0 * qpx));
+  gpy += cDelta * (wf.dDelta_dPsi * (-qpw / r2Sq) + wf.dDelta_dr2Sq * (2.0 * qpy));
+  gpz += cDelta * (wf.dDelta_dTheta * (qpx / r1Sq) + wf.dDelta_dr1Sq * (2.0 * qpz));
+  gpw += cDelta * (wf.dDelta_dPsi * (qpy / r2Sq) + wf.dDelta_dr2Sq * (2.0 * qpw));
 
   const dw_dq = aspect.dw_dq;
   const dDelta_dw = wf.dDelta_dw;
-  gpx -= dDelta_dw[0] * dw_dq[0] + dDelta_dw[1] * dw_dq[4];
-  gpy -= dDelta_dw[2] * dw_dq[9] + dDelta_dw[3] * dw_dq[13];
-  gpz -= dDelta_dw[4] * dw_dq[18] + dDelta_dw[5] * dw_dq[22];
-  gpw -= dDelta_dw[6] * dw_dq[27] + dDelta_dw[7] * dw_dq[31];
+  gpx += cDelta * (dDelta_dw[0] * dw_dq[0] + dDelta_dw[1] * dw_dq[4]);
+  gpy += cDelta * (dDelta_dw[2] * dw_dq[9] + dDelta_dw[3] * dw_dq[13]);
+  gpz += cDelta * (dDelta_dw[4] * dw_dq[18] + dDelta_dw[5] * dw_dq[22]);
+  gpw += cDelta * (dDelta_dw[6] * dw_dq[27] + dDelta_dw[7] * dw_dq[31]);
 
   // Rotate gradient back via M^T
   const gqx = m[0] * gpx + m[4] * gpy + m[8] * gpz + m[12] * gpw;
@@ -549,7 +1117,8 @@ export function evalShellFieldFk(x, y, z, channels, shellIndex = 0) {
     theta,
     psi,
     lambda: lam,
-    sVal
+    sVal,
+    polyMode: polyInfo.polyMode
   };
 }
 
@@ -1018,6 +1587,124 @@ export function createPresetChannels(presetName = 'clifford_seed', overrides = n
     ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.30;
     ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.84;
     ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.46;
+  } else if (canonical === 'poly_tetrahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.46;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.TETRAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 48.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.94;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.42;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.24;
+  } else if (canonical === 'poly_cube') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.78;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.HEXAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 52.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.24;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.72;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.96;
+  } else if (canonical === 'poly_octahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.74;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.OCTAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 52.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.28;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.90;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.68;
+  } else if (canonical === 'poly_golden_dodecahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.88;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.GOLDEN_DODECAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 54.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.96;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.76;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.22;
+  } else if (canonical === 'poly_golden_icosahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.90;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.GOLDEN_ICOSAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 54.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.76;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.38;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.96;
+  } else if (canonical === 'poly_rhombic_dodecahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.84;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.RHOMBIC_DODECAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 52.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.92;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.54;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.34;
+  } else if (canonical === 'poly_kelvin_cell') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.94;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.KELVIN_CELL;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 54.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.22;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.86;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.88;
+  } else if (canonical === 'poly_stella_octangula') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.48;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.STELLA_OCTANGULA;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 48.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.96;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.32;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.56;
+  } else if (canonical === 'poly_stellated_dodecahedron') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.56;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.SMALL_STELLATED_DODECAHEDRON;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 46.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.98;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.78;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.26;
+  } else if (canonical === 'poly_hex_prism') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.82;
+    ch[CHANNEL_LAYOUT.BRAID_TURNS] = 6.0;
+    ch[CHANNEL_LAYOUT.BRAID_TWIST] = 0.0;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.NGON_PRISM;
+    ch[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] = 0.92;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 52.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.36;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.88;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.44;
+  } else if (canonical === 'poly_star_pentagram_prism') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.78;
+    ch[CHANNEL_LAYOUT.BRAID_TURNS] = 5.0;
+    ch[CHANNEL_LAYOUT.BRAID_TWIST] = 0.0;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.STAR_POLYGON_PRISM;
+    ch[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] = 0.68;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 48.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.74;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.98;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.58;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.18;
+  } else if (canonical === 'poly_hex_torus') {
+    ch[CHANNEL_LAYOUT.CLIFFORD_B] = 0.30;
+    ch[CHANNEL_LAYOUT.BRAID_TURNS] = 6.0;
+    ch[CHANNEL_LAYOUT.BRAID_TWIST] = 0.0;
+    ch[CHANNEL_LAYOUT.COLLAR_SEAM_RADIUS] = 0.84;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = 1.0;
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -POLYHEDRAL_MODES.POLYGONAL_TORUS;
+    ch[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] = 4.0;
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = 52.0;
+    ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = 0.72;
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = 0.34;
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = 0.78;
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = 0.98;
   }
 
   if (overrides && typeof overrides === 'object') {
@@ -1030,6 +1717,57 @@ export function createPresetChannels(presetName = 'clifford_seed', overrides = n
           ch[idx] = Number(val);
         }
       }
+    }
+  }
+  return ch;
+}
+
+/**
+ * Convenience builder for native S^3 polyhedral manifold 40-channel vectors.
+ * Encodes directly into the standard 40D channel layout (84B Pure-Gloat wire compatible).
+ */
+export function createPolyhedralManifoldChannels(options = {}) {
+  const rawMode = options.mode ?? POLYHEDRAL_MODES.GOLDEN_DODECAHEDRON;
+  const modeId = typeof rawMode === 'string'
+    ? (POLYHEDRAL_MODES[rawMode.trim().toUpperCase()] ?? POLYHEDRAL_MODES.GOLDEN_DODECAHEDRON)
+    : Math.min(12, Math.max(0, Math.round(Number(rawMode))));
+
+  const ch = createPresetChannels('clifford_seed');
+  // Zero harmonic ripples so faces default to exact 0-curvature Euclidean planes
+  for (let k = 8; k <= 32; k++) ch[k] = 0.0;
+  ch[CHANNEL_LAYOUT.ALPHA4] = Number(options.alpha4 ?? 0.0);
+  ch[CHANNEL_LAYOUT.GAMMA4] = Number(options.gamma4 ?? 0.0);
+  ch[CHANNEL_LAYOUT.CLIFFORD_B] = Number(options.radius ?? (modeId === POLYHEDRAL_MODES.POLYGONAL_TORUS ? 0.34 : 0.82));
+  ch[CHANNEL_LAYOUT.SHELL_COUNT] = Number(options.shellCount ?? 1.0);
+  ch[CHANNEL_LAYOUT.SHELL_SPACING] = Number(options.shellSpacing ?? 0.14);
+  ch[CHANNEL_LAYOUT.SMOOTH_K] = Number(options.smoothK ?? 0.025);
+  ch[CHANNEL_LAYOUT.SUBDUCTION_GAIN] = Number(options.subductionGain ?? 1.0);
+  ch[CHANNEL_LAYOUT.MEMBRANE_TRANSMITTANCE] = Number(options.transmittance ?? 0.74);
+
+  if (modeId > 0) {
+    ch[CHANNEL_LAYOUT.PINCH_ORDER] = -modeId;
+    ch[CHANNEL_LAYOUT.PINCH_AMP] = Number(options.blend ?? 1.0);
+    ch[CHANNEL_LAYOUT.CUSP_SHARPNESS] = Number(options.sharpness ?? 48.0);
+    if (modeId === POLYHEDRAL_MODES.NGON_PRISM || modeId === POLYHEDRAL_MODES.STAR_POLYGON_PRISM) {
+      ch[CHANNEL_LAYOUT.BRAID_TURNS] = Number(options.sides ?? (modeId === POLYHEDRAL_MODES.STAR_POLYGON_PRISM ? 5 : 6));
+      ch[CHANNEL_LAYOUT.BRAID_TWIST] = Number(options.twist ?? 0.0);
+      ch[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] = Number(options.aspectHeight ?? 0.85);
+    } else if (modeId === POLYHEDRAL_MODES.POLYGONAL_TORUS) {
+      ch[CHANNEL_LAYOUT.BRAID_TURNS] = Number(options.sides ?? 6);
+      ch[CHANNEL_LAYOUT.CUSP_SHAVER_AMP] = Number(options.tubeSides ?? 4);
+      ch[CHANNEL_LAYOUT.BRAID_TWIST] = Number(options.twist ?? 0.0);
+      ch[CHANNEL_LAYOUT.COLLAR_SEAM_RADIUS] = Number(options.majorRadius ?? 0.92);
+    }
+  }
+
+  if (Array.isArray(options.albedo) && options.albedo.length >= 3) {
+    ch[CHANNEL_LAYOUT.ALBEDO_R] = Number(options.albedo[0]);
+    ch[CHANNEL_LAYOUT.ALBEDO_G] = Number(options.albedo[1]);
+    ch[CHANNEL_LAYOUT.ALBEDO_B] = Number(options.albedo[2]);
+  }
+  if (options.overrides && typeof options.overrides === 'object') {
+    for (const [key, val] of Object.entries(options.overrides)) {
+      if (key in CHANNEL_LAYOUT) ch[CHANNEL_LAYOUT[key]] = Number(val);
     }
   }
   return ch;
