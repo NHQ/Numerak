@@ -1,6 +1,7 @@
 import { PHI, INV_PHI, LOG_PHI, CONSTANT_C, glog, gexp, DEFAULT_GAMMA_PHI_RATIO, DEFAULT_INV_LN_PHI_RATIO, hLog, hExp, fLog, fBandJump, packEvenFibHarmonicChord, peelEvenFibHarmonicChord } from '../../codec/GoldenLogBridge.js';
 import { sieveResonantToroidalModes } from '../../math/GoldenSmoothnessAndDiscreteLog.js';
 import { packGloatLensHeader, unpackGloatLensHeader, evalDualDensityCollar, pack4xUProb8, swarUProb8BeerLambertStep, swarUGloat8InvertAnisotropic } from '../../codec/GoldenGloatLensAndSeam.js';
+import { GoldenFibonacciDimensionalManifold as _V2Manifold, GoldenBotanicalGeoTokenizer as _V2Tokenizer, GoldenGeometricPrimitivesV2 as _V2Primitives, GoldenDecoupledFloraAssembler as _V2Assembler, createDecoupledOrganOverrides as _v2CreateDecoupledOrganOverrides, toManifold104D as _v2ToManifold104D, fromManifold104D as _v2FromManifold104D, tokenizeFlora as _v2TokenizeFlora, evaluateGeometricPrimitiveV2 as _v2EvaluateGeometricPrimitiveV2, assembleDecoupledFlora as _v2AssembleDecoupledFlora } from '../manifold_torus/CrossingBotanicalTorusEngine.js';
 
 export const TOROIDAL_UNIFORM_BYTE_SIZE = 256;
 export const PHONE_DATAGRAM_BYTE_SIZE = 24;
@@ -848,6 +849,7 @@ export function computeCrc16Ccitt(bytes, length = bytes.length) {
         crc = (crc << 1) & 0xFFFF;
       }
     }
+    
   }
   return crc & 0xFFFF;
 }
@@ -1660,5 +1662,78 @@ export function createToroidalManifoldEngine(options = {}) {
     getStateSummary,
     packRenderUniformBuffer,
   };
+}
+
+// ============================================================================
+// Golden Game Engine v2 — Additive Dimensional Manifold, Tokenizer,
+// Geometric Primitives v2, and Decoupled Flora Assembler Exposure
+// ============================================================================
+
+export const MANIFOLD_40D_DIM = 40;
+export const MANIFOLD_104D_DIM = 104;
+export const TOROIDAL_MANIFOLD_40D_DIM = 40;
+export const TOROIDAL_MANIFOLD_104D_DIM = 104;
+
+export const GoldenFibonacciDimensionalManifold = _V2Manifold;
+export const GoldenBotanicalGeoTokenizer = _V2Tokenizer;
+export const GoldenGeometricPrimitivesV2 = _V2Primitives;
+export const GoldenDecoupledFloraAssembler = _V2Assembler;
+
+export const createDecoupledOrganOverrides = _v2CreateDecoupledOrganOverrides;
+export const cloneDecoupledOrganOverrides = _v2CreateDecoupledOrganOverrides;
+export const toManifold104D = _v2ToManifold104D;
+export const fromManifold104D = _v2FromManifold104D;
+export const tokenizeFlora = _v2TokenizeFlora;
+export const evaluateGeometricPrimitiveV2 = _v2EvaluateGeometricPrimitiveV2;
+export const assembleDecoupledFlora = _v2AssembleDecoupledFlora;
+
+export function getV2Capabilities() {
+  return Object.freeze({
+    manifold40DDim: MANIFOLD_40D_DIM,
+    manifold104DDim: MANIFOLD_104D_DIM,
+    toroidalManifold40DDim: TOROIDAL_MANIFOLD_40D_DIM,
+    toroidalManifold104DDim: TOROIDAL_MANIFOLD_104D_DIM,
+    hasManifold: Boolean(_V2Manifold),
+    hasTokenizer: Boolean(_V2Tokenizer),
+    hasPrimitivesV2: Boolean(_V2Primitives),
+    hasDecoupledAssembler: Boolean(_V2Assembler),
+    decoupledOrganOverrides: typeof _v2CreateDecoupledOrganOverrides === 'function',
+    supports104DScaling:
+      typeof _v2ToManifold104D === 'function' && typeof _v2FromManifold104D === 'function',
+  });
+}
+
+if (typeof ToroidalManifoldEngine === 'function' && ToroidalManifoldEngine.prototype) {
+  const proto = ToroidalManifoldEngine.prototype;
+  if (typeof proto.toManifold104D !== 'function') {
+    proto.toManifold104D = function toManifold104DProto(channels40, seed = 1) {
+      return _v2ToManifold104D(channels40, seed);
+    };
+  }
+  if (typeof proto.fromManifold104D !== 'function') {
+    proto.fromManifold104D = function fromManifold104DProto(channels104) {
+      return _v2FromManifold104D(channels104);
+    };
+  }
+  if (typeof proto.tokenizeFlora !== 'function') {
+    proto.tokenizeFlora = function tokenizeFloraProto(floraInput) {
+      return _v2TokenizeFlora(floraInput);
+    };
+  }
+  if (typeof proto.evaluateGeometricPrimitiveV2 !== 'function') {
+    proto.evaluateGeometricPrimitiveV2 = function evaluateGeometricPrimitiveV2Proto(type, params = {}) {
+      return _v2EvaluateGeometricPrimitiveV2(type, params);
+    };
+  }
+  if (typeof proto.assembleDecoupledFlora !== 'function') {
+    proto.assembleDecoupledFlora = function assembleDecoupledFloraProto(config = {}) {
+      return _v2AssembleDecoupledFlora(config);
+    };
+  }
+  if (typeof proto.getV2Capabilities !== 'function') {
+    proto.getV2Capabilities = function getV2CapabilitiesProto() {
+      return getV2Capabilities();
+    };
+  }
 }
     

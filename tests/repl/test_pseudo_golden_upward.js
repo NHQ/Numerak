@@ -18,7 +18,7 @@ async function runTests() {
     console.log(`\nInput X length = ${bits} bits`);
     console.log(`Setting Dynamic Engine Precision: fpBits = ${required_fpBits}, limbCount = ${required_limbCount}`);
     
-    const { NumerakMathAPI } = await import('file:///Users/masresha/Downloads/dodecajamma/Numerak/numerak.js');
+    const { NumerakMathAPI } = await import('../../numerak.js');
     const http = require('http');
     
     // Initialize custom math engine with dynamically calculated precision
