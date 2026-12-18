@@ -2,18 +2,27 @@ import {
   goldenRandomBytes,
   goldenSpongeHash,
   goldenSpongeKDF,
+  goldenSponge1024Hash,
+  goldenSponge1024KDF,
   computeGoldenLucasMac,
+  computeGoldenLucasMacL863,
   goldenAeadEncrypt,
   goldenAeadDecrypt,
+  goldenAead256PqEncrypt,
+  goldenAead256PqDecrypt,
   ctEqualBytes,
-  GOLDEN_MAC_TAG_BYTES
+  GOLDEN_MAC_TAG_BYTES,
+  GOLDEN_MAC_L863_TAG_BYTES
 } from './GoldenRandom.js';
 import {
   GOLDEN_HE_PROFILES,
   HE128_RING_N,
+  HE256_RING_N,
   HE128_SIMD_T,
+  HE256_SIMD_T,
   HE128_DIRTY_T,
   Q90_LIMBS,
+  getSimdPlainModForN,
   he128Keygen,
   he128GenerateRelinKeyRns6,
   he128GenerateRelinKeyRns6Parallel,
@@ -64,37 +73,6 @@ import { GoldenCryptoWorkerPool } from './GoldenCryptoWorkerPool.js';
 
 const performance = globalThis.performance ?? { now: () => Date.now() };
 
-/**
- * GoldenFHEPipeline — End-to-End 100% Pure-Golden FHE Compiler, Optimizer & Multi-Lane
- * GPU-Resident Execution Pipeline.
- *
- * Strictly zero AES, zero SHA-2/SHA-3/SHAKE, zero floats in all WGSL compute kernels.
- *
- * Three Unified Execution Lanes:
- *  1. `MODE2_SIMD_128` (128-bit+ PQ `N=4096, Q_90`, 4,096 SIMD lanes over `F_40961`):
- *     - Declarative DAG IR (`GoldenFHECircuitBuilder`) with 5 automatic compiler passes:
- *       (1) Algebraic/Dihedral simplification (`mul(x,x)->square`, rotation fusion, `C^2=I`, `--x=x`)
- *       (2) Associative multiplication-tree depth balancing (`((a*b)*c)*d -> (a*b)*(c*d)`)
- *       (3) Common subexpression elimination (CSE) & dead-code elimination (DCE)
- *       (4) Minimal power-of-2 Galois rotation decomposition & automatic key planning
- *       (5) ASAP level-scheduled GPU wave batching + Kleene-3 static noise-budget pre-flight
- *     - Zero-copy execution inside `GoldenHE128GpuArena` (`GoldenRnsNttWebGPU`) with ZERO
- *       intermediate host readbacks across arbitrary multi-depth circuits!
- *  2. `MODE2_DIRTY_128` (128-bit+ PQ DirtyGloat / SRSZ Zeckendorf):
- *     - O(1) lazy phi-shift frame fusion (`he128DirtyShiftPhiLazy`) + GPU-accelerated BFV mul.
- *  3. `MODE1_PBS_FHE` (Unlimited-Depth Bootstrappable Signed-Gloat + Arbitrary 1D PBS LUTs):
- *     - Combines Depth-0 GPU SIMD Gloat Mul/Div/Pow (`GoldenHomomorphicWebGPU`) with
- *       Opt #11 Radix-4 Shoup30 L1-SRAM GPU Programmable Bootstrapping (`GoldenBlindRotationWebGPU`)
- *       supporting `softplus` (encrypted `x + y`), `relu`, `abs`, `threshold`, `identity` noise
- *       refresh, and arbitrary custom 1D LUTs across unlimited consecutive layers!
- *
- * Cryptographic Framing & Provenance:
- *  - Pure-Golden AEAD (`Golden-ARX-512` + $\mathbb{F}_{L_{313}}$ Lucas-Prime MAC) encrypted
- *    client-server ciphertext envelopes (`sealCiphertextEnvelope` / `openCiphertextEnvelope`).
- *  - Pure-Golden Lucas-$L_{313}$ Verifiable Execution Receipts (`computeFheExecutionReceipt` /
- *    `verifyFheExecutionReceipt`) cryptographically binding circuit IR, inputs, outputs & telemetry.
- */
-
 export const FHE_KLEENE3 = Object.freeze({
   SAFE: 'TRUE',
   TIGHT: 'UNKNOWN',
@@ -103,17 +81,16 @@ export const FHE_KLEENE3 = Object.freeze({
 
 const CT128_MAGIC = 0x47483138; // 'GH18'
 const CT128_HEADER_BYTES = 16;
-const CT128_POLY_U32 = 6 * HE128_RING_N;
-const CT128_WIRE_BYTES = CT128_HEADER_BYTES + CT128_POLY_U32 * 4;
-const SIMD_HALF_N = HE128_RING_N >>> 1; // 2048
-const CHIRAL_SWAP_G = (HE128_RING_N << 1) - 1; // 8191
+const SIMD_HALF_N = HE128_RING_N >>> 1; // 2048 default
+const CHIRAL_SWAP_G = (HE128_RING_N << 1) - 1; // 8191 default
 
 // ============================================================================
-// 1. PURE-GOLDEN BINARY SERIALIZATION, AEAD ENVELOPES & LUCAS-L313 RECEIPTS
+// 1. PURE-GOLDEN BINARY SERIALIZATION, AEAD ENVELOPES & LUCAS-PRIME RECEIPTS
 // ============================================================================
 
 /**
- * Serializes a 128-bit+ PQ `N=4096, Q_90` ciphertext into a deterministic 98,320-byte Uint8Array.
+ * Serializes a post-quantum `N = 4096` (98,320 B) or `N = 8192` (196,624 B) `Q_90` ciphertext
+ * into a deterministic binary Uint8Array.
  */
 export function serializeHe128Ciphertext(ct) {
   const N = ct.N || HE128_RING_N;
@@ -132,7 +109,7 @@ export function serializeHe128Ciphertext(ct) {
 }
 
 /**
- * Deserializes a 128-bit+ PQ `N=4096, Q_90` ciphertext from binary wire format.
+ * Deserializes a post-quantum `N = 4096` or `N = 8192` `Q_90` ciphertext from binary wire format.
  */
 export function deserializeHe128Ciphertext(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < CT128_HEADER_BYTES) {
@@ -149,7 +126,6 @@ export function deserializeHe128Ciphertext(bytes) {
   if (bytes.byteLength !== expected) {
     throw new RangeError(`Expected ${expected} bytes for HE128 ciphertext, got ${bytes.byteLength}`);
   }
-  // Copy into aligned Uint32Array safely regardless of byteOffset
   const aligned = new Uint32Array(6 * N);
   new Uint8Array(aligned.buffer).set(bytes.subarray(CT128_HEADER_BYTES, expected));
   return {
@@ -162,16 +138,30 @@ export function deserializeHe128Ciphertext(bytes) {
 }
 
 /**
- * Authenticates & encrypts a binary FHE payload using Pure-Golden AEAD (`Golden-ARX-512` +
- * $\mathbb{F}_{L_{313}}$ Lucas-Prime MAC). Strictly zero AES, zero SHA-2/SHA-3!
+ * Authenticates & encrypts a binary FHE payload using Pure-Golden AEAD:
+ *  - 32-byte key (128-bit+ PQ): `Golden-ARX-512` + $\mathbb{F}_{L_{313}}$ MAC (28-byte tag)
+ *  - 64-byte key (256-bit+ PQ): `Golden-ARX-1024` + $\mathbb{F}_{L_{863}}$ MAC (76-byte tag)
  */
-export function sealFhePayload(sessionKey32, payloadBytes, aad = new Uint8Array(0), nonce12 = null) {
-  const nonce = nonce12 || goldenRandomBytes(12);
+export function sealFhePayload(sessionKey, payloadBytes, aad = new Uint8Array(0), nonce = null) {
   const aadBytes = typeof aad === 'string' ? new TextEncoder().encode(aad) : aad;
-  const { ciphertext, tag } = goldenAeadEncrypt(sessionKey32, nonce, payloadBytes, aadBytes);
+  if (sessionKey && sessionKey.length === 64) {
+    const nonce24 = nonce || goldenRandomBytes(24);
+    const { ciphertext, tag } = goldenAead256PqEncrypt(sessionKey, nonce24, payloadBytes, aadBytes);
+    return Object.freeze({
+      format: 'numerak-golden-fhe-envelope-256pq-v2',
+      securityBits: 256,
+      nonce24,
+      ciphertext,
+      tag,
+      aadLen: aadBytes.length
+    });
+  }
+  const nonce12 = nonce || goldenRandomBytes(12);
+  const { ciphertext, tag } = goldenAeadEncrypt(sessionKey, nonce12, payloadBytes, aadBytes);
   return Object.freeze({
     format: 'numerak-golden-fhe-envelope-v1',
-    nonce12: nonce,
+    securityBits: 128,
+    nonce12,
     ciphertext,
     tag,
     aadLen: aadBytes.length
@@ -179,19 +169,22 @@ export function sealFhePayload(sessionKey32, payloadBytes, aad = new Uint8Array(
 }
 
 /**
- * Verifies & decrypts a Pure-Golden AEAD FHE payload envelope in strict constant time.
+ * Verifies & decrypts a Pure-Golden AEAD FHE payload envelope (128-bit PQ or 256-bit PQ) in constant time.
  */
-export function openFhePayload(sessionKey32, envelope, aad = new Uint8Array(0)) {
+export function openFhePayload(sessionKey, envelope, aad = new Uint8Array(0)) {
+  const aadBytes = typeof aad === 'string' ? new TextEncoder().encode(aad) : aad;
+  if (envelope && envelope.format === 'numerak-golden-fhe-envelope-256pq-v2') {
+    return goldenAead256PqDecrypt(sessionKey, envelope.nonce24, envelope.ciphertext, envelope.tag, aadBytes);
+  }
   if (!envelope || envelope.format !== 'numerak-golden-fhe-envelope-v1') {
     throw new TypeError('openFhePayload expects an envelope from sealFhePayload');
   }
-  const aadBytes = typeof aad === 'string' ? new TextEncoder().encode(aad) : aad;
-  return goldenAeadDecrypt(sessionKey32, envelope.nonce12, envelope.ciphertext, envelope.tag, aadBytes);
+  return goldenAeadDecrypt(sessionKey, envelope.nonce12, envelope.ciphertext, envelope.tag, aadBytes);
 }
 
-function digestCiphertextMap(ctMap) {
+function digestCiphertextMap(ctMap, highPq = false) {
   const names = Object.keys(ctMap).sort();
-  const parts = ['numerak-fhe-ctmap-v1', String(names.length)];
+  const parts = [highPq ? 'numerak-fhe-ctmap-256pq-v2' : 'numerak-fhe-ctmap-v1', String(names.length)];
   for (const name of names) {
     parts.push(name);
     const val = ctMap[name];
@@ -208,7 +201,7 @@ function digestCiphertextMap(ctMap) {
       parts.push(JSON.stringify(val));
     }
   }
-  return goldenSpongeHash(parts, 32);
+  return highPq ? goldenSponge1024Hash(parts, 64) : goldenSpongeHash(parts, 32);
 }
 
 function bytesToHex(bytes) {
@@ -218,10 +211,11 @@ function bytesToHex(bytes) {
 }
 
 /**
- * Computes a Pure-Golden Lucas-$L_{313}$ Verifiable Execution Receipt cryptographically binding
- * the compiled circuit digest, encrypted input digest, encrypted output digest, and execution metadata.
+ * Computes a Pure-Golden Lucas-Prime Verifiable Execution Receipt:
+ *  - 32-byte `receiptKey` (128-bit+ PQ): $\mathbb{F}_{L_{313}}$ 28-byte tag (`numerak-golden-fhe-receipt-v1`)
+ *  - 64-byte `receiptKey` (256-bit+ PQ): $\mathbb{F}_{L_{863}}$ 76-byte tag (`numerak-golden-fhe-receipt-256pq-v2`)
  */
-export function computeFheExecutionReceipt(receiptKey32, {
+export function computeFheExecutionReceipt(receiptKey, {
   circuitDigest32,
   inputMap,
   outputMap,
@@ -231,24 +225,61 @@ export function computeFheExecutionReceipt(receiptKey32, {
   waveCount = 0,
   kleeneStatus = FHE_KLEENE3.SAFE
 }) {
-  const inputDigest32 = digestCiphertextMap(inputMap || {});
-  const outputDigest32 = digestCiphertextMap(outputMap || {});
-  const nonce12 = goldenRandomBytes(12);
+  const highPq = Boolean(receiptKey && receiptKey.length === 64);
   const metaJson = JSON.stringify({ lane, securityProfile, mulDepth, waveCount, kleeneStatus });
   const metaBytes = new TextEncoder().encode(metaJson);
 
+  if (highPq) {
+    const inputDigest64 = digestCiphertextMap(inputMap || {}, true);
+    const outputDigest64 = digestCiphertextMap(outputMap || {}, true);
+    const nonce24 = goldenRandomBytes(24);
+    const transcript = new Uint8Array(circuitDigest32.length + 64 + 64 + metaBytes.length);
+    transcript.set(circuitDigest32, 0);
+    transcript.set(inputDigest64, circuitDigest32.length);
+    transcript.set(outputDigest64, circuitDigest32.length + 64);
+    transcript.set(metaBytes, circuitDigest32.length + 128);
+
+    const otk160 = goldenSponge1024KDF(receiptKey, nonce24, 'numerak-fhe-lucas-l863-receipt-v2', 160);
+    const tag76 = computeGoldenLucasMacL863(
+      otk160,
+      new TextEncoder().encode('numerak-fhe-receipt-aad-256pq-v2'),
+      transcript
+    );
+    return Object.freeze({
+      format: 'numerak-golden-fhe-receipt-256pq-v2',
+      securityBits: 256,
+      lane,
+      securityProfile,
+      mulDepth,
+      waveCount,
+      kleeneStatus,
+      nonce24,
+      circuitDigestHex: bytesToHex(circuitDigest32),
+      inputDigestHex: bytesToHex(inputDigest64),
+      outputDigestHex: bytesToHex(outputDigest64),
+      circuitDigest32,
+      inputDigest64,
+      outputDigest64,
+      lucasL863Tag76: tag76,
+      tagBytes: GOLDEN_MAC_L863_TAG_BYTES
+    });
+  }
+
+  const inputDigest32 = digestCiphertextMap(inputMap || {}, false);
+  const outputDigest32 = digestCiphertextMap(outputMap || {}, false);
+  const nonce12 = goldenRandomBytes(12);
   const transcript = new Uint8Array(32 + 32 + 32 + metaBytes.length);
   transcript.set(circuitDigest32, 0);
   transcript.set(inputDigest32, 32);
   transcript.set(outputDigest32, 64);
   transcript.set(metaBytes, 96);
 
-  // Derive 64-byte one-time Lucas-L313 MAC key strictly via Golden-Sponge KDF (zero SHA-2/3!)
-  const otk64 = goldenSpongeKDF(receiptKey32, nonce12, 'numerak-fhe-lucas-l313-receipt-v1', 64);
+  const otk64 = goldenSpongeKDF(receiptKey, nonce12, 'numerak-fhe-lucas-l313-receipt-v1', 64);
   const tag28 = computeGoldenLucasMac(otk64, new TextEncoder().encode('numerak-fhe-receipt-aad-v1'), transcript);
 
   return Object.freeze({
     format: 'numerak-golden-fhe-receipt-v1',
+    securityBits: 128,
     lane,
     securityProfile,
     mulDepth,
@@ -267,17 +298,10 @@ export function computeFheExecutionReceipt(receiptKey32, {
 }
 
 /**
- * Verifies a Pure-Golden Lucas-$L_{313}$ Execution Receipt against the actual encrypted inputs,
- * outputs, and circuit digest in constant time. Detects any tampering with outputs or metadata!
+ * Verifies a Pure-Golden Lucas-Prime Execution Receipt (`L_{313}` or `L_{863}`) in constant time.
  */
-export function verifyFheExecutionReceipt(receiptKey32, receipt, { circuitDigest32, inputMap, outputMap }) {
-  if (!receipt || receipt.format !== 'numerak-golden-fhe-receipt-v1') return false;
-  const actualInputDigest = digestCiphertextMap(inputMap || {});
-  const actualOutputDigest = digestCiphertextMap(outputMap || {});
-  if (!ctEqualBytes(circuitDigest32, receipt.circuitDigest32)) return false;
-  if (!ctEqualBytes(actualInputDigest, receipt.inputDigest32)) return false;
-  if (!ctEqualBytes(actualOutputDigest, receipt.outputDigest32)) return false;
-
+export function verifyFheExecutionReceipt(receiptKey, receipt, { circuitDigest32, inputMap, outputMap }) {
+  if (!receipt) return false;
   const metaJson = JSON.stringify({
     lane: receipt.lane,
     securityProfile: receipt.securityProfile,
@@ -286,13 +310,44 @@ export function verifyFheExecutionReceipt(receiptKey32, receipt, { circuitDigest
     kleeneStatus: receipt.kleeneStatus
   });
   const metaBytes = new TextEncoder().encode(metaJson);
+
+  if (receipt.format === 'numerak-golden-fhe-receipt-256pq-v2') {
+    if (!receiptKey || receiptKey.length !== 64) return false;
+    const actualInputDigest = digestCiphertextMap(inputMap || {}, true);
+    const actualOutputDigest = digestCiphertextMap(outputMap || {}, true);
+    if (!ctEqualBytes(circuitDigest32, receipt.circuitDigest32)) return false;
+    if (!ctEqualBytes(actualInputDigest, receipt.inputDigest64)) return false;
+    if (!ctEqualBytes(actualOutputDigest, receipt.outputDigest64)) return false;
+
+    const transcript = new Uint8Array(circuitDigest32.length + 64 + 64 + metaBytes.length);
+    transcript.set(circuitDigest32, 0);
+    transcript.set(actualInputDigest, circuitDigest32.length);
+    transcript.set(actualOutputDigest, circuitDigest32.length + 64);
+    transcript.set(metaBytes, circuitDigest32.length + 128);
+
+    const otk160 = goldenSponge1024KDF(receiptKey, receipt.nonce24, 'numerak-fhe-lucas-l863-receipt-v2', 160);
+    const expectedTag = computeGoldenLucasMacL863(
+      otk160,
+      new TextEncoder().encode('numerak-fhe-receipt-aad-256pq-v2'),
+      transcript
+    );
+    return ctEqualBytes(expectedTag, receipt.lucasL863Tag76);
+  }
+
+  if (receipt.format !== 'numerak-golden-fhe-receipt-v1') return false;
+  const actualInputDigest = digestCiphertextMap(inputMap || {}, false);
+  const actualOutputDigest = digestCiphertextMap(outputMap || {}, false);
+  if (!ctEqualBytes(circuitDigest32, receipt.circuitDigest32)) return false;
+  if (!ctEqualBytes(actualInputDigest, receipt.inputDigest32)) return false;
+  if (!ctEqualBytes(actualOutputDigest, receipt.outputDigest32)) return false;
+
   const transcript = new Uint8Array(32 + 32 + 32 + metaBytes.length);
   transcript.set(circuitDigest32, 0);
   transcript.set(actualInputDigest, 32);
   transcript.set(actualOutputDigest, 64);
   transcript.set(metaBytes, 96);
 
-  const otk64 = goldenSpongeKDF(receiptKey32, receipt.nonce12, 'numerak-fhe-lucas-l313-receipt-v1', 64);
+  const otk64 = goldenSpongeKDF(receiptKey, receipt.nonce12, 'numerak-fhe-lucas-l313-receipt-v1', 64);
   const expectedTag = computeGoldenLucasMac(otk64, new TextEncoder().encode('numerak-fhe-receipt-aad-v1'), transcript);
   return ctEqualBytes(expectedTag, receipt.lucasL313Tag28);
 }
@@ -324,79 +379,70 @@ export function decomposeRotationStepsPow2(step, halfN = SIMD_HALF_N) {
   return steps;
 }
 
-/**
- * Encodes a plaintext `d x d` matrix `W` (where `d` divides 2048, e.g. 4, 8, 16, 32, 64) into
- * SIMD-packed Halevi-Shoup diagonal polynomials mod `HE128_SIMD_T = 40961`.
- *  - `independentBlocks = true` (default): splits each non-zero diagonal `k = 1..d-1` into upper
- *    (`rotate(+k)`) and lower (`rotate(-(d-k))`) masked blocks so **4096 / d COMPLETELY INDEPENDENT**
- *    `d`-dim vectors execute `W * x` in parallel at MULTIPLICATIVE DEPTH 0 with ZERO cross-block leakage!
- *  - `independentBlocks = false`: periodic single-vector tiling (`d` diagonals only).
- */
 export function encodeHaleviShoupDiagonals(
   weightMatrix,
   d = weightMatrix.length,
-  tMod = HE128_SIMD_T,
-  { independentBlocks = true } = {}
+  tMod = null,
+  { independentBlocks = true, ringN = HE128_RING_N } = {}
 ) {
-  if ((SIMD_HALF_N % d) !== 0) {
-    throw new RangeError(`Halevi-Shoup dimension d=${d} must divide 2048`);
+  const halfN = ringN >>> 1;
+  const t = tMod ?? getSimdPlainModForN(ringN);
+  if ((halfN % d) !== 0) {
+    throw new RangeError(`Halevi-Shoup dimension d=${d} must divide ${halfN}`);
   }
   if (!independentBlocks) {
     const diags = [];
     for (let k = 0; k < d; k++) {
-      const slots = new Uint32Array(HE128_RING_N);
-      for (let j = 0; j < SIMD_HALF_N; j++) {
+      const slots = new Uint32Array(ringN);
+      for (let j = 0; j < halfN; j++) {
         const r = j % d;
         const c = (r + k) % d;
-        const w = ((weightMatrix[r][c] % tMod) + tMod) % tMod;
+        const w = ((weightMatrix[r][c] % t) + t) % t;
         slots[j] = w;
-        slots[SIMD_HALF_N + j] = w;
+        slots[halfN + j] = w;
       }
-      diags.push({ rotStep: k, poly: he128SimdEncode40961(slots) });
+      diags.push({ rotStep: k, poly: he128SimdEncode40961(slots, ringN, t) });
     }
     return diags;
   }
 
-  // Exact block-masked diagonals: k = 0 (main diag), k = 1..d-1 (upper), m = 1..d-1 (lower via rotate(-m))
   const diags = [];
   {
-    const slots = new Uint32Array(HE128_RING_N);
-    for (let j = 0; j < SIMD_HALF_N; j++) {
+    const slots = new Uint32Array(ringN);
+    for (let j = 0; j < halfN; j++) {
       const r = j % d;
-      const w = ((weightMatrix[r][r] % tMod) + tMod) % tMod;
+      const w = ((weightMatrix[r][r] % t) + t) % t;
       slots[j] = w;
-      slots[SIMD_HALF_N + j] = w;
+      slots[halfN + j] = w;
     }
-    diags.push({ rotStep: 0, poly: he128SimdEncode40961(slots) });
+    diags.push({ rotStep: 0, poly: he128SimdEncode40961(slots, ringN, t) });
   }
   for (let k = 1; k < d; k++) {
-    // Upper diagonal (r + k < d): reads x[blk + r + k] via rotate(x, +k)
-    const upSlots = new Uint32Array(HE128_RING_N);
+    const upSlots = new Uint32Array(ringN);
     let anyUp = false;
-    for (let j = 0; j < SIMD_HALF_N; j++) {
+    for (let j = 0; j < halfN; j++) {
       const r = j % d;
       if (r + k < d) {
-        const w = ((weightMatrix[r][r + k] % tMod) + tMod) % tMod;
+        const w = ((weightMatrix[r][r + k] % t) + t) % t;
         if (w !== 0) anyUp = true;
         upSlots[j] = w;
-        upSlots[SIMD_HALF_N + j] = w;
+        upSlots[halfN + j] = w;
       }
     }
-    if (anyUp) diags.push({ rotStep: k, poly: he128SimdEncode40961(upSlots) });
+    if (anyUp) diags.push({ rotStep: k, poly: he128SimdEncode40961(upSlots, ringN, t) });
 
-    // Lower diagonal (r >= k): reads x[blk + r - k] via rotate(x, -k)
-    const loSlots = new Uint32Array(HE128_RING_N);
+    const loSlots = new Uint32Array(ringN);
     let anyLo = false;
-    for (let j = 0; j < SIMD_HALF_N; j++) {
+    for (let j = 0; j < halfN; j++) {
       const r = j % d;
       if (r >= k) {
-        const w = ((weightMatrix[r][r - k] % tMod) + tMod) % tMod;
+        const w = ((weightMatrix[r][r - k] % t) + t) % t;
         if (w !== 0) anyLo = true;
         loSlots[j] = w;
-        loSlots[SIMD_HALF_N + j] = w;
+        loSlots[halfN + j] = w;
       }
     }
-    if (anyLo) diags.push({ rotStep: -k, poly: he128SimdEncode40961(loSlots) });
+    if (anyLo) diags.push({ rotStep: -k, poly: he128SimdEncode40961(loSlots, ringN, t) });
   }
   return diags;
 }
@@ -405,15 +451,12 @@ export function encodeHaleviShoupDiagonals(
 // 3. DECLARATIVE FHE DAG BUILDER & 5-PASS OPTIMIZING COMPILER
 // ============================================================================
 
-/**
- * Declarative DAG Builder for 128-bit+ Post-Quantum SIMD BFV (`MODE2_SIMD_128`) FHE Circuits.
- * Supports low-level ring/SIMD ops AND high-level macros (`slotSum`, `dotProduct`, `evalPoly`,
- * `linearLayer`, `bPhiAndK7`, `bPhiNegK7`, `kleene3ProjectK7`, `zeckendorfCheck11`).
- */
 export class GoldenFHECircuitBuilder {
-  constructor(name = 'golden_fhe_circuit', { tMod = HE128_SIMD_T } = {}) {
+  constructor(name = 'golden_fhe_circuit', { ringN = null, securityBits = 128, tMod = null } = {}) {
     this.name = name;
-    this.tMod = tMod;
+    this.ringN = ringN ?? (securityBits >= 256 ? HE256_RING_N : HE128_RING_N);
+    this.halfN = this.ringN >>> 1;
+    this.tMod = tMod ?? getSimdPlainModForN(this.ringN);
     this._nodes = [];
     this._inputs = new Map();
     this._plainPolys = new Map();
@@ -433,23 +476,16 @@ export class GoldenFHECircuitBuilder {
     return id;
   }
 
-  /**
-   * Registers a plaintext polynomial (either an already-encoded length-4096 polynomial OR
-   * raw slot values if `encodeSimd = true`).
-   */
   plainPoly(name, polyOrSlots, { encodeSimd = false } = {}) {
-    const poly = encodeSimd ? he128SimdEncode40961(polyOrSlots) : polyOrSlots;
+    const poly = encodeSimd ? he128SimdEncode40961(polyOrSlots, this.ringN, this.tMod) : polyOrSlots;
     this._plainPolys.set(name, poly);
     return name;
   }
 
-  /**
-   * Registers a constant broadcast across ALL 4,096 SIMD slots as a plaintext polynomial.
-   */
   plainSimdScalar(name, scalar) {
     const t = this.tMod;
     const v = ((scalar % t) + t) % t;
-    const slots = new Uint32Array(HE128_RING_N).fill(v);
+    const slots = new Uint32Array(this.ringN).fill(v);
     return this.plainPoly(name, slots, { encodeSimd: true });
   }
 
@@ -464,59 +500,37 @@ export class GoldenFHECircuitBuilder {
   mul(a, b) { return this._addNode('mul', [a, b]); }
   square(a) { return this._addNode('square', [a]); }
 
-  /**
-   * Cyclically rotates both 2048-slot SIMD rows left by `step` (any signed integer).
-   * Consecutive rotations are automatically fused by the compiler and decomposed into minimal
-   * power-of-2 Galois keys!
-   */
   rotate(a, step) {
-    const s = ((step % SIMD_HALF_N) + SIMD_HALF_N) % SIMD_HALF_N;
+    const s = ((step % this.halfN) + this.halfN) % this.halfN;
     if (s === 0) return a;
     return this._addNode('rotate', [a], { step: s });
   }
 
-  /**
-   * Chiral Mirror Row-Swap (`g = 8191`): swaps top & bottom 2048-slot SIMD rows.
-   * Two consecutive chiral swaps automatically cancel to identity (0 Galois keys, 0 noise!).
-   */
   chiralSwap(a) {
     return this._addNode('chiralSwap', [a]);
   }
 
-  /**
-   * Logarithmic Rotate-and-Add SIMD Slot Sum over `span` lanes (power of 2 <= 4096).
-   * If `span <= 2048`, sums within each `span`-sized block inside both 2048-slot rows.
-   * If `span === 4096`, additionally folds across the two rows via `chiralSwap`!
-   */
-  slotSum(a, span = 2048) {
-    if (span < 1 || (span & (span - 1)) !== 0 || span > HE128_RING_N) {
-      throw new RangeError(`slotSum span must be a power of 2 in [1, 4096], got ${span}`);
+  slotSum(a, span = this.halfN) {
+    if (span < 1 || (span & (span - 1)) !== 0 || span > this.ringN) {
+      throw new RangeError(`slotSum span must be a power of 2 in [1, ${this.ringN}], got ${span}`);
     }
     let cur = a;
-    const rowSpan = Math.min(span, SIMD_HALF_N);
+    const rowSpan = Math.min(span, this.halfN);
     for (let step = 1; step < rowSpan; step <<= 1) {
       const rot = this.rotate(cur, step);
       cur = this.add(cur, rot);
     }
-    if (span === HE128_RING_N) {
+    if (span === this.ringN) {
       const sw = this.chiralSwap(cur);
       cur = this.add(cur, sw);
     }
     return cur;
   }
 
-  /**
-   * Depth-1 Encrypted SIMD Dot Product over `span` lanes: `slotSum(mul(a, b), span)`.
-   */
-  dotProduct(a, b, span = 2048) {
+  dotProduct(a, b, span = this.halfN) {
     return this.slotSum(this.mul(a, b), span);
   }
 
-  /**
-   * Low-depth encrypted polynomial evaluation `sum_{i=0..deg} coeffs[i] * x^i` (mod `tMod`).
-   * Uses optimal binary-power basis (`x^2 = square(x)`, `x^3 = x*x^2`, `x^4 = square(x^2)`)
-   * achieving multiplicative depth `ceil(log2(deg))` with scalar-mul (depth 0) for coefficients!
-   */
   evalPoly(x, coeffs) {
     if (!Array.isArray(coeffs) || coeffs.length === 0) {
       throw new RangeError('evalPoly requires a non-empty coefficient array');
@@ -545,7 +559,6 @@ export class GoldenFHECircuitBuilder {
       throw new RangeError('evalPoly requires at least one non-zero non-constant term');
     }
     if (c0 !== 0) {
-      // Broadcast c0 into ALL 4,096 SIMD slots (addPlainConst only touches coeff 0; SIMD needs plainSimdScalar!)
       const pName = `__poly_c0_${this._nodes.length}_${c0}`;
       this.plainSimdScalar(pName, c0);
       acc = this.addPlainPoly(acc, pName);
@@ -553,14 +566,9 @@ export class GoldenFHECircuitBuilder {
     return acc;
   }
 
-  /**
-   * Depth-0 Encrypted Matrix-Vector Multiplication `y = W * x + b` via Halevi-Shoup Diagonals!
-   * Zero relinearizations, zero ct*ct multiplies; processes `4096 / d` completely independent
-   * `d`-dim vectors in parallel!
-   */
   linearLayer(x, weightMatrix, biasVec = null, prefix = `lin_${this._nodes.length}`, { independentBlocks = true } = {}) {
     const d = weightMatrix.length;
-    const diags = encodeHaleviShoupDiagonals(weightMatrix, d, this.tMod, { independentBlocks });
+    const diags = encodeHaleviShoupDiagonals(weightMatrix, d, this.tMod, { independentBlocks, ringN: this.ringN });
     let acc = -1;
     for (let idx = 0; idx < diags.length; idx++) {
       const { rotStep, poly } = diags[idx];
@@ -571,11 +579,11 @@ export class GoldenFHECircuitBuilder {
       acc = acc === -1 ? prod : this.add(acc, prod);
     }
     if (biasVec) {
-      const bSlots = new Uint32Array(HE128_RING_N);
-      for (let j = 0; j < SIMD_HALF_N; j++) {
+      const bSlots = new Uint32Array(this.ringN);
+      for (let j = 0; j < this.halfN; j++) {
         const bv = ((biasVec[j % d] % this.tMod) + this.tMod) % this.tMod;
         bSlots[j] = bv;
-        bSlots[SIMD_HALF_N + j] = bv;
+        bSlots[this.halfN + j] = bv;
       }
       const bName = `${prefix}_bias`;
       this.plainPoly(bName, bSlots, { encodeSimd: true });
@@ -584,9 +592,6 @@ export class GoldenFHECircuitBuilder {
     return acc;
   }
 
-  /**
-   * 4,096-Lane Encrypted Golden Boolean `bPhiNeg` over K_7 (`{0, 5, 8, 13}`) bit-plane pair `(hi, lo)`.
-   */
   bPhiNegK7(hi, lo) {
     const oneName = '__simd_one';
     if (!this._plainPolys.has(oneName)) this.plainSimdScalar(oneName, 1);
@@ -596,14 +601,9 @@ export class GoldenFHECircuitBuilder {
     };
   }
 
-  /**
-   * 4,096-Lane Depth-2 Encrypted Golden Boolean `bPhiAnd` over K_7 bit-plane pairs `(aHi, aLo)` & `(bHi, bLo)`.
-   * Optimal 5-multiply formulation (2 muls at depth 1 + 3 muls at depth 2!).
-   */
   bPhiAndK7(aHi, aLo, bHi, bLo) {
     const oneName = '__simd_one';
     if (!this._plainPolys.has(oneName)) this.plainSimdScalar(oneName, 1);
-    // Depth 1 (only 2 independent multiplies!)
     const p11 = this.mul(aHi, bHi);
     const pLo = this.mul(aLo, bLo);
     const twoP11 = this.add(p11, p11);
@@ -611,7 +611,6 @@ export class GoldenFHECircuitBuilder {
     const eEq = this.add(this.sub(notAHi, bHi), twoP11);
     const xLt = this.sub(bHi, p11);
     const yLt = this.sub(aHi, p11);
-    // Depth 2 (3 independent multiplies!)
     const tEq = this.mul(eEq, pLo);
     const tX = this.mul(xLt, aLo);
     const tY = this.mul(yLt, bLo);
@@ -621,21 +620,12 @@ export class GoldenFHECircuitBuilder {
     };
   }
 
-  /**
-   * 4,096-Lane Encrypted Kleene-3 Projection from K_7 `(hi, lo)` to `{-1, 0, +1}` (depth 1).
-   * Formula: `hi + lo - 1` maps `(0,0)->-1 (FALSE)`, `(0,1)/(1,0)->0 (UNKNOWN)`, `(1,1)->+1 (TRUE)`!
-   * Wait: verify K_7 mapping: `0=(0,0)->-1`, `5=(0,1)->0`, `8=(1,0)->0`, `13=(1,1)->+1`!
-   * Depth 0 (pure linear!!): `hi + lo - 1`!
-   */
   kleene3ProjectK7(hi, lo) {
     const negOneName = '__simd_neg_one';
     if (!this._plainPolys.has(negOneName)) this.plainSimdScalar(negOneName, this.tMod - 1);
     return this.addPlainPoly(this.add(hi, lo), negOneName);
   }
 
-  /**
-   * 4,096-Lane Encrypted Zeckendorf Adjacent-'11' Detector: `ctBits * rotate(ctBits, 1)` (depth 1!).
-   */
   zeckendorfCheck11(ctBits) {
     return this.mul(ctBits, this.rotate(ctBits, 1));
   }
@@ -650,15 +640,11 @@ export class GoldenFHECircuitBuilder {
   }
 }
 
-/**
- * 5-Pass Optimizing FHE Compiler:
- *  Pass 1: Algebraic & Dihedral simplification (`mul(x,x)->square`, rotation fusion, `C^2=I`, `--x=x`)
- *  Pass 2: Associative multiplication-tree depth balancing (`((a*b)*c)*d -> (a*b)*(c*d)`)
- *  Pass 3: Common subexpression elimination (CSE) & Dead-code elimination (DCE)
- *  Pass 4: Power-of-2 Galois rotation expansion & minimal key requirement analysis
- *  Pass 5: ASAP level scheduling, GPU wave batching & Kleene-3 static noise-budget pre-flight
- */
-export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {}) {
+export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = null } = {}) {
+  const ringN = builder.ringN || HE128_RING_N;
+  const halfN = ringN >>> 1;
+  const chiralSwapG = (ringN << 1) - 1;
+  const effectiveBudgetBits = maxNoiseBudgetBits ?? (ringN > HE128_RING_N ? 70 : 72);
   const origNodes = builder._nodes;
   const origOutputs = new Map(builder._outputs);
   const plainPolys = new Map(builder._plainPolys);
@@ -673,7 +659,6 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
     dceEliminated: 0
   };
 
-  // Clone mutable IR table
   let nodes = origNodes.map((n) => ({ id: n.id, op: n.op, deps: n.deps.slice(), params: { ...n.params } }));
   const remap = new Map();
   const resolve = (id) => {
@@ -701,11 +686,11 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
         continue;
       }
     } else if (n.op === 'rotate') {
-      let step = ((n.params.step % SIMD_HALF_N) + SIMD_HALF_N) % SIMD_HALF_N;
+      let step = ((n.params.step % halfN) + halfN) % halfN;
       let src = n.deps[0];
       const child = nodes[src];
       if (child && child.op === 'rotate') {
-        step = (step + child.params.step) % SIMD_HALF_N;
+        step = (step + child.params.step) % halfN;
         src = child.deps[0];
         stats.rotationsFused++;
       }
@@ -873,10 +858,10 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
     if (n.op === 'mul' || n.op === 'square') needsRelinKey = true;
 
     if (n.op === 'rotate') {
-      const pow2Steps = decomposeRotationStepsPow2(n.params.step);
+      const pow2Steps = decomposeRotationStepsPow2(n.params.step, halfN);
       let cur = deps[0];
       for (const s of pow2Steps) {
-        const g = he128SimdGaloisElementForStep(s);
+        const g = he128SimdGaloisElementForStep(s, ringN);
         requiredGaloisSet.add(g);
         const nid = expandedNodes.length;
         expandedNodes.push({ id: nid, op: 'galois', deps: [cur], params: { g, step: s } });
@@ -884,9 +869,9 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
       }
       expRemap.set(n.id, cur);
     } else if (n.op === 'chiralSwap') {
-      requiredGaloisSet.add(CHIRAL_SWAP_G);
+      requiredGaloisSet.add(chiralSwapG);
       const nid = expandedNodes.length;
-      expandedNodes.push({ id: nid, op: 'galois', deps, params: { g: CHIRAL_SWAP_G, chiral: true } });
+      expandedNodes.push({ id: nid, op: 'galois', deps, params: { g: chiralSwapG, chiral: true } });
       expRemap.set(n.id, nid);
     } else {
       const nid = expandedNodes.length;
@@ -905,13 +890,14 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
   let maxLevel = 0;
   let maxMulDepth = 0;
   let maxEstNoiseBits = 0;
+  const mulNoiseStep = ringN > HE128_RING_N ? 23.5 : 21.0;
 
   for (let i = 0; i < expandedNodes.length; i++) {
     const n = expandedNodes[i];
     if (n.op === 'input') {
       levels[i] = 0;
       mulDepth[i] = 0;
-      noiseBits[i] = 10.5; // Fresh CBD_20 encryption noise (~10.5 bits)
+      noiseBits[i] = 10.5;
       continue;
     }
     let lv = 0;
@@ -927,25 +913,24 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
 
     if (n.op === 'mul' || n.op === 'square') {
       mulDepth[i] = md + 1;
-      noiseBits[i] = nb + 21.0; // BFV Q_90 t=40961 multiplication noise growth (~20.5-21 bits)
+      noiseBits[i] = nb + mulNoiseStep;
     } else if (n.op === 'mulPlain') {
       mulDepth[i] = md;
-      noiseBits[i] = nb + 12.0; // Plaintext poly mul noise growth
+      noiseBits[i] = nb + (ringN > HE128_RING_N ? 14.0 : 12.0);
     } else if (n.op === 'galois') {
       mulDepth[i] = md;
-      noiseBits[i] = nb + 3.5;  // RNS-6 Galois key-switch noise
+      noiseBits[i] = nb + 3.5;
     } else if (n.op === 'mulPlainScalar') {
       mulDepth[i] = md;
       noiseBits[i] = nb + Math.max(1, Math.log2(Math.abs(n.params.scalar || 1) + 1));
     } else {
       mulDepth[i] = md;
-      noiseBits[i] = nb + 0.6;  // Linear add/sub
+      noiseBits[i] = nb + 0.6;
     }
     if (mulDepth[i] > maxMulDepth) maxMulDepth = mulDepth[i];
     if (noiseBits[i] > maxEstNoiseBits) maxEstNoiseBits = noiseBits[i];
   }
 
-  // Group nodes into ASAP GPU execution waves
   const waves = [];
   const LINEAR_OPS = new Set(['add', 'sub', 'neg', 'addPlainConst', 'subFromConst', 'mulPlainScalar', 'addPlainPoly']);
   for (let lv = 1; lv <= maxLevel; lv++) {
@@ -979,8 +964,7 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
     if (muls.length) waves.push({ level: lv, kind: 'mulBatch', nodes: muls });
   }
 
-  // Kleene-3 Static Noise-Budget Pre-Flight Status
-  const estRemainingBits = maxNoiseBudgetBits - maxEstNoiseBits;
+  const estRemainingBits = effectiveBudgetBits - maxEstNoiseBits;
   let kleeneStatus = FHE_KLEENE3.SAFE;
   if (estRemainingBits < 0) kleeneStatus = FHE_KLEENE3.OVERFLOW;
   else if (estRemainingBits < 12) kleeneStatus = FHE_KLEENE3.TIGHT;
@@ -990,18 +974,20 @@ export function compileGoldenFheCircuit(builder, { maxNoiseBudgetBits = 72 } = {
     if (n.op === 'input') inputNames[n.params.name] = n.id;
   }
 
-  // Deterministic Pure-Golden circuit digest (Golden-Sponge-512, zero SHA-2/3!)
-  const irCanonical = JSON.stringify({
+  const irObj = {
     name: builder.name,
     tMod: builder.tMod,
+    ...(ringN !== HE128_RING_N ? { ringN } : {}),
     nodes: expandedNodes.map((n) => [n.id, n.op, n.deps, n.params]),
     outputs: finalOutputs
-  });
+  };
+  const irCanonical = JSON.stringify(irObj);
   const circuitDigest32 = goldenSpongeHash(['numerak-fhe-circuit-v1', irCanonical], 32);
 
   return Object.freeze({
     format: 'numerak-golden-fhe-plan-v1',
     name: builder.name,
+    ringN,
     tMod: builder.tMod,
     nodes: expandedNodes,
     inputSlots: inputNames,
@@ -1040,26 +1026,25 @@ const LINEAR_OP_CODE = Object.freeze({
   addPlainPoly: 6
 });
 
-/**
- * End-to-End Pure-Golden FHE Pipeline Orchestrator.
- * Unifies:
- *  - Parallel multi-core key generation (`GoldenCryptoWorkerPool`)
- *  - 100% GPU-Resident 128-bit+ PQ SIMD BFV DAG Execution (`GoldenRnsNttWebGPU` + `GoldenHE128GpuArena`)
- *  - 128-bit+ PQ DirtyGloat Lazy-Shift + GPU BFV Multiplication (`MODE2_DIRTY_128`)
- *  - Unlimited-Depth GPU Bootstrappable Gloat + Arbitrary 1D PBS LUTs (`GoldenHomomorphicWebGPU` + `GoldenBlindRotationWebGPU`)
- *  - Pure-Golden AEAD Ciphertext Envelopes + Lucas-$L_{313}$ Verifiable Execution Receipts
- */
 export class GoldenFHEPipeline {
-  constructor(device, { workerPool = null, numWorkers = null, tMod = HE128_SIMD_T } = {}) {
+  constructor(device, {
+    workerPool = null,
+    numWorkers = null,
+    ringN = null,
+    securityBits = 128,
+    tMod = null
+  } = {}) {
     if (!device) throw new TypeError('GoldenFHEPipeline requires a WebGPU GPUDevice');
     this.device = device;
-    this.tMod = tMod;
+    this.ringN = ringN ?? (securityBits >= 256 ? HE256_RING_N : HE128_RING_N);
+    this.securityBits = Math.max(securityBits, this.ringN >= HE256_RING_N ? 256 : 128);
+    this.tMod = tMod ?? getSimdPlainModForN(this.ringN);
     this._ownsPool = !workerPool;
     this._numWorkers = numWorkers;
     this.workerPool = workerPool || null;
     this._useGpuKeygen = true;
 
-    this.rnsGpu = new GoldenRnsNttWebGPU(device);
+    this.rnsGpu = new GoldenRnsNttWebGPU(device, { ringN: this.ringN });
     this.gloatGpu = new GoldenHomomorphicWebGPU(device);
     this.brGpu = new GoldenBlindRotationWebGPU(device);
 
@@ -1072,19 +1057,35 @@ export class GoldenFHEPipeline {
     this.bsk = null;
     this._pbsLutCache = new Map();
 
-    // Pure-Golden session key for AEAD transport & Lucas-L313 receipts
-    this.sessionKey32 = goldenSpongeKDF(
-      goldenRandomBytes(32),
-      new TextEncoder().encode('numerak-golden-fhe-session-salt'),
-      'numerak-golden-fhe-pipeline-v1',
-      32
-    );
-    this.receiptKey32 = goldenSpongeKDF(
-      this.sessionKey32,
-      new TextEncoder().encode('receipt'),
-      'numerak-golden-fhe-receipt-key-v1',
-      32
-    );
+    if (this.securityBits >= 192) {
+      this.sessionKey = goldenSponge1024KDF(
+        goldenRandomBytes(64),
+        new TextEncoder().encode('numerak-golden-fhe-session-salt-256pq'),
+        'numerak-golden-fhe-pipeline-256pq-v2',
+        64
+      );
+      this.receiptKey = goldenSponge1024KDF(
+        this.sessionKey,
+        new TextEncoder().encode('receipt-256pq'),
+        'numerak-golden-fhe-receipt-key-256pq-v2',
+        64
+      );
+    } else {
+      this.sessionKey = goldenSpongeKDF(
+        goldenRandomBytes(32),
+        new TextEncoder().encode('numerak-golden-fhe-session-salt'),
+        'numerak-golden-fhe-pipeline-v1',
+        32
+      );
+      this.receiptKey = goldenSpongeKDF(
+        this.sessionKey,
+        new TextEncoder().encode('receipt'),
+        'numerak-golden-fhe-receipt-key-v1',
+        32
+      );
+    }
+    this.sessionKey32 = this.sessionKey;
+    this.receiptKey32 = this.receiptKey;
   }
 
   _ensureWorkerPool() {
@@ -1095,11 +1096,6 @@ export class GoldenFHEPipeline {
     return this.workerPool;
   }
 
-  /**
-   * Key Setup + GPU VRAM Residency (defaults to Opt #13A/#13B Zero-Readback On-GPU VRAM Keygen,
-   * with optional `useGpuKeygen: false` fallback to multi-core `GoldenCryptoWorkerPool`).
-   * Supports selective setup for Mode 2 (128-bit+ PQ SIMD/Dirty BFV) and Mode 1 (Unlimited-Depth PBS Gloat).
-   */
   async setup({
     enableSimd128 = true,
     enablePbsGloat = false,
@@ -1115,20 +1111,22 @@ export class GoldenFHEPipeline {
   } = {}) {
     const t0 = performance.now();
     this._useGpuKeygen = useGpuKeygen;
-    const timings = { keygenBackend: useGpuKeygen ? 'gpu-vram' : 'cpu-workers' };
+    const timings = {
+      keygenBackend: useGpuKeygen ? 'gpu-vram' : 'cpu-workers',
+      ringN: this.ringN,
+      securityBits: this.securityBits
+    };
 
     if (enableSimd128) {
       const t128 = performance.now();
-      this.sk128 = he128Keygen();
+      this.sk128 = he128Keygen({ N: this.ringN, securityBits: this.securityBits });
 
-      // Determine exact Galois elements to generate
       const gSet = new Set(galoisElements || []);
-      for (const s of rotationSteps) gSet.add(he128SimdGaloisElementForStep(s));
-      if (includeChiralSwap) gSet.add(CHIRAL_SWAP_G);
+      for (const s of rotationSteps) gSet.add(he128SimdGaloisElementForStep(s, this.ringN));
+      if (includeChiralSwap) gSet.add((this.ringN << 1) - 1);
       const gList = Array.from(gSet);
 
       if (useGpuKeygen) {
-        // Opt #13B: Generate RLK-RNS6 + ALL Galois RNS-6 keys straight in VRAM in ONE Metal submit!
         const res = await this.rnsGpu.generateKeyBundleRns6OnGPU(this.sk128, {
           generateRelin: true,
           galoisElements: gList
@@ -1140,7 +1138,6 @@ export class GoldenFHEPipeline {
         }
         timings.galoisKeyCount = res.galoisMetas.size;
       } else {
-        // Fallback: Generate RLK-RNS6 + all Galois RNS-6 keys in parallel across CPU worker pool
         const pool = this._ensureWorkerPool();
         const [rlk, ...gsks] = await Promise.all([
           he128GenerateRelinKeyRns6Parallel(this.sk128, pool),
@@ -1162,7 +1159,6 @@ export class GoldenFHEPipeline {
       const tPbs = performance.now();
       this.skGloat = heKeygen({ N: gloatN });
       if (useGpuKeygen) {
-        // Opt #13A: Generate BSK RGSW Shoup30 + kskOut + kskIn straight in VRAM in ONE Metal submit!
         const res = await this.brGpu.generateBootstrappingKeyOnGPU(this.skGloat, {
           nBr: pbsNBr,
           nLwe: pbsNLwe,
@@ -1194,9 +1190,6 @@ export class GoldenFHEPipeline {
     return timings;
   }
 
-  /**
-   * Automatically generates and installs any missing Galois RNS-6 keys required by a compiled plan!
-   */
   async ensureKeysForPlan(plan) {
     if (!this.sk128) {
       await this.setup({
@@ -1240,25 +1233,21 @@ export class GoldenFHEPipeline {
     return this._arena;
   }
 
-  // ---- Pure-Golden AEAD Client-Server Envelope Helpers ----
-
   sealCiphertextEnvelope(ct, aad = 'numerak-fhe-ct') {
     const raw = serializeHe128Ciphertext(ct);
-    return sealFhePayload(this.sessionKey32, raw, aad);
+    return sealFhePayload(this.sessionKey, raw, aad);
   }
 
   openCiphertextEnvelope(envelope, aad = 'numerak-fhe-ct') {
-    const raw = openFhePayload(this.sessionKey32, envelope, aad);
+    const raw = openFhePayload(this.sessionKey, envelope, aad);
     return deserializeHe128Ciphertext(raw);
   }
-
-  // ---- Client-Side SIMD-128 Encrypt / Decrypt / Noise Telemetry ----
 
   encryptSimdInputs(slotMap) {
     if (!this.sk128) throw new Error('Call setup({ enableSimd128: true }) first');
     const out = {};
     for (const [name, slots] of Object.entries(slotMap)) {
-      out[name] = he128SimdEncrypt(this.sk128, slots);
+      out[name] = he128SimdEncrypt(this.sk128, slots, this.tMod);
     }
     return out;
   }
@@ -1281,13 +1270,6 @@ export class GoldenFHEPipeline {
     return budgets;
   }
 
-  // ---- LANE A: 100% GPU-RESIDENT COMPILED 128-BIT+ PQ SIMD BFV EXECUTION ----
-
-  /**
-   * Executes a compiled `GoldenFHECircuitBuilder` plan 100% GPU-resident inside `GoldenHE128GpuArena`
-   * with ZERO intermediate host readbacks, returning encrypted outputs, wave timings & an optional
-   * Pure-Golden Lucas-$L_{313}$ Execution Receipt!
-   */
   async executeCompiledSimd128(plan, encryptedInputs, {
     emitReceipt = true,
     allowTightBudget = true
@@ -1300,14 +1282,12 @@ export class GoldenFHEPipeline {
     const tTotal0 = performance.now();
     const arena = this._ensureArena(plan.totalArenaSlots, plan.tMod);
 
-    // 1. Upload all encrypted inputs ONCE into Arena VRAM
     for (const [name, slotId] of Object.entries(plan.inputSlots)) {
       const ct = encryptedInputs[name];
       if (!ct) throw new Error(`Missing encrypted input "${name}" for circuit "${plan.name}"`);
       arena.uploadCiphertext(ct, slotId);
     }
 
-    // 2. Dispatch EVERY ASAP-scheduled GPU wave back-to-back in VRAM (ZERO intermediate readbacks!)
     const tGpu0 = performance.now();
     const opCounts = { linearWaves: 0, mulPlain: 0, galois: 0, square: 0, mul: 0 };
 
@@ -1346,21 +1326,21 @@ export class GoldenFHEPipeline {
     await this.device.queue.onSubmittedWorkDone();
     const gpuComputeMs = performance.now() - tGpu0;
 
-    // 3. Read back ONLY final output slots ONCE!
     const outputs = {};
     for (const [name, slotId] of Object.entries(plan.outputSlots)) {
       outputs[name] = await arena.downloadCiphertext(slotId, plan.tMod);
     }
     const totalMs = performance.now() - tTotal0;
 
+    const laneTag = this.ringN >= HE256_RING_N ? 'MODE2_SIMD_256' : 'MODE2_SIMD_128';
     let receipt = null;
     if (emitReceipt) {
-      receipt = computeFheExecutionReceipt(this.receiptKey32, {
+      receipt = computeFheExecutionReceipt(this.receiptKey, {
         circuitDigest32: plan.circuitDigest32,
         inputMap: encryptedInputs,
         outputMap: outputs,
-        lane: 'MODE2_SIMD_128',
-        securityProfile: 'MODE2_SIMD_128',
+        lane: laneTag,
+        securityProfile: laneTag,
         mulDepth: plan.maxMulDepth,
         waveCount: plan.waves.length,
         kleeneStatus: plan.kleeneStatus
@@ -1381,13 +1361,6 @@ export class GoldenFHEPipeline {
     };
   }
 
-  // ---- LANE B: 128-BIT+ PQ DIRTY-GLOAT LAZY-SHIFT + GPU BFV PIPELINE ----
-
-  /**
-   * Executes a sequence of 128-bit+ PQ DirtyGloat operations (`add`, `sub`, `shiftPhi`, `mul`)
-   * with automatic O(1) lazy phi-shift fusion (`he128DirtyShiftPhiLazy`) and GPU-accelerated
-   * `bfvMulBatchResidentGPU` for polynomial multiplication!
-   */
   async executeDirtyGloat128(ops, encryptedInputs, { emitReceipt = true } = {}) {
     if (!this.rlkRns6) await this.setup({ enableSimd128: true, rotationSteps: [], includeChiralSwap: false });
     const t0 = performance.now();
@@ -1407,7 +1380,6 @@ export class GoldenFHEPipeline {
       } else if (step.op === 'mul') {
         const aObj = regs[step.a];
         const bObj = regs[step.b];
-        // Exact algebra: (X^{sA} A) * (X^{sB} B) = X^{sA + sB} (A * B) -> zero premature materialization!
         const res = await this.rnsGpu.bfvMulBatchResidentGPU([aObj], [bObj]);
         gpuMuls++;
         regs[step.out] = {
@@ -1421,20 +1393,20 @@ export class GoldenFHEPipeline {
       }
     }
 
-    // Materialize requested outputs (or last op output)
     const outNames = ops.filter((s) => s.export).map((s) => s.out);
     if (outNames.length === 0 && ops.length > 0) outNames.push(ops[ops.length - 1].out);
     const outputs = {};
     for (const name of outNames) outputs[name] = he128DirtyMaterialize(regs[name]);
 
     const totalMs = performance.now() - t0;
+    const laneTag = this.ringN >= HE256_RING_N ? 'MODE2_DIRTY_256' : 'MODE2_DIRTY_128';
     const circuitDigest32 = goldenSpongeHash(['numerak-fhe-dirty128-v1', JSON.stringify(ops)], 32);
-    const receipt = emitReceipt ? computeFheExecutionReceipt(this.receiptKey32, {
+    const receipt = emitReceipt ? computeFheExecutionReceipt(this.receiptKey, {
       circuitDigest32,
       inputMap: encryptedInputs,
       outputMap: outputs,
-      lane: 'MODE2_DIRTY_128',
-      securityProfile: 'MODE2_DIRTY_128',
+      lane: laneTag,
+      securityProfile: laneTag,
       mulDepth: gpuMuls,
       waveCount: ops.length,
       kleeneStatus: gpuMuls <= 2 ? FHE_KLEENE3.SAFE : FHE_KLEENE3.TIGHT

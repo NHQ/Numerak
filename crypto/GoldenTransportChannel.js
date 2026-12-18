@@ -3,6 +3,11 @@ import {
   GOLDEN_MAC_PRIME_L313,
   GOLDEN_MAC_TAG_BYTES,
   GOLDEN_MAC_PHI_MOD_L313,
+  GOLDEN_MAC_PRIME_L863,
+  GOLDEN_MAC_L863_TAG_BYTES,
+  GOLDEN_MAC_PHI_MOD_L863,
+  CRYPTO_SECURITY_TIERS,
+  resolveCryptoSecurityTier,
   toUint8Array,
   concatBytes,
   readU32LE,
@@ -17,6 +22,15 @@ import {
   goldenSpongeHash,
   goldenSpongeKDF,
   computeGoldenLucasMac,
+  goldenArx1024Permute,
+  goldenArx1024Block,
+  goldenArx1024XorStream,
+  goldenSponge1024Xof,
+  goldenSponge1024Hash,
+  goldenSponge1024KDF,
+  computeGoldenLucasMacL863,
+  goldenAead256PqEncrypt,
+  goldenAead256PqDecrypt,
   modPowBig,
   bytesLEToBigIntRange,
   bigIntToFixedBytesLE,
@@ -42,6 +56,11 @@ export {
   GOLDEN_MAC_PRIME_L313,
   GOLDEN_MAC_TAG_BYTES,
   GOLDEN_MAC_PHI_MOD_L313,
+  GOLDEN_MAC_PRIME_L863,
+  GOLDEN_MAC_L863_TAG_BYTES,
+  GOLDEN_MAC_PHI_MOD_L863,
+  CRYPTO_SECURITY_TIERS,
+  resolveCryptoSecurityTier,
   ctEqualBytes,
   goldenArx512Permute,
   goldenArx512Block,
@@ -50,6 +69,15 @@ export {
   goldenSpongeHash,
   goldenSpongeKDF,
   computeGoldenLucasMac,
+  goldenArx1024Permute,
+  goldenArx1024Block,
+  goldenArx1024XorStream,
+  goldenSponge1024Xof,
+  goldenSponge1024Hash,
+  goldenSponge1024KDF,
+  computeGoldenLucasMacL863,
+  goldenAead256PqEncrypt,
+  goldenAead256PqDecrypt,
   goldenAeadEncrypt,
   goldenAeadDecrypt,
   goldenRandomBytes,
@@ -60,43 +88,77 @@ export {
 export { GoldenStreamCipherWebGPU, GoldenAeadWebGPU } from './GoldenSymmetricWebGPU.js';
 
 // ============================================================================
-// 6. BIDIRECTIONAL PURE-GOLDEN CLIENT-SERVER TRANSPORT CHANNEL
+// 6. BIDIRECTIONAL PURE-GOLDEN CLIENT-SERVER TRANSPORT CHANNEL (128 / 192 / 256-BIT PQ)
 // ============================================================================
 
-function kemKeygenPureGolden(kem, profile) {
+const HIGH_PQ_PROFILES = new Set(['MLWE_1280', 'MLWE_1536', 'HIGH_192', 'ULTRA_256']);
+
+function is256PqSymmetricTier(profile, securityBits) {
+  if (securityBits !== null && securityBits !== undefined) {
+    return Number(securityBits) >= 192;
+  }
+  return HIGH_PQ_PROFILES.has(profile);
+}
+
+function kemKeygenPureGolden(kem, profile, securityBits = 128) {
+  const tier = resolveCryptoSecurityTier(securityBits);
+  const xof = tier.securityBits >= 192 ? goldenSponge1024Xof : goldenSpongeXof;
   if (kem === 'INTEGER_LADDER') {
-    const p = profile || 'STANDARD_128';
-    return generateIntegerLadderKeyPair(p, { xof: goldenSpongeXof });
+    const p = profile || tier.integerLadderProfile;
+    return generateIntegerLadderKeyPair(p, { xof });
   }
   if (kem === 'MODULE_LWE') {
-    const p = profile || 'MLWE_768';
-    return moduleLweKeygen(p, { xof: goldenSpongeXof });
+    const p = profile || tier.moduleLweProfile;
+    return moduleLweKeygen(p, { xof });
   }
   throw new RangeError(`Unsupported Golden Transport KEM '${kem}'. Use 'INTEGER_LADDER' or 'MODULE_LWE'.`);
 }
 
-function kemEncapsulatePureGolden(kem, publicKey) {
+function kemEncapsulatePureGolden(kem, publicKey, securityBits = null) {
+  const highPq = is256PqSymmetricTier(publicKey.profile, securityBits);
+  const xof = highPq ? goldenSponge1024Xof : goldenSpongeXof;
+  const sharedKeyBytes = highPq ? 64 : 32;
   if (kem === 'INTEGER_LADDER') {
-    return encapsulateIntegerLadder(publicKey, { xof: goldenSpongeXof });
+    return encapsulateIntegerLadder(publicKey, { xof, sharedKeyBytes });
   }
   if (kem === 'MODULE_LWE') {
-    return moduleLweEncapsulate(publicKey, { xof: goldenSpongeXof });
+    return moduleLweEncapsulate(publicKey, { xof, sharedKeyBytes });
   }
   throw new RangeError(`Unsupported Golden Transport KEM '${kem}'`);
 }
 
-function kemDecapsulatePureGolden(kem, secretKey, ciphertext) {
+function kemDecapsulatePureGolden(kem, secretKey, ciphertext, securityBits = null) {
+  const highPq = is256PqSymmetricTier(secretKey.profile, securityBits);
+  const xof = highPq ? goldenSponge1024Xof : goldenSpongeXof;
+  const sharedKeyBytes = highPq ? 64 : 32;
   if (kem === 'INTEGER_LADDER') {
-    return decapsulateIntegerLadder(secretKey, ciphertext, { xof: goldenSpongeXof });
+    return decapsulateIntegerLadder(secretKey, ciphertext, { xof, sharedKeyBytes });
   }
   if (kem === 'MODULE_LWE') {
-    return moduleLweDecapsulate(secretKey, ciphertext, { xof: goldenSpongeXof });
+    return moduleLweDecapsulate(secretKey, ciphertext, { xof, sharedKeyBytes });
   }
   throw new RangeError(`Unsupported Golden Transport KEM '${kem}'`);
 }
 
-function deriveDirectionalSessionMaterial(ikmParts, transcriptHash) {
+function deriveDirectionalSessionMaterial(ikmParts, transcriptHash, use256Pq = false) {
   const ikm = concatBytes(ikmParts);
+  if (use256Pq) {
+    // 64B C2S key + 64B S2C key + 16B C2S salt + 16B S2C salt + 64B rekeySecret + 64B sessionId = 288B
+    const material = goldenSponge1024KDF(
+      ikm,
+      transcriptHash,
+      'numerak-golden-transport-v2-256pq-keys',
+      64 + 64 + 16 + 16 + 64 + 64
+    );
+    return {
+      keyC2S: material.slice(0, 64),
+      keyS2C: material.slice(64, 128),
+      saltC2S: material.slice(128, 144),
+      saltS2C: material.slice(144, 160),
+      rekeySecret: material.slice(160, 224),
+      sessionId: material.slice(224, 288)
+    };
+  }
   const material = goldenSpongeKDF(
     ikm,
     transcriptHash,
@@ -113,22 +175,23 @@ function deriveDirectionalSessionMaterial(ikmParts, transcriptHash) {
   };
 }
 
-function buildFrameNonce(salt4, seqBigInt) {
-  const nonce = new Uint8Array(12);
-  nonce.set(salt4, 0);
-  writeU64LE(nonce, 4, seqBigInt);
+function buildFrameNonce(saltBytes, seqBigInt) {
+  const nonce = new Uint8Array(saltBytes.length + 8);
+  nonce.set(saltBytes, 0);
+  writeU64LE(nonce, saltBytes.length, seqBigInt);
   return nonce;
 }
 
 /**
  * Generates a pure-Golden post-quantum static identity keypair for a transport client or server.
- * All internal XOF/FO hashing uses `goldenSpongeXof` (zero SHA-2/SHA-3/SHAKE).
+ * Supports agile `securityBits` (`128` default, `192`, or `256` CNSA-2.0 post-quantum tier).
  */
-export function generateGoldenTransportKeyPair({ kem = 'INTEGER_LADDER', profile = null } = {}) {
-  const { publicKey, secretKey } = kemKeygenPureGolden(kem, profile);
+export function generateGoldenTransportKeyPair({ kem = 'INTEGER_LADDER', profile = null, securityBits = 128 } = {}) {
+  const { publicKey, secretKey } = kemKeygenPureGolden(kem, profile, securityBits);
   return Object.freeze({
     kem,
     profile: publicKey.profile,
+    securityBits: is256PqSymmetricTier(publicKey.profile, securityBits) ? Math.max(192, securityBits) : 128,
     publicKey,
     secretKey
   });
@@ -136,15 +199,17 @@ export function generateGoldenTransportKeyPair({ kem = 'INTEGER_LADDER', profile
 
 /**
  * Full-duplex authenticated encrypted Golden transport session.
- * Maintains independent directional keys, monotonic 64-bit sequence numbers (strict replay
- * & reorder protection), AAD binding, and forward-secret `rekey()`.
+ * Maintains independent directional keys (256-bit `"GLD1"` or 512-bit `"GLD2"` 256-PQ tier),
+ * monotonic 64-bit sequence numbers, AAD binding, and forward-secret `rekey()`.
  */
 export class GoldenTransportChannel {
-  constructor({ role, kem, profile, mutual, sessionId, sendKey, recvKey, sendSalt, recvSalt, rekeySecret }) {
+  constructor({ role, kem, profile, mutual, sessionId, sendKey, recvKey, sendSalt, recvSalt, rekeySecret, use256Pq = false }) {
     this.role = role; // 'client' | 'server'
     this.kem = kem;
     this.profile = profile;
     this.mutual = Boolean(mutual);
+    this.use256Pq = Boolean(use256Pq);
+    this.securityBits = this.use256Pq ? 256 : 128;
     this.sessionId = sessionId;
     this._sendKey = sendKey;
     this._recvKey = recvKey;
@@ -158,7 +223,7 @@ export class GoldenTransportChannel {
 
   /**
    * Encrypts and authenticates a frame with monotonic sequence number + bound AAD.
-   * Wire format: `magic(4)="GLD1" | epoch(u32) | seq(u64) | tag(28) | ciphertext(...)`.
+   * Wire format: `magic(4)="GLD1"|"GLD2" | epoch(u32) | seq(u64) | tag(28|76) | ciphertext(...)`.
    */
   send(plaintext, aad = new Uint8Array(0)) {
     const pt = toUint8Array(plaintext);
@@ -167,7 +232,8 @@ export class GoldenTransportChannel {
     this.sendSeq += 1n;
 
     const header = new Uint8Array(16);
-    header[0] = 0x47; header[1] = 0x4c; header[2] = 0x44; header[3] = 0x31; // "GLD1"
+    header[0] = 0x47; header[1] = 0x4c; header[2] = 0x44;
+    header[3] = this.use256Pq ? 0x32 : 0x31; // "GLD2" (256-PQ) or "GLD1" (128-PQ)
     writeU32LE(header, 4, this.epoch);
     writeU64LE(header, 8, seq);
 
@@ -177,27 +243,27 @@ export class GoldenTransportChannel {
     boundAad.set(aadB, this.sessionId.length + header.length);
 
     const nonce = buildFrameNonce(this._sendSalt, seq);
-    const { ciphertext, tag } = goldenAeadEncrypt(this._sendKey, nonce, pt, boundAad);
+    const { ciphertext, tag } = this.use256Pq
+      ? goldenAead256PqEncrypt(this._sendKey, nonce, pt, boundAad)
+      : goldenAeadEncrypt(this._sendKey, nonce, pt, boundAad);
 
-    const frame = new Uint8Array(16 + GOLDEN_MAC_TAG_BYTES + ciphertext.length);
+    const tagBytes = this.use256Pq ? GOLDEN_MAC_L863_TAG_BYTES : GOLDEN_MAC_TAG_BYTES;
+    const frame = new Uint8Array(16 + tagBytes + ciphertext.length);
     frame.set(header, 0);
     frame.set(tag, 16);
-    frame.set(ciphertext, 16 + GOLDEN_MAC_TAG_BYTES);
+    frame.set(ciphertext, 16 + tagBytes);
     return frame;
   }
 
-  /**
-   * Verifies header, epoch, strict monotonic sequence number, and Lucas-prime L_313 MAC
-   * in constant time before returning decrypted plaintext. Rejects replays, reordering,
-   * tampered ciphertexts, tampered tags, and mismatched AAD.
-   */
   receive(frameBytes, aad = new Uint8Array(0)) {
     const frame = toUint8Array(frameBytes);
-    const minLen = 16 + GOLDEN_MAC_TAG_BYTES;
+    const tagBytes = this.use256Pq ? GOLDEN_MAC_L863_TAG_BYTES : GOLDEN_MAC_TAG_BYTES;
+    const expectedMagic3 = this.use256Pq ? 0x32 : 0x31;
+    const minLen = 16 + tagBytes;
     if (frame.length < minLen) {
       throw new Error('GoldenTransportChannel: truncated frame');
     }
-    if (frame[0] !== 0x47 || frame[1] !== 0x4c || frame[2] !== 0x44 || frame[3] !== 0x31) {
+    if (frame[0] !== 0x47 || frame[1] !== 0x4c || frame[2] !== 0x44 || frame[3] !== expectedMagic3) {
       throw new Error('GoldenTransportChannel: invalid frame magic');
     }
 
@@ -211,8 +277,8 @@ export class GoldenTransportChannel {
     }
 
     const header = frame.subarray(0, 16);
-    const tag = frame.subarray(16, 16 + GOLDEN_MAC_TAG_BYTES);
-    const ciphertext = frame.subarray(16 + GOLDEN_MAC_TAG_BYTES);
+    const tag = frame.subarray(16, 16 + tagBytes);
+    const ciphertext = frame.subarray(16 + tagBytes);
     const aadB = toUint8Array(aad);
 
     const boundAad = new Uint8Array(this.sessionId.length + header.length + aadB.length);
@@ -221,32 +287,52 @@ export class GoldenTransportChannel {
     boundAad.set(aadB, this.sessionId.length + header.length);
 
     const nonce = buildFrameNonce(this._recvSalt, seq);
-    const plaintext = goldenAeadDecrypt(this._recvKey, nonce, ciphertext, tag, boundAad);
+    const plaintext = this.use256Pq
+      ? goldenAead256PqDecrypt(this._recvKey, nonce, ciphertext, tag, boundAad)
+      : goldenAeadDecrypt(this._recvKey, nonce, ciphertext, tag, boundAad);
 
-    // Only advance sequence counter AFTER authentication succeeds!
     this.expectedRecvSeq += 1n;
     return plaintext;
   }
 
+  receiveText(frameBytes, aad = new Uint8Array(0)) {
+    return new TextDecoder().decode(this.receive(frameBytes, aad));
+  }
+
   /**
    * Forward-secret ratcheting rekey: replaces directional keys and resets sequence counters
-   * for the next epoch using `goldenSpongeKDF` (both peers call `rekey()` synchronously).
+   * for the next epoch using `goldenSpongeKDF` or `goldenSponge1024KDF`.
    */
   rekey() {
     const nextEpoch = this.epoch + 1;
     const epBytes = new Uint8Array(4);
     writeU32LE(epBytes, 0, nextEpoch);
-    const derived = goldenSpongeKDF(
-      this._rekeySecret,
-      this.sessionId,
-      concatBytes(['numerak-golden-rekey-v1:', epBytes]),
-      32 + 32 + 4 + 4 + 32
-    );
-    const keyC2S = derived.slice(0, 32);
-    const keyS2C = derived.slice(32, 64);
-    const saltC2S = derived.slice(64, 68);
-    const saltS2C = derived.slice(68, 72);
-    this._rekeySecret = derived.slice(72, 104);
+    let keyC2S, keyS2C, saltC2S, saltS2C;
+    if (this.use256Pq) {
+      const derived = goldenSponge1024KDF(
+        this._rekeySecret,
+        this.sessionId,
+        concatBytes(['numerak-golden-rekey-v2-256pq:', epBytes]),
+        64 + 64 + 16 + 16 + 64
+      );
+      keyC2S = derived.slice(0, 64);
+      keyS2C = derived.slice(64, 128);
+      saltC2S = derived.slice(128, 144);
+      saltS2C = derived.slice(144, 160);
+      this._rekeySecret = derived.slice(160, 224);
+    } else {
+      const derived = goldenSpongeKDF(
+        this._rekeySecret,
+        this.sessionId,
+        concatBytes(['numerak-golden-rekey-v1:', epBytes]),
+        32 + 32 + 4 + 4 + 32
+      );
+      keyC2S = derived.slice(0, 32);
+      keyS2C = derived.slice(32, 64);
+      saltC2S = derived.slice(64, 68);
+      saltS2C = derived.slice(68, 72);
+      this._rekeySecret = derived.slice(72, 104);
+    }
 
     if (this.role === 'client') {
       this._sendKey = keyC2S;
@@ -278,30 +364,33 @@ export class GoldenTransportChannel {
  */
 export function initiateGoldenClientHandshake(
   serverPublicKey,
-  { kem = 'INTEGER_LADDER', clientKeyPair = null, context = 'numerak-transport' } = {}
+  { kem = 'INTEGER_LADDER', clientKeyPair = null, context = 'numerak-transport', securityBits = null } = {}
 ) {
-  const clientNonce = goldenRandomBytes(32);
+  const use256Pq = is256PqSymmetricTier(serverPublicKey.profile, securityBits);
+  const nonceBytes = use256Pq ? 64 : 32;
+  const hashFn = use256Pq ? goldenSponge1024Hash : goldenSpongeHash;
+  const clientNonce = goldenRandomBytes(nonceBytes);
   const ctxBytes = toUint8Array(context);
-  const { sharedSecret: ssServer, ciphertext: ctServer } = kemEncapsulatePureGolden(kem, serverPublicKey);
+  const { sharedSecret: ssServer, ciphertext: ctServer } = kemEncapsulatePureGolden(kem, serverPublicKey, securityBits);
 
   if (!clientKeyPair) {
-    // 1-way server-authenticated bidirectional handshake
-    const transcriptHash = goldenSpongeHash([
-      'numerak-golden-hs-1way-v1',
+    const transcriptHash = hashFn([
+      use256Pq ? 'numerak-golden-hs-1way-v2-256pq' : 'numerak-golden-hs-1way-v1',
       kem,
       serverPublicKey.profile,
       ctxBytes,
       serverPublicKey.pkHash,
       clientNonce,
       ctServer.bytes
-    ], 32);
+    ], nonceBytes);
 
-    const mat = deriveDirectionalSessionMaterial([ssServer], transcriptHash);
+    const mat = deriveDirectionalSessionMaterial([ssServer], transcriptHash, use256Pq);
     const session = new GoldenTransportChannel({
       role: 'client',
       kem,
       profile: serverPublicKey.profile,
       mutual: false,
+      use256Pq,
       sessionId: mat.sessionId,
       sendKey: mat.keyC2S,
       recvKey: mat.keyS2C,
@@ -316,6 +405,7 @@ export function initiateGoldenClientHandshake(
         mode: 'one-way',
         kem,
         profile: serverPublicKey.profile,
+        use256Pq,
         clientNonce,
         ctServer
       }),
@@ -323,7 +413,6 @@ export function initiateGoldenClientHandshake(
     };
   }
 
-  // Mutual authentication handshake (client also presents its static KEM keypair)
   if (clientKeyPair.kem !== kem || clientKeyPair.profile !== serverPublicKey.profile) {
     throw new TypeError('Mutual handshake requires clientKeyPair matching server KEM and profile');
   }
@@ -332,6 +421,7 @@ export function initiateGoldenClientHandshake(
     mode: 'mutual',
     kem,
     profile: serverPublicKey.profile,
+    use256Pq,
     clientNonce,
     ctServer,
     clientPublicKey: clientKeyPair.publicKey
@@ -340,6 +430,7 @@ export function initiateGoldenClientHandshake(
   const pending = Object.freeze({
     kem,
     profile: serverPublicKey.profile,
+    use256Pq,
     serverPublicKey,
     clientKeyPair,
     clientNonce,
@@ -353,9 +444,6 @@ export function initiateGoldenClientHandshake(
 
 /**
  * Accepts a `clientHello` on the Server.
- * - In `'one-way'` mode: returns `{ session }` immediately (ready for bidirectional traffic).
- * - In `'mutual'` mode: encapsulates a second independent secret to `trustedClientPublicKey`
- *   (or `clientHello.clientPublicKey`) and returns `{ serverHello, session }`.
  */
 export function acceptGoldenServerHandshake(
   serverKeyPair,
@@ -370,26 +458,31 @@ export function acceptGoldenServerHandshake(
     throw new TypeError('Server keypair KEM/profile does not match clientHello');
   }
 
+  const use256Pq = Boolean(clientHello.use256Pq) || is256PqSymmetricTier(serverKeyPair.profile, null);
+  const nonceBytes = use256Pq ? 64 : 32;
+  const hashFn = use256Pq ? goldenSponge1024Hash : goldenSpongeHash;
+  const secHint = use256Pq ? 256 : 128;
   const ctxBytes = toUint8Array(context);
-  const ssServer = kemDecapsulatePureGolden(kem, serverKeyPair.secretKey, ctServer);
+  const ssServer = kemDecapsulatePureGolden(kem, serverKeyPair.secretKey, ctServer, secHint);
 
   if (mode === 'one-way') {
-    const transcriptHash = goldenSpongeHash([
-      'numerak-golden-hs-1way-v1',
+    const transcriptHash = hashFn([
+      use256Pq ? 'numerak-golden-hs-1way-v2-256pq' : 'numerak-golden-hs-1way-v1',
       kem,
       serverKeyPair.profile,
       ctxBytes,
       serverKeyPair.publicKey.pkHash,
       clientNonce,
       ctServer.bytes
-    ], 32);
+    ], nonceBytes);
 
-    const mat = deriveDirectionalSessionMaterial([ssServer], transcriptHash);
+    const mat = deriveDirectionalSessionMaterial([ssServer], transcriptHash, use256Pq);
     const session = new GoldenTransportChannel({
       role: 'server',
       kem,
       profile: serverKeyPair.profile,
       mutual: false,
+      use256Pq,
       sessionId: mat.sessionId,
       sendKey: mat.keyS2C,
       recvKey: mat.keyC2S,
@@ -411,11 +504,11 @@ export function acceptGoldenServerHandshake(
       }
     }
 
-    const serverNonce = goldenRandomBytes(32);
-    const { sharedSecret: ssClient, ciphertext: ctClient } = kemEncapsulatePureGolden(kem, clientPk);
+    const serverNonce = goldenRandomBytes(nonceBytes);
+    const { sharedSecret: ssClient, ciphertext: ctClient } = kemEncapsulatePureGolden(kem, clientPk, secHint);
 
-    const transcriptHash = goldenSpongeHash([
-      'numerak-golden-hs-mutual-v1',
+    const transcriptHash = hashFn([
+      use256Pq ? 'numerak-golden-hs-mutual-v2-256pq' : 'numerak-golden-hs-mutual-v1',
       kem,
       serverKeyPair.profile,
       ctxBytes,
@@ -425,20 +518,21 @@ export function acceptGoldenServerHandshake(
       serverNonce,
       ctServer.bytes,
       ctClient.bytes
-    ], 32);
+    ], nonceBytes);
 
-    const mat = deriveDirectionalSessionMaterial([ssServer, ssClient], transcriptHash);
-    const serverAuthMac = goldenSpongeHash([
-      'numerak-golden-server-confirm-v1',
+    const mat = deriveDirectionalSessionMaterial([ssServer, ssClient], transcriptHash, use256Pq);
+    const serverAuthMac = hashFn([
+      use256Pq ? 'numerak-golden-server-confirm-v2-256pq' : 'numerak-golden-server-confirm-v1',
       mat.sessionId,
       transcriptHash
-    ], 32);
+    ], nonceBytes);
 
     const session = new GoldenTransportChannel({
       role: 'server',
       kem,
       profile: serverKeyPair.profile,
       mutual: true,
+      use256Pq,
       sessionId: mat.sessionId,
       sendKey: mat.keyS2C,
       recvKey: mat.keyC2S,
@@ -452,6 +546,7 @@ export function acceptGoldenServerHandshake(
         format: 'numerak-golden-server-hello-v1',
         kem,
         profile: serverKeyPair.profile,
+        use256Pq,
         serverNonce,
         ctClient,
         serverAuthMac
@@ -465,17 +560,19 @@ export function acceptGoldenServerHandshake(
 
 /**
  * Completes a mutual Pure-Golden Post-Quantum handshake on the Client using `serverHello`.
- * Verifies server confirmation MAC in constant time before activating the bidirectional session.
  */
 export function completeGoldenClientMutualHandshake(pending, serverHello) {
   if (!serverHello || serverHello.format !== 'numerak-golden-server-hello-v1') {
     throw new TypeError('completeGoldenClientMutualHandshake expects a valid numerak-golden-server-hello-v1');
   }
-  const { kem, profile, serverPublicKey, clientKeyPair, clientNonce, ctServer, ssServer, ctxBytes } = pending;
-  const ssClient = kemDecapsulatePureGolden(kem, clientKeyPair.secretKey, serverHello.ctClient);
+  const { kem, profile, use256Pq, serverPublicKey, clientKeyPair, clientNonce, ctServer, ssServer, ctxBytes } = pending;
+  const nonceBytes = use256Pq ? 64 : 32;
+  const hashFn = use256Pq ? goldenSponge1024Hash : goldenSpongeHash;
+  const secHint = use256Pq ? 256 : 128;
+  const ssClient = kemDecapsulatePureGolden(kem, clientKeyPair.secretKey, serverHello.ctClient, secHint);
 
-  const transcriptHash = goldenSpongeHash([
-    'numerak-golden-hs-mutual-v1',
+  const transcriptHash = hashFn([
+    use256Pq ? 'numerak-golden-hs-mutual-v2-256pq' : 'numerak-golden-hs-mutual-v1',
     kem,
     profile,
     ctxBytes,
@@ -485,14 +582,14 @@ export function completeGoldenClientMutualHandshake(pending, serverHello) {
     serverHello.serverNonce,
     ctServer.bytes,
     serverHello.ctClient.bytes
-  ], 32);
+  ], nonceBytes);
 
-  const mat = deriveDirectionalSessionMaterial([ssServer, ssClient], transcriptHash);
-  const expectedMac = goldenSpongeHash([
-    'numerak-golden-server-confirm-v1',
+  const mat = deriveDirectionalSessionMaterial([ssServer, ssClient], transcriptHash, use256Pq);
+  const expectedMac = hashFn([
+    use256Pq ? 'numerak-golden-server-confirm-v2-256pq' : 'numerak-golden-server-confirm-v1',
     mat.sessionId,
     transcriptHash
-  ], 32);
+  ], nonceBytes);
 
   if (!ctEqualBytes(expectedMac, serverHello.serverAuthMac)) {
     throw new Error('Mutual handshake failed: server authentication MAC mismatch');
@@ -504,6 +601,7 @@ export function completeGoldenClientMutualHandshake(pending, serverHello) {
       kem,
       profile,
       mutual: true,
+      use256Pq,
       sessionId: mat.sessionId,
       sendKey: mat.keyC2S,
       recvKey: mat.keyS2C,

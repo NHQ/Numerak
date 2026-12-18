@@ -613,6 +613,292 @@ export function goldenAeadDecrypt(key32, nonce12, ciphertext, tag, aad = new Uin
 }
 
 // ============================================================================
+// 256-BIT POST-QUANTUM SYMMETRIC CORE: ARX-1024, SPONGE-1024 (c=512) & F_{L_863} AEAD
+// ============================================================================
+
+export const GOLDEN_MAC_PRIME_L863 = computeLucasNumber(863); // Verified 600-bit Lucas prime
+export const GOLDEN_MAC_L863_TAG_BYTES = 76; // 608-bit container for 600-bit F_{L_863} tag
+export const GOLDEN_MAC_PHI_MOD_L863 = (() => {
+  const s5 = tonelliShanksBig(5n, GOLDEN_MAC_PRIME_L863);
+  const inv2 = (GOLDEN_MAC_PRIME_L863 + 1n) >> 1n;
+  return ((1n + s5) * inv2) % GOLDEN_MAC_PRIME_L863;
+})();
+
+function arxQuarterRound(st, a, b, c, d) {
+  let va = (st[a] + st[b]) | 0;
+  let vd = st[d] ^ va;
+  vd = (vd << 13) | (vd >>> 19);
+  let vc = (st[c] + vd) | 0;
+  let vb = st[b] ^ vc;
+  vb = (vb << 8) | (vb >>> 24);
+  va = (va + vb) | 0;
+  vd ^= va;
+  vd = (vd << 21) | (vd >>> 11);
+  vc = (vc + vd) | 0;
+  vb ^= vc;
+  vb = (vb << 5) | (vb >>> 27);
+  st[a] = va >>> 0;
+  st[b] = vb >>> 0;
+  st[c] = vc >>> 0;
+  st[d] = vd >>> 0;
+}
+
+/**
+ * 1024-bit (32 x u32 = 4x8 matrix) Pure-Golden ARX permutation (12 double-rounds).
+ * Provides 512-bit rate + 512-bit capacity for full 256-bit post-quantum sponge security.
+ */
+export function goldenArx1024Permute(st) {
+  if (!(st instanceof Uint32Array) || st.length < 32) {
+    throw new RangeError('goldenArx1024Permute expects Uint32Array(32)');
+  }
+  for (let r = 0; r < 12; r++) {
+    st[0] = (st[0] ^ Math.imul(r + 1, WEYL_A)) >>> 0;
+    st[16] = (st[16] ^ Math.imul(r + 17, WEYL_A)) >>> 0;
+    st[31] = (st[31] ^ Math.imul(r + 1, WEYL_B)) >>> 0;
+    for (let col = 0; col < 8; col++) {
+      arxQuarterRound(st, col, 8 + col, 16 + col, 24 + col);
+    }
+    for (let col = 0; col < 8; col++) {
+      arxQuarterRound(st, col, 8 + ((col + 1) & 7), 16 + ((col + 3) & 7), 24 + ((col + 5) & 7));
+    }
+  }
+  return st;
+}
+
+/**
+ * Single 128-byte block of 512-bit-keyed Golden-ARX-1024 (64B key, 24B nonce, 32-bit counter).
+ */
+export function goldenArx1024Block(key64, nonce24, counter32) {
+  const k = toUint8Array(key64);
+  const n = toUint8Array(nonce24);
+  if (k.length !== 64) throw new RangeError('goldenArx1024Block expects 64-byte (512-bit) key');
+  if (n.length !== 24) throw new RangeError('goldenArx1024Block expects 24-byte (192-bit) nonce');
+  const init = new Uint32Array(32);
+  for (let i = 0; i < 8; i++) init[i] = GOLDEN_SPONGE_CAP_IV[i];
+  for (let i = 0; i < 16; i++) init[8 + i] = readU32LE(k, i * 4);
+  init[24] = counter32 >>> 0;
+  init[25] = GOLDEN_ARX_IV[0];
+  for (let i = 0; i < 6; i++) init[26 + i] = readU32LE(n, i * 4);
+
+  const st = new Uint32Array(init);
+  goldenArx1024Permute(st);
+  const out = new Uint8Array(128);
+  for (let i = 0; i < 32; i++) writeU32LE(out, i * 4, (st[i] + init[i]) >>> 0);
+  return out;
+}
+
+/**
+ * Counter-mode 512-bit-keyed Golden-ARX-1024 XOR stream cipher (256-bit post-quantum Grover key floor).
+ */
+export function goldenArx1024XorStream(key64, nonce24, initialCounter, inputBytes) {
+  const inp = toUint8Array(inputBytes);
+  const out = new Uint8Array(inp.length);
+  let ctr = initialCounter >>> 0;
+  for (let off = 0; off < inp.length; off += 128) {
+    const blk = goldenArx1024Block(key64, nonce24, ctr);
+    ctr = (ctr + 1) >>> 0;
+    const end = Math.min(128, inp.length - off);
+    for (let i = 0; i < end; i++) out[off + i] = inp[off + i] ^ blk[i];
+  }
+  return out;
+}
+
+function goldenSponge1024Core(parts, outputLength, domainPadByte) {
+  const state = new Uint32Array(32);
+  for (let i = 0; i < 8; i++) {
+    state[16 + i] = GOLDEN_SPONGE_CAP_IV[i];
+    state[24 + i] = (GOLDEN_SPONGE_CAP_IV[i] ^ Math.imul(i + 1, WEYL_A)) >>> 0;
+  }
+  const rateBuf = new Uint8Array(64);
+  let ratePos = 0;
+  const absorbBlock = () => {
+    for (let w = 0; w < 16; w++) state[w] = (state[w] ^ readU32LE(rateBuf, w * 4)) >>> 0;
+    goldenArx1024Permute(state);
+    rateBuf.fill(0);
+    ratePos = 0;
+  };
+  const absorbBytes = (bytes) => {
+    let off = 0;
+    while (off < bytes.length) {
+      const take = Math.min(64 - ratePos, bytes.length - off);
+      rateBuf.set(bytes.subarray(off, off + take), ratePos);
+      ratePos += take;
+      off += take;
+      if (ratePos === 64) absorbBlock();
+    }
+  };
+  if (Array.isArray(parts)) {
+    for (const p of parts) absorbBytes(toUint8Array(p));
+  } else {
+    absorbBytes(toUint8Array(parts));
+  }
+  rateBuf[ratePos] ^= domainPadByte;
+  rateBuf[63] ^= 0x80;
+  absorbBlock();
+
+  const out = new Uint8Array(outputLength);
+  let outPos = 0;
+  while (outPos < outputLength) {
+    const take = Math.min(64, outputLength - outPos);
+    for (let i = 0; i < take; i++) {
+      out[outPos + i] = (state[i >>> 2] >>> ((i & 3) * 8)) & 0xff;
+    }
+    outPos += take;
+    if (outPos < outputLength) goldenArx1024Permute(state);
+  }
+  return out;
+}
+
+export function goldenSponge1024Xof(parts, outputLength = 64) {
+  return goldenSponge1024Core(parts, outputLength, 0x3f);
+}
+
+export function goldenSponge1024Hash(parts, outputLength = 64) {
+  return goldenSponge1024Core(parts, outputLength, 0x26);
+}
+
+export function goldenSponge1024KDF(ikm, salt, info, outputLength = 64) {
+  const ikmB = toUint8Array(ikm);
+  const saltB = salt ? toUint8Array(salt) : new Uint8Array(0);
+  const infoB = info ? toUint8Array(info) : new Uint8Array(0);
+  const hdr = new Uint8Array(16);
+  writeU32LE(hdr, 0, saltB.length);
+  writeU32LE(hdr, 4, ikmB.length);
+  writeU32LE(hdr, 8, infoB.length);
+  writeU32LE(hdr, 12, outputLength);
+  return goldenSponge1024Xof(['numerak-golden-kdf-1024-v1', hdr, saltB, ikmB, infoB], outputLength);
+}
+
+function feedMacChunksL863(acc, r, bytes) {
+  const len = bytes.length;
+  const fullEnd = len - (len % 64);
+  const highBit = 1n << 512n;
+  for (let i = 0; i < fullEnd; i += 64) {
+    const blk = bytesLEToBigIntRange(bytes, i, 64) | highBit;
+    acc = ((acc + blk) * r) % GOLDEN_MAC_PRIME_L863;
+  }
+  const rem = len - fullEnd;
+  if (rem > 0) {
+    const tail = bytesLEToBigIntRange(bytes, fullEnd, rem) | (1n << BigInt(rem * 8));
+    acc = ((acc + tail) * r) % GOLDEN_MAC_PRIME_L863;
+  }
+  return acc;
+}
+
+/**
+ * 256-Bit Post-Quantum Carter-Wegman Polynomial MAC over the 600-bit Lucas prime field F_{L_863}.
+ */
+export function computeGoldenLucasMacL863(otk152, aadBytes, ctBytes) {
+  if (!(otk152 instanceof Uint8Array) || otk152.length < 152) {
+    throw new RangeError('computeGoldenLucasMacL863 expects >= 152-byte one-time key');
+  }
+  const aad = toUint8Array(aadBytes);
+  const ct = toUint8Array(ctBytes);
+  const r = (bytesLEToBigIntRange(otk152, 0, 76) % (GOLDEN_MAC_PRIME_L863 - 1n)) + 1n;
+  const s = bytesLEToBigIntRange(otk152, 76, 76) % GOLDEN_MAC_PRIME_L863;
+
+  let acc = GOLDEN_MAC_PHI_MOD_L863;
+  acc = feedMacChunksL863(acc, r, aad);
+  acc = feedMacChunksL863(acc, r, ct);
+  const lenBlk =
+    BigInt(aad.length) |
+    (BigInt(ct.length) << 64n) |
+    (0x474c444d41433202n << 128n) |
+    (1n << 256n);
+  acc = ((acc + lenBlk) * r) % GOLDEN_MAC_PRIME_L863;
+  return bigIntToFixedBytesLE((acc + s) % GOLDEN_MAC_PRIME_L863, GOLDEN_MAC_L863_TAG_BYTES);
+}
+
+/**
+ * 256-Bit Post-Quantum AEAD (`Golden-ARX-1024` 512-bit key CTR + 600-bit `F_{L_863}` Poly-MAC).
+ */
+export function goldenAead256PqEncrypt(key64, nonce24, plaintext, aad = new Uint8Array(0)) {
+  const pt = toUint8Array(plaintext);
+  const aadB = toUint8Array(aad);
+  const otk = concatBytes([goldenArx1024Block(key64, nonce24, 0), goldenArx1024Block(key64, nonce24, 1)]);
+  const ciphertext = goldenArx1024XorStream(key64, nonce24, 2, pt);
+  const tag = computeGoldenLucasMacL863(otk, aadB, ciphertext);
+  otk.fill(0);
+  return { ciphertext, tag };
+}
+
+export function goldenAead256PqDecrypt(key64, nonce24, ciphertext, tag, aad = new Uint8Array(0)) {
+  const ct = toUint8Array(ciphertext);
+  const tagB = toUint8Array(tag);
+  const aadB = toUint8Array(aad);
+  if (tagB.length !== GOLDEN_MAC_L863_TAG_BYTES) {
+    throw new Error('Golden 256-PQ AEAD authentication failed: invalid tag length');
+  }
+  const otk = concatBytes([goldenArx1024Block(key64, nonce24, 0), goldenArx1024Block(key64, nonce24, 1)]);
+  const expectedTag = computeGoldenLucasMacL863(otk, aadB, ct);
+  otk.fill(0);
+  if (!ctEqualBytes(expectedTag, tagB)) {
+    throw new Error('Golden 256-PQ AEAD authentication failed: MAC mismatch');
+  }
+  return goldenArx1024XorStream(key64, nonce24, 2, ct);
+}
+
+/**
+ * Unified Agile Post-Quantum Security Tier Catalog across Symmetric, KEM, Transport, and DR-FHE.
+ */
+export const CRYPTO_SECURITY_TIERS = Object.freeze({
+  STANDARD_128: Object.freeze({
+    name: 'STANDARD_128',
+    securityBits: 128,
+    symmetricKeyBytes: 32,
+    nonceBytes: 12,
+    spongeCapacityBits: 256,
+    macPrimeBits: 218,
+    macTagBytes: GOLDEN_MAC_TAG_BYTES,
+    moduleLweProfile: 'MLWE_768',
+    integerLadderProfile: 'STANDARD_128',
+    fheMode1RingN: 2048,
+    fheMode2RingN: 4096,
+    fheMode2SimdMod: 40961
+  }),
+  HIGH_192: Object.freeze({
+    name: 'HIGH_192',
+    securityBits: 192,
+    symmetricKeyBytes: 64,
+    nonceBytes: 24,
+    spongeCapacityBits: 512,
+    macPrimeBits: 600,
+    macTagBytes: GOLDEN_MAC_L863_TAG_BYTES,
+    moduleLweProfile: 'MLWE_1024',
+    integerLadderProfile: 'HIGH_192',
+    fheMode1RingN: 4096,
+    fheMode2RingN: 8192,
+    fheMode2SimdMod: 163841
+  }),
+  ULTRA_256: Object.freeze({
+    name: 'ULTRA_256',
+    securityBits: 256,
+    symmetricKeyBytes: 64,
+    nonceBytes: 24,
+    spongeCapacityBits: 512,
+    macPrimeBits: 600,
+    macTagBytes: GOLDEN_MAC_L863_TAG_BYTES,
+    moduleLweProfile: 'MLWE_1280',
+    integerLadderProfile: 'ULTRA_256',
+    fheMode1RingN: 4096,
+    fheMode2RingN: 8192,
+    fheMode2SimdMod: 163841
+  })
+});
+
+export function resolveCryptoSecurityTier(tierOrBits = 128) {
+  if (typeof tierOrBits === 'string') {
+    const t = CRYPTO_SECURITY_TIERS[tierOrBits];
+    if (!t) throw new RangeError(`Unknown security tier '${tierOrBits}'`);
+    return t;
+  }
+  const bits = Number(tierOrBits) || 128;
+  if (bits >= 256) return CRYPTO_SECURITY_TIERS.ULTRA_256;
+  if (bits >= 192) return CRYPTO_SECURITY_TIERS.HIGH_192;
+  return CRYPTO_SECURITY_TIERS.STANDARD_128;
+}
+
+// ============================================================================
 // ISOMORPHIC SPONGE-WHITENED GOLDEN CSPRNG (`goldenRandomBytes`, `GoldenCSPRNG`)
 // ============================================================================
 

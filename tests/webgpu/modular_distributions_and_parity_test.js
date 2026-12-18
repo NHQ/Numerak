@@ -105,9 +105,9 @@ test('Modular Distributions: Static Import Isolation, Footprint Audit & Subpath 
   );
 
   assert.equal(cryptoMinJs.fileCount, 2, 'crypto-minimal.cpu.js + GoldenRandom.js only');
-  assert.ok(cryptoMinJs.totalKB < 35, `crypto-minimal/js under 35 KB (got ${cryptoMinJs.totalKB} KB)`);
+  assert.ok(cryptoMinJs.totalKB < 45, `crypto-minimal/js under 45 KB (got ${cryptoMinJs.totalKB} KB)`);
   assert.equal(fheMinJs.fileCount, 3, 'fhe-minimal.cpu.js + GoldenRandom.js + GoldenFHEMinimal.js only');
-  assert.ok(fheMinJs.totalKB < 68, `fhe-minimal/js under 68 KB (got ${fheMinJs.totalKB} KB)`);
+  assert.ok(fheMinJs.totalKB < 78, `fhe-minimal/js under 78 KB (got ${fheMinJs.totalKB} KB)`);
 
   // 1. Zero deep_learning/* leakage in core-math, number-theory, crypto-bootstrap, crypto-he, minimal bootstraps
   for (const g of [

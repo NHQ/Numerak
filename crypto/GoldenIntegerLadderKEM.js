@@ -71,6 +71,22 @@ export const INTEGER_LADDER_PROFILES = Object.freeze({
     rep: 35,          // 22 * 24 * 35 = 18,480 <= 19,469 rungs
     stride: 521,
     golayBlocks: 22
+  }),
+  HIGH_192: Object.freeze({
+    name: 'HIGH_192',
+    p: 36779,         // Verified 25,534-bit Lucas prime L_36779 (3.19 KB)
+    h: 32,            // ~396.1-bit secret entropy, ~198.0-bit MITM
+    rep: 69,          // 22 * 24 * 69 = 36,432 <= 36,779 rungs
+    stride: 997,
+    golayBlocks: 22
+  }),
+  ULTRA_256: Object.freeze({
+    name: 'ULTRA_256',
+    p: 81563,         // Verified 56,625-bit Lucas prime L_81563 (7.08 KB)
+    h: 42,            // ~558.4-bit secret entropy, ~279.2-bit MITM (>256-bit PQ)
+    rep: 153,         // 22 * 24 * 153 = 80,784 <= 81,563 rungs
+    stride: 1597,
+    golayBlocks: 22
   })
 });
 
@@ -194,19 +210,38 @@ function sampleSparseLucasLadder(ctx, seedBytes, domainTag, xof = shake256) {
   const used = new Set();
   let acc = 0n;
   let block = 0;
-  // Unbiased 16-bit rejection threshold for p < 65536
-  const limit16 = Math.floor(65536 / p) * p;
   const tagBytes = utf8ToBytes(domainTag);
 
+  if (p < 65536) {
+    // Unbiased 16-bit rejection threshold for p < 65536 (preserves exact existing KAT vectors)
+    const limit16 = Math.floor(65536 / p) * p;
+    while (used.size < h) {
+      const stream = xof([tagBytes, seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
+      for (let i = 0; i + 2 < stream.length && used.size < h; i += 3) {
+        const raw16 = stream[i] | (stream[i + 1] << 8);
+        if (raw16 >= limit16) continue;
+        const idx = raw16 % p;
+        if (used.has(idx)) continue;
+        used.add(idx);
+        const sign = (stream[i + 2] & 1) === 0 ? 1n : -1n;
+        acc = ((acc + sign * L[idx]) % Q + Q) % Q;
+      }
+      block++;
+    }
+    return acc;
+  }
+
+  // Unbiased 24-bit rejection threshold for 65536 <= p < 16777216 (e.g. ULTRA_256 p = 81563)
+  const limit24 = Math.floor(16777216 / p) * p;
   while (used.size < h) {
-    const stream = xof([tagBytes, seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
-    for (let i = 0; i + 2 < stream.length && used.size < h; i += 3) {
-      const raw16 = stream[i] | (stream[i + 1] << 8);
-      if (raw16 >= limit16) continue;
-      const idx = raw16 % p;
+    const stream = xof([tagBytes, seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 256);
+    for (let i = 0; i + 3 < stream.length && used.size < h; i += 4) {
+      const raw24 = stream[i] | (stream[i + 1] << 8) | (stream[i + 2] << 16);
+      if (raw24 >= limit24) continue;
+      const idx = raw24 % p;
       if (used.has(idx)) continue;
       used.add(idx);
-      const sign = (stream[i + 2] & 1) === 0 ? 1n : -1n;
+      const sign = (stream[i + 3] & 1) === 0 ? 1n : -1n;
       acc = ((acc + sign * L[idx]) % Q + Q) % Q;
     }
     block++;
@@ -473,7 +508,7 @@ export function importIntegerLadderPublicKey(bytes, { xof = goldenSpongeXof } = 
 /**
  * IND-CCA2 Fujisaki-Okamoto Encapsulation over a verified Lucas prime L_p.
  */
-export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = goldenSpongeXof } = {}) {
+export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-int-ladder-pk-v1') {
     throw new TypeError('encapsulateIntegerLadder requires a valid numerak-int-ladder-pk-v1 publicKey');
   }
@@ -489,8 +524,8 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = go
   const coins = gOut.slice(32, 64);
 
   const ctBytes = pkeEncryptDeterministic(ctx, publicKey, m, coins, xof);
-  const ctHash = xof(ctBytes, 32);
-  const sharedSecret = xof([kBar, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const sharedSecret = xof([kBar, ctHash], sharedKeyBytes);
 
   return {
     sharedSecret,
@@ -502,10 +537,7 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = go
   };
 }
 
-/**
- * IND-CCA2 Fujisaki-Okamoto Decapsulation with Constant-Time Implicit Rejection.
- */
-export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = goldenSpongeXof } = {}) {
+export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-int-ladder-sk-v1') {
     throw new TypeError('decapsulateIntegerLadder requires a valid numerak-int-ladder-sk-v1 secretKey');
   }
@@ -521,9 +553,9 @@ export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = goldenSp
   const coinsPrime = gPrime.slice(32, 64);
 
   const ctPrime = pkeEncryptDeterministic(ctx, secretKey.publicKey, mPrime, coinsPrime, xof);
-  const ctHash = xof(ctBytes, 32);
-  const kOk = xof([kBarPrime, ctHash], 32);
-  const kRej = xof([secretKey.z, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const kOk = xof([kBarPrime, ctHash], sharedKeyBytes);
+  const kRej = xof([secretKey.z, ctHash], sharedKeyBytes);
 
   const isMatch = ctEqualBit(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);

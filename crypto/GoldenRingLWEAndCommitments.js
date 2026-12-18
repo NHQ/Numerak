@@ -412,9 +412,11 @@ export function verifyHenselPhiMac89(secretKeyPair, traceWords, macObj) {
 // ============================================================================
 
 export const MODULE_LWE_PROFILES = Object.freeze({
-  MLWE_512: Object.freeze({ name: 'MLWE_512', k: 2, q: 3329, eta1: 3, eta2: 2, nistLevel: 1 }),
-  MLWE_768: Object.freeze({ name: 'MLWE_768', k: 3, q: 3329, eta1: 2, eta2: 2, nistLevel: 3 }),
-  MLWE_1024: Object.freeze({ name: 'MLWE_1024', k: 4, q: 3329, eta1: 2, eta2: 2, nistLevel: 5 })
+  MLWE_512: Object.freeze({ name: 'MLWE_512', k: 2, q: 3329, eta1: 3, eta2: 2, nistLevel: 1, estQuantumBits: 118 }),
+  MLWE_768: Object.freeze({ name: 'MLWE_768', k: 3, q: 3329, eta1: 2, eta2: 2, nistLevel: 3, estQuantumBits: 167 }),
+  MLWE_1024: Object.freeze({ name: 'MLWE_1024', k: 4, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 230 }),
+  MLWE_1280: Object.freeze({ name: 'MLWE_1280', k: 5, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 292 }),
+  MLWE_1536: Object.freeze({ name: 'MLWE_1536', k: 6, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 354 })
 });
 
 export function shake256(parts, outputLength = 32) {
@@ -776,7 +778,7 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof =
  * IND-CCA2 Fujisaki-Okamoto Module-LWE Key Encapsulation.
  * Returns `{ sharedSecret: Uint8Array(32), ciphertext: { format, profile, bytes } }`.
  */
-export function moduleLweEncapsulate(publicKey, { message32 = null, xof = goldenSpongeXof } = {}) {
+export function moduleLweEncapsulate(publicKey, { message32 = null, xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-mlwe-pk-v1') {
     throw new TypeError('moduleLweEncapsulate requires a valid numerak-mlwe-pk-v1 publicKey');
   }
@@ -791,8 +793,8 @@ export function moduleLweEncapsulate(publicKey, { message32 = null, xof = golden
   const coins = gOut.slice(32, 64);
 
   const ctBytes = mlwePkeEncryptDeterministic(publicKey, m, coins, xof);
-  const ctHash = xof(ctBytes, 32);
-  const sharedSecret = xof([kBar, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const sharedSecret = xof([kBar, ctHash], sharedKeyBytes);
 
   return {
     sharedSecret,
@@ -804,12 +806,7 @@ export function moduleLweEncapsulate(publicKey, { message32 = null, xof = golden
   };
 }
 
-/**
- * IND-CCA2 Fujisaki-Okamoto Module-LWE Decapsulation with Constant-Time Implicit Rejection.
- * Any tampered ciphertext deterministically returns a pseudorandom rejection key bound to `z`
- * without leaking Golay-24 failure oracles or timing information.
- */
-export function moduleLweDecapsulate(secretKey, ciphertext, { xof = goldenSpongeXof } = {}) {
+export function moduleLweDecapsulate(secretKey, ciphertext, { xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-mlwe-sk-v1') {
     throw new TypeError('moduleLweDecapsulate requires a valid numerak-mlwe-sk-v1 secretKey');
   }
@@ -824,9 +821,9 @@ export function moduleLweDecapsulate(secretKey, ciphertext, { xof = goldenSponge
   const coinsPrime = gPrime.slice(32, 64);
 
   const ctPrime = mlwePkeEncryptDeterministic(secretKey.publicKey, mPrime, coinsPrime, xof);
-  const ctHash = xof(ctBytes, 32);
-  const kOk = xof([kBarPrime, ctHash], 32);
-  const kRej = xof([secretKey.z, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const kOk = xof([kBarPrime, ctHash], sharedKeyBytes);
+  const kRej = xof([secretKey.z, ctHash], sharedKeyBytes);
 
   const isMatch = ctEqualBit(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);
