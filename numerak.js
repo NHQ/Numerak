@@ -238,6 +238,17 @@ export {
     mapRealSecpPointToGoldenCliffordTorus,
     mapSecpPointToGoldenConic
 } from './math/GoldenSecpCurveMorphismAnalyzer.js';
+export {
+    crackSecpViaAlgebraicGoldenTorusSubgroup,
+    detectAlgebraicSubgroupTorusDimension,
+    eval40DIsoclinicTorusBasis,
+    findGoldenFieldCubeRootOfUnity,
+    makeAlgebraicSubgroupSecpCurve,
+    mapSecpSubgroupPointViaGoldenTatePairing,
+    optimizeHurwitzIsoclinicBasinUniformity,
+    run40DIsoclinicTorusHomomorphismExperiment,
+    train40DIsoclinicTorusCharacterWarp
+} from './math/Golden40DIsoclinicTorusSubgroupRegressor.js';
 import { MWNAddProcess } from './engine/processes/MWNAddProcess.js';
 import { MWNMultiplyProcess } from './engine/processes/MWNMultiplyProcess.js';
 import { MWNFPRoundProcess } from './engine/processes/MWNFPRoundProcess.js';
