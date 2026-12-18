@@ -105,6 +105,7 @@ export {
   tonelliShanksSquareRootModP,
   traceCurveSemaevPinholeCascade
 } from '../math/GoldenSemaevCurveSmoothingCracker.js';
+export * from '../math/GoldenSecpCurveMorphismAnalyzer.js';
 
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'number-theory',

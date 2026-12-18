@@ -272,6 +272,21 @@ export {
     tonelliShanksSquareRootModP,
     traceCurveSemaevPinholeCascade
 } from './math/GoldenSemaevCurveSmoothingCracker.js';
+export {
+    GOLDEN_SECP_FUNDAMENTAL_POINT_QPHI,
+    analyzeGoldenManifoldToriSmoothingProfile,
+    analyzeSecpGoldenFieldLiftAndGTower,
+    analyzeSecpIntegerStepTundra,
+    analyzeSecpToGoldenConicMorphism,
+    computeSecpWeierstrassRealPeriodAGM,
+    computeZeroHintSecpGoldenHorizon,
+    embedSecpPointOnGoldenLucas2Torus,
+    invertGoldenLucas2TorusToSecpPoint,
+    makeCanonicalSecpTwinPrimeOrderCurve,
+    mapModularSecpPointToGoldenManifoldTorus,
+    mapRealSecpPointToGoldenCliffordTorus,
+    mapSecpPointToGoldenConic
+} from './math/GoldenSecpCurveMorphismAnalyzer.js';
 export * from './codec/GoldenLogBridge.js';
 export * from './codec/GoldenGloat.js';
 export * from './codec/SoftIEEEFloat.js';
