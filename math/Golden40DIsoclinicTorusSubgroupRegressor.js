@@ -35,6 +35,7 @@
  */
 
 import { PHI } from '../codec/GoldenLogBridge.js';
+import { BASE_GLOG_RESONANCES, createGloatConfig } from '../codec/GoldenGloat.js';
 import {
   GOLDEN_CLIFFORD_A,
   GOLDEN_CLIFFORD_B,
@@ -46,7 +47,6 @@ import {
   applyHurwitzH4Rotor,
   evalAspectPartitionOfUnity
 } from '../engine/manifold_torus/ManifoldTorusGeneralEngine.js';
-import { quantizeSignedGloat } from '../engine/manifold_torus/BotanicalLatent34Plus6Trainer.js';
 import { modPosBig, modInvBig, modPowBig } from './GoldenSmoothnessAndDiscreteLog.js';
 import {
   EllipticCurveBidirectionalGTower,
@@ -59,6 +59,32 @@ import {
   mapRealSecpPointToGoldenCliffordTorus,
   embedSecpPointOnGoldenLucas2Torus
 } from './GoldenSecpCurveMorphismAnalyzer.js';
+
+const LN_PHI_QUANT = 1 / BASE_GLOG_RESONANCES.e.exact;
+const GLOAT16_REG_CFG = createGloatConfig({ width: 16, mode: 'regular' });
+const GLOAT16_P_RUNGS = 1 << (GLOAT16_REG_CFG.pBits ?? 8);
+const GLOAT16_MAX_OCT = 62;
+const GLOAT16_MIN_OCT = -62;
+
+function quantizeSignedGloat(value) {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const ax = Math.abs(value);
+  const logVal = Math.log(ax) / LN_PHI_QUANT;
+  if (logVal < GLOAT16_MIN_OCT) return 0;
+  if (logVal >= GLOAT16_MAX_OCT) {
+    return sign * Math.exp(GLOAT16_MAX_OCT * LN_PHI_QUANT) * (1 + ((GLOAT16_P_RUNGS - 1) / GLOAT16_P_RUNGS) * (PHI - 1));
+  }
+  let octave = Math.floor(logVal);
+  const baseScale = Math.exp(octave * LN_PHI_QUANT);
+  const linearFrac = (ax / baseScale - 1) / (PHI - 1);
+  let rung = Math.round(Math.min(1, Math.max(0, linearFrac)) * GLOAT16_P_RUNGS);
+  if (rung >= GLOAT16_P_RUNGS) {
+    octave += 1;
+    rung = 0;
+  }
+  return sign * Math.exp(octave * LN_PHI_QUANT) * (1 + (rung / GLOAT16_P_RUNGS) * (PHI - 1));
+}
 
 const GOLDEN_ANGLE_RAD = (2.0 * Math.PI) / (PHI * PHI);
 const LUCAS_DYADIC_MODES = Object.freeze([1, 3, 7, 47]);
