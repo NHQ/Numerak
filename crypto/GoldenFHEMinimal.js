@@ -846,6 +846,119 @@ export function minFheDeserializeCiphertext(b64) {
 }
 
 /**
+ * Serializes a 2-limb `N = 256` RLWE `publicKey` (`4,100` bytes binary -> Base64URL)
+ * for asymmetric encryption without exposing `secretKey`.
+ */
+export function minFheSerializePublicKey(publicKey) {
+  if (!publicKey || publicKey.format !== 'numerak-min-fhe-pk-v1') {
+    throw new TypeError('minFheSerializePublicKey expects a valid publicKey');
+  }
+  const buf = new ArrayBuffer(4 + 4 * MIN_FHE_N * 4);
+  const dv = new DataView(buf);
+  dv.setUint32(0, 0x4d46504b, true); // 'MFPK'
+  const words = new Uint32Array(buf, 4);
+  words.set(publicKey.a[0], 0);
+  words.set(publicKey.a[1], MIN_FHE_N);
+  words.set(publicKey.b[0], 2 * MIN_FHE_N);
+  words.set(publicKey.b[1], 3 * MIN_FHE_N);
+  return bytesToBase64Url(new Uint8Array(buf));
+}
+
+export function minFheDeserializePublicKey(b64) {
+  const bytes = base64UrlToBytes(b64);
+  if (bytes.byteLength < 4 + 4 * MIN_FHE_N * 4) {
+    throw new RangeError('Invalid minFhe publicKey packet length');
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== 0x4d46504b) {
+    throw new Error('Invalid minFhe publicKey magic header');
+  }
+  const words = new Uint32Array(MIN_FHE_N * 4);
+  for (let i = 0; i < words.length; i++) words[i] = dv.getUint32(4 + i * 4, true);
+  const a = [words.slice(0, MIN_FHE_N), words.slice(MIN_FHE_N, 2 * MIN_FHE_N)];
+  const b = [words.slice(2 * MIN_FHE_N, 3 * MIN_FHE_N), words.slice(3 * MIN_FHE_N, 4 * MIN_FHE_N)];
+  return Object.freeze({
+    format: 'numerak-min-fhe-pk-v1',
+    a,
+    b,
+    aHat: [minFheNttForward(a[0], 0), minFheNttForward(a[1], 1)],
+    bHat: [minFheNttForward(b[0], 0), minFheNttForward(b[1], 1)]
+  });
+}
+
+/**
+ * Serializes a 6-digit gadget `relinKey` (`24,588` bytes binary -> Base64URL)
+ * so a blind compute host can evaluate homomorphic products with `secretKey = null`.
+ */
+export function minFheSerializeRelinKey(relinKey) {
+  if (!relinKey || relinKey.format !== 'numerak-min-fhe-rlk-v1') {
+    throw new TypeError('minFheSerializeRelinKey expects a valid relinKey');
+  }
+  const totalWords = MIN_FHE_GADGET_DIGITS * 4 * MIN_FHE_N;
+  const buf = new ArrayBuffer(12 + totalWords * 4);
+  const dv = new DataView(buf);
+  dv.setUint32(0, 0x4d46524b, true); // 'MFRK'
+  dv.setUint32(4, MIN_FHE_GADGET_DIGITS, true);
+  dv.setUint32(8, MIN_FHE_N, true);
+  const words = new Uint32Array(buf, 12);
+  let off = 0;
+  for (let d = 0; d < MIN_FHE_GADGET_DIGITS; d++) {
+    words.set(relinKey.aHat[d][0], off); off += MIN_FHE_N;
+    words.set(relinKey.aHat[d][1], off); off += MIN_FHE_N;
+    words.set(relinKey.bHat[d][0], off); off += MIN_FHE_N;
+    words.set(relinKey.bHat[d][1], off); off += MIN_FHE_N;
+  }
+  return bytesToBase64Url(new Uint8Array(buf));
+}
+
+export function minFheDeserializeRelinKey(b64) {
+  const bytes = base64UrlToBytes(b64);
+  const totalWords = MIN_FHE_GADGET_DIGITS * 4 * MIN_FHE_N;
+  if (bytes.byteLength < 12 + totalWords * 4) {
+    throw new RangeError('Invalid minFhe relinKey packet length');
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== 0x4d46524b) {
+    throw new Error('Invalid minFhe relinKey magic header');
+  }
+  const digits = dv.getUint32(4, true);
+  const n = dv.getUint32(8, true);
+  if (digits !== MIN_FHE_GADGET_DIGITS || n !== MIN_FHE_N) {
+    throw new Error(`Unsupported minFhe relinKey dimensions (digits=${digits}, N=${n})`);
+  }
+  const words = new Uint32Array(totalWords);
+  for (let i = 0; i < totalWords; i++) words[i] = dv.getUint32(12 + i * 4, true);
+  const aHat = [];
+  const bHat = [];
+  let off = 0;
+  for (let d = 0; d < MIN_FHE_GADGET_DIGITS; d++) {
+    const a0 = words.slice(off, off + MIN_FHE_N); off += MIN_FHE_N;
+    const a1 = words.slice(off, off + MIN_FHE_N); off += MIN_FHE_N;
+    const b0 = words.slice(off, off + MIN_FHE_N); off += MIN_FHE_N;
+    const b1 = words.slice(off, off + MIN_FHE_N); off += MIN_FHE_N;
+    aHat.push([a0, a1]);
+    bHat.push([b0, b1]);
+  }
+  return Object.freeze({
+    format: 'numerak-min-fhe-rlk-v1',
+    aHat,
+    bHat
+  });
+}
+
+/**
+ * Computes an 8-byte (16-hex) sponge fingerprint of `publicKey` so clients and blind hosts
+ * can verify key isolation without ever exporting `secretKey`.
+ */
+export function minFhePublicKeyFingerprint(publicKey) {
+  const pkWire = typeof publicKey === 'string' ? publicKey : minFheSerializePublicKey(publicKey);
+  const digest8 = goldenSpongeHash(['numerak-min-fhe-pk-fp-v1', pkWire], 8);
+  let hex = '';
+  for (let i = 0; i < digest8.length; i++) hex += digest8[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
  * Creates a 28-byte Lucas-Prime `F_{L_313}` authenticated receipt binding an FHE operation,
  * input ciphertexts, and output ciphertext.
  */

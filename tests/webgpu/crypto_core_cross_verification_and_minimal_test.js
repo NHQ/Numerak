@@ -129,6 +129,41 @@ test('Bare-Minimal Crypto & FHE Bootstraps: Zero-WGSL Mobile JS Footprint & 0-UL
     const receipt = fheCpuMod.minFheCreateReceipt(keys.receiptKey32, 'evalPoly2(3x^2-5x+11)', [ctX], unpacked);
     assert.equal(fheCpuMod.minFheVerifyReceipt(keys.receiptKey32, receipt, [ctX], unpacked), true);
 
+    // 2b. Strict Asymmetric Blind-Host Wire Delegation (Client keeps secretKey strictly private; Host receives ONLY wire RelinKey + Ciphertexts)
+    const clientKeys = fheCpuMod.minFheKeygen(); // fresh OS CSPRNG, distinct from any room seed
+    const pkWire = fheCpuMod.minFheSerializePublicKey(clientKeys.publicKey);
+    const rlkWire = fheCpuMod.minFheSerializeRelinKey(clientKeys.relinKey);
+    const pkRound = fheCpuMod.minFheDeserializePublicKey(pkWire);
+    const hostRelinKey = fheCpuMod.minFheDeserializeRelinKey(rlkWire);
+    assert.equal(
+      fheCpuMod.minFhePublicKeyFingerprint(pkRound),
+      fheCpuMod.minFhePublicKeyFingerprint(clientKeys.publicKey),
+      'Deserialized PublicKey fingerprint must match Client PublicKey'
+    );
+    const blindInWires = [
+      fheCpuMod.minFheSerializeCiphertext(fheCpuMod.minFheEncryptScalar(pkRound, 27)),
+      fheCpuMod.minFheSerializeCiphertext(fheCpuMod.minFheEncryptScalar(pkRound, -14))
+    ];
+    // Blind Host evaluates on WebGPU with secretKey = null
+    const hostIn0 = fheCpuMod.minFheDeserializeCiphertext(blindInWires[0]);
+    const hostIn1 = fheCpuMod.minFheDeserializeCiphertext(blindInWires[1]);
+    const hostOutCt = await gpuEngine.mulGPU(hostIn0, hostIn1, hostRelinKey);
+    const hostOutWire = fheCpuMod.minFheSerializeCiphertext(hostOutCt);
+    const blindSpec = 'BFV_R_Q:mul_relin(ct0,ct1)';
+    const hostReceipt = fheCpuMod.minFheCreateReceipt(keys.receiptKey32, blindSpec, blindInWires, hostOutWire);
+    // Client verifies receipt and decrypts privately with clientKeys.secretKey
+    assert.equal(fheCpuMod.minFheVerifyReceipt(keys.receiptKey32, hostReceipt, blindInWires, hostOutWire), true);
+    const clientDec = fheCpuMod.minFheDecryptScalar(
+      clientKeys.secretKey,
+      fheCpuMod.minFheDeserializeCiphertext(hostOutWire)
+    );
+    assert.equal(clientDec.value, 27 * -14);
+    assert.throws(
+      () => fheCpuMod.minFheDecryptScalar(null, hostOutCt),
+      /requires secretKey/,
+      'Blind Host with secretKey = null must be unable to decrypt'
+    );
+
     // 3. FHE Bidirectional UTF-8 Chat + In-Transit Homomorphic Transform
     const msgCt = fheCpuMod.minFheEncryptText(keys.publicKey, 'Hello from Mobile Pure-JS FHE');
     const decMsg = fheCpuMod.minFheDecryptText(keys.secretKey, msgCt);

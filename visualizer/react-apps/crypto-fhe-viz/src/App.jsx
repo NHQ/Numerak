@@ -95,18 +95,20 @@ export function CryptoFheNode({
   const [relayShiftDelta, setRelayShiftDelta] = useState(0);
   const [messages, setMessages] = useState([]);
 
-  // FHE Calculator state
+  // FHE Calculator state (Strict Asymmetric Client / Blind-Host Delegation)
   const [calcX, setCalcX] = useState('21');
   const [calcY, setCalcY] = useState('13');
   const [calcOp, setCalcOp] = useState('mul'); // add | sub | mul | square | poly2
   const [polyC2, setPolyC2] = useState('3');
   const [polyC1, setPolyC1] = useState('-5');
   const [polyC0, setPolyC0] = useState('11');
+  const [autoShowAndTell, setAutoShowAndTell] = useState(false);
+  const [localCalcKeyId, setLocalCalcKeyId] = useState('');
   const [calcHistory, setCalcHistory] = useState([]);
   const [busyOp, setBusyOp] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Refs for loaded crypto modules, GPU device/accelerators, and deduplicating room frames
+  // Refs for loaded crypto modules, GPU device/accelerators, and strict FHE key isolation
   const symCpuRef = useRef(null);
   const symGpuModRef = useRef(null);
   const fheCpuRef = useRef(null);
@@ -115,6 +117,12 @@ export function CryptoFheNode({
   const gpuAeadEngineRef = useRef(null);
   const gpuFheEngineRef = useRef(null);
   const derivedKeysRef = useRef(null);
+  // Device-local FHE keypair for fhe_calc (OS CSPRNG only; secretKey NEVER serialized or derived from #seed=)
+  const privateCalcKeysRef = useRef(null);
+  const peerRelinKeyCacheRef = useRef(new Map());
+  const privateClientJobsRef = useRef(new Map());
+  const evaluatedHostJobsRef = useRef(new Set());
+  const earlyRevealsRef = useRef(new Map());
   const seenEnvelopeIdsRef = useRef(new Set());
   const bcRef = useRef(null);
   const relaySeqRef = useRef(0);
@@ -193,28 +201,67 @@ export function CryptoFheNode({
       setGpuAvailable(true);
     }
 
-    // Derive deterministic room keys from 32-byte seedHex + roomId
+    // Derive room transport/receipt MAC keys (and shared RLWE chat key ONLY for fhe_chat)
     const baseMod = needFhe ? fheCpuRef.current : symCpuRef.current;
     const seedBytes = hexToBytes(seedHex.padEnd(64, '0').slice(0, 64));
     const roomBytes = new TextEncoder().encode(roomId);
-    const cacheTag = `${roomId}:${seedHex}:${needFhe ? 'fhe' : 'sym'}`;
+    const needChatFhe = modeToLoad === 'fhe_chat';
+    const cacheTag = `${roomId}:${seedHex}:${needChatFhe ? 'fhe_chat' : 'base'}`;
     if (!derivedKeysRef.current || derivedKeysRef.current.cacheTag !== cacheTag) {
       const symKey32 = baseMod.goldenSpongeKDF(seedBytes, roomBytes, 'numerak-viz-sym-aead-v1', 32);
-      let fheKeys = null;
-      if (needFhe) {
+      const roomReceiptKey32 = baseMod.goldenSpongeKDF(seedBytes, roomBytes, 'numerak-viz-blind-host-receipt-v1', 32);
+      let chatFheKeys = derivedKeysRef.current ? derivedKeysRef.current.chatFheKeys : null;
+      if (needChatFhe && (!chatFheKeys || derivedKeysRef.current?.roomSeedTag !== `${roomId}:${seedHex}`)) {
         const fheSeed32 = baseMod.goldenSpongeKDF(seedBytes, roomBytes, 'numerak-viz-min-fhe-v1', 32);
-        fheKeys = fheCpuRef.current.minFheKeygen({ seed32: fheSeed32 });
+        chatFheKeys = fheCpuRef.current.minFheKeygen({ seed32: fheSeed32 });
       }
-      derivedKeysRef.current = { cacheTag, symKey32, fheKeys };
+      derivedKeysRef.current = {
+        cacheTag,
+        roomSeedTag: `${roomId}:${seedHex}`,
+        symKey32,
+        roomReceiptKey32,
+        chatFheKeys
+      };
+    }
+
+    // For fhe_calc, generate a strictly device-local OS-random FHE keypair (never derived from #seed=)
+    if (modeToLoad === 'fhe_calc' && !privateCalcKeysRef.current) {
+      const kp = fheCpuRef.current.minFheKeygen();
+      const keyId = fheCpuRef.current.minFhePublicKeyFingerprint(kp.publicKey);
+      const relinKeyWire = fheCpuRef.current.minFheSerializeRelinKey(kp.relinKey);
+      privateCalcKeysRef.current = {
+        secretKey: kp.secretKey,
+        publicKey: kp.publicKey,
+        relinKey: kp.relinKey,
+        relinKeyWire,
+        keyId
+      };
+      setLocalCalcKeyId(keyId);
     }
 
     setBootstrapInfo({
       tier: needFhe
-        ? (targetBackend === 'webgpu' ? 'fhe-minimal (JS + WebGPU, 76.3 KB)' : 'fhe-minimal/js (Pure JS, 60.1 KB, 0 WGSL)')
+        ? (targetBackend === 'webgpu' ? 'fhe-minimal (JS + WebGPU, 78.1 KB)' : 'fhe-minimal/js (Pure JS, 61.9 KB, 0 WGSL)')
         : (targetBackend === 'webgpu' ? 'crypto-minimal (JS + WebGPU, 59.0 KB)' : 'crypto-minimal/js (Pure JS, 29.1 KB, 0 WGSL)'),
       wgslLoaded
     });
   }, [roomId, seedHex]);
+
+  // Transmit an envelope across BroadcastChannel and the LAN HTTP blind relay
+  const broadcastToTransport = useCallback(async (env) => {
+    if (bcRef.current) {
+      try {
+        bcRef.current.postMessage(env);
+      } catch {}
+    }
+    try {
+      await fetch(`/__numerak_crypto_relay__/room/${encodeURIComponent(roomId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(env)
+      });
+    } catch {}
+  }, [roomId]);
 
   // Handle incoming encrypted envelope (from BroadcastChannel or LAN blind relay)
   const handleIncomingEnvelope = useCallback(async (env) => {
@@ -223,6 +270,19 @@ export function CryptoFheNode({
 
     if (env.kind === 'mode_sync' && env.mode && ['symmetric_chat', 'fhe_chat', 'fhe_calc'].includes(env.mode)) {
       setSelectedMode(env.mode);
+      return;
+    }
+
+    if (env.kind === 'fhe_host_ready') {
+      if (env.senderRole !== role && bcRef.current) {
+        for (const job of privateClientJobsRef.current.values()) {
+          if (!job.completed && job.reqEnvelope) {
+            try {
+              bcRef.current.postMessage(job.reqEnvelope);
+            } catch {}
+          }
+        }
+      }
       return;
     }
 
@@ -268,11 +328,11 @@ export function CryptoFheNode({
       if (env.kind === 'fhe_chat') {
         const fheMod = fheCpuRef.current;
         const ct = fheMod.minFheDeserializeCiphertext(env.ctWire);
-        const dec = fheMod.minFheDecryptText(keys.fheKeys.secretKey, ct);
+        const dec = fheMod.minFheDecryptText(keys.chatFheKeys.secretKey, ct);
         let unshiftedText = null;
         if (env.relayShift) {
           const restoredCt = fheMod.minFheHomomorphicShiftText(ct, -env.relayShift, dec.byteLength);
-          unshiftedText = fheMod.minFheDecryptText(keys.fheKeys.secretKey, restoredCt).text;
+          unshiftedText = fheMod.minFheDecryptText(keys.chatFheKeys.secretKey, restoredCt).text;
         }
         const decMs = performance.now() - t0;
         setMessages((prev) => [
@@ -292,51 +352,166 @@ export function CryptoFheNode({
         return;
       }
 
-      if (env.kind === 'fhe_calc_result') {
+      // Blind Compute Host path: evaluate peer's ciphertexts WITHOUT any secretKey
+      if (env.kind === 'fhe_calc_request') {
+        if (env.clientRole === role || evaluatedHostJobsRef.current.has(env.jobId)) return;
+        evaluatedHostJobsRef.current.add(env.jobId);
+
         const fheMod = fheCpuRef.current;
         const inCts = (env.inputWires || []).map((w) => fheMod.minFheDeserializeCiphertext(w));
-        const outCt = fheMod.minFheDeserializeCiphertext(env.outWire);
-        const receiptOk = fheMod.minFheVerifyReceipt(keys.fheKeys.receiptKey32, env.receipt, inCts, outCt);
-        const dec = fheMod.minFheDecryptScalar(keys.fheKeys.secretKey, outCt);
-        const decMs = performance.now() - t0;
+        let peerRelinKey = env.clientKeyId ? peerRelinKeyCacheRef.current.get(env.clientKeyId) : null;
+        if (!peerRelinKey && env.relinKeyWire) {
+          peerRelinKey = fheMod.minFheDeserializeRelinKey(env.relinKeyWire);
+          if (env.clientKeyId) peerRelinKeyCacheRef.current.set(env.clientKeyId, peerRelinKey);
+        }
+
+        const useGpu = backend === 'webgpu' && gpuFheEngineRef.current;
+        const tEval0 = performance.now();
+        let outCt;
+        if (env.op === 'add') {
+          outCt = useGpu ? await gpuFheEngineRef.current.addGPU(inCts[0], inCts[1]) : fheMod.minFheAdd(inCts[0], inCts[1]);
+        } else if (env.op === 'sub') {
+          outCt = useGpu ? await gpuFheEngineRef.current.subGPU(inCts[0], inCts[1]) : fheMod.minFheSub(inCts[0], inCts[1]);
+        } else if (env.op === 'mul') {
+          outCt = useGpu
+            ? await gpuFheEngineRef.current.mulGPU(inCts[0], inCts[1], peerRelinKey)
+            : fheMod.minFheMul(inCts[0], inCts[1], peerRelinKey);
+        } else if (env.op === 'square') {
+          outCt = useGpu
+            ? await gpuFheEngineRef.current.squareGPU(inCts[0], peerRelinKey)
+            : fheMod.minFheSquare(inCts[0], peerRelinKey);
+        } else {
+          const coeffs = Array.isArray(env.polyCoeffs) ? env.polyCoeffs : [0, 0, 0];
+          outCt = useGpu
+            ? await gpuFheEngineRef.current.evalPoly2GPU(inCts[0], coeffs, peerRelinKey)
+            : fheMod.minFheEvalPoly2(inCts[0], coeffs, peerRelinKey);
+        }
+        const evalMs = performance.now() - tEval0;
+
+        const outWire = fheMod.minFheSerializeCiphertext(outCt);
+        const receipt = fheMod.minFheCreateReceipt(keys.roomReceiptKey32, env.circuitSpec, env.inputWires, outWire);
+        const hostBackendLabel = useGpu ? 'WebGPU (5-Prime L1-SRAM NTT)' : 'Pure-JS (CPU NTT)';
+        const earlyReveal = earlyRevealsRef.current.get(env.jobId) || null;
+
         setCalcHistory((prev) => [
           {
-            id: env.id,
-            senderRole: env.senderRole,
-            evalBackend: env.senderBackend,
-            exprLabel: env.exprLabel,
-            decryptedVal: dec.value,
-            expectedOracle: env.expectedOracle,
-            noiseBudgetBits: dec.noiseBudgetBits,
-            receiptOk,
-            evalMs: env.evalMs,
-            decMs,
-            ctPreview: `a0[0..2]=[${outCt.a[0][0]}, ${outCt.a[0][1]}, ${outCt.a[0][2]}] | depth=${outCt.mulDepth}`
+            id: `host-${env.jobId}`,
+            jobId: env.jobId,
+            viewKind: 'blind_host',
+            clientRole: env.clientRole,
+            clientKeyId: env.clientKeyId || 'ephemeral',
+            hostRole: role,
+            evalBackend: hostBackendLabel,
+            circuitLabel: env.circuitLabel,
+            evalMs,
+            ctPreview: `in0.a0[0]=${inCts[0].a[0][0]} -> out.a0[0..2]=[${outCt.a[0][0]}, ${outCt.a[0][1]}, ${outCt.a[0][2]}] | depth=${outCt.mulDepth}`,
+            revealedEcho: earlyReveal
           },
           ...prev
         ]);
+
+        const resEnv = {
+          id: `res-${env.jobId}-${role}`,
+          kind: 'fhe_calc_response',
+          mode: 'fhe_calc',
+          jobId: env.jobId,
+          clientRole: env.clientRole,
+          hostRole: role,
+          hostBackend: hostBackendLabel,
+          circuitSpec: env.circuitSpec,
+          outWire,
+          receipt,
+          evalMs
+        };
+        seenEnvelopeIdsRef.current.add(resEnv.id);
+        await broadcastToTransport(resEnv);
+        return;
+      }
+
+      // Key-Owner Client path: verify Blind Host's receipt and decrypt privately with local secretKey
+      if (env.kind === 'fhe_calc_response') {
+        const localJob = privateClientJobsRef.current.get(env.jobId);
+        if (!localJob || localJob.completed) return;
+        localJob.completed = true;
+
+        const fheMod = fheCpuRef.current;
+        const receiptOk = Boolean(
+          env.receipt &&
+          env.receipt.opName === localJob.circuitSpec &&
+          fheMod.minFheVerifyReceipt(keys.roomReceiptKey32, env.receipt, localJob.inputWires, env.outWire)
+        );
+        const outCt = fheMod.minFheDeserializeCiphertext(env.outWire);
+        const tDec0 = performance.now();
+        const dec = fheMod.minFheDecryptScalar(localJob.secretKey, outCt);
+        const decMs = performance.now() - tDec0;
+
+        setCalcHistory((prev) =>
+          prev.map((item) =>
+            item.jobId === env.jobId && item.viewKind === 'client'
+              ? {
+                  ...item,
+                  status: 'decrypted',
+                  hostRole: env.hostRole,
+                  evalBackend: env.hostBackend,
+                  evalMs: env.evalMs,
+                  decMs,
+                  decryptedVal: dec.value,
+                  noiseBudgetBits: dec.noiseBudgetBits,
+                  receiptOk,
+                  revealedToHost: Boolean(localJob.autoReveal),
+                  ctPreview: `out.a0[0..2]=[${outCt.a[0][0]}, ${outCt.a[0][1]}, ${outCt.a[0][2]}] | depth=${outCt.mulDepth}`
+                }
+              : item
+          )
+        );
+
+        if (localJob.autoReveal) {
+          const revEnv = {
+            id: `rev-${env.jobId}-${Date.now()}`,
+            kind: 'fhe_calc_reveal',
+            mode: 'fhe_calc',
+            jobId: env.jobId,
+            revealedBy: role,
+            decryptedVal: dec.value,
+            exprSummary: localJob.exprLabel
+          };
+          seenEnvelopeIdsRef.current.add(revEnv.id);
+          await broadcastToTransport(revEnv);
+        }
+        return;
+      }
+
+      // Optional Show & Tell path: Client voluntarily echoes decrypted plaintext back to Blind Host
+      if (env.kind === 'fhe_calc_reveal') {
+        const echoPayload = {
+          revealedBy: env.revealedBy,
+          decryptedVal: env.decryptedVal,
+          exprSummary: env.exprSummary
+        };
+        earlyRevealsRef.current.set(env.jobId, echoPayload);
+        setCalcHistory((prev) =>
+          prev.map((item) => {
+            if (item.jobId !== env.jobId) return item;
+            if (item.viewKind === 'blind_host') {
+              return { ...item, revealedEcho: echoPayload };
+            }
+            if (item.viewKind === 'client') {
+              return { ...item, revealedToHost: true };
+            }
+            return item;
+          })
+        );
       }
     } catch (err) {
       setErrorMsg(`Envelope processing failed: ${err.message}`);
     }
-  }, [backend, ensureCryptoModules, roomId, selectedMode]);
+  }, [backend, broadcastToTransport, ensureCryptoModules, role, roomId, selectedMode]);
 
-  // Publish envelope to both local BroadcastChannel and LAN HTTP blind relay
+  // Publish envelope locally + across BroadcastChannel and LAN HTTP blind relay
   const publishEnvelope = useCallback(async (env) => {
     await handleIncomingEnvelope(env);
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage(env);
-      } catch {}
-    }
-    try {
-      await fetch(`/__numerak_crypto_relay__/room/${encodeURIComponent(roomId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(env)
-      });
-    } catch {}
-  }, [handleIncomingEnvelope, roomId]);
+    await broadcastToTransport(env);
+  }, [broadcastToTransport, handleIncomingEnvelope]);
 
   // Connect room BroadcastChannel & LAN HTTP polling when started
   useEffect(() => {
@@ -352,9 +527,19 @@ export function CryptoFheNode({
         if (!cancelled && ev.data) handleIncomingEnvelope(ev.data);
       };
       bcRef.current = bc;
+      if (selectedMode === 'fhe_calc') {
+        try {
+          bc.postMessage({
+            id: `ready-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'fhe_host_ready',
+            mode: 'fhe_calc',
+            senderRole: role
+          });
+        } catch {}
+      }
     }
 
-    const pollTimer = setInterval(async () => {
+    const pollRoomOnce = async () => {
       try {
         const resp = await fetch(`/__numerak_crypto_relay__/room/${encodeURIComponent(roomId)}?after=${relaySeqRef.current}`);
         if (!resp.ok) return;
@@ -365,7 +550,10 @@ export function CryptoFheNode({
           await handleIncomingEnvelope(item.envelope);
         }
       } catch {}
-    }, 1100);
+    };
+
+    pollRoomOnce();
+    const pollTimer = setInterval(pollRoomOnce, 900);
 
     return () => {
       cancelled = true;
@@ -375,7 +563,7 @@ export function CryptoFheNode({
         bcRef.current = null;
       }
     };
-  }, [started, roomId, selectedMode, backend, ensureCryptoModules, handleIncomingEnvelope]);
+  }, [started, roomId, selectedMode, backend, role, ensureCryptoModules, handleIncomingEnvelope]);
 
   // Switch compute backend (Pure JS <-> WebGPU)
   const handleSwitchBackend = async (nextBackend) => {
@@ -462,7 +650,7 @@ export function CryptoFheNode({
       } else if (selectedMode === 'fhe_chat') {
         const fheMod = fheCpuRef.current;
         const t0 = performance.now();
-        let ct = fheMod.minFheEncryptText(keys.fheKeys.publicKey, trimmed);
+        let ct = fheMod.minFheEncryptText(keys.chatFheKeys.publicKey, trimmed);
         if (relayShiftDelta !== 0) {
           ct = fheMod.minFheHomomorphicShiftText(ct, relayShiftDelta, trimmed.length);
         }
@@ -487,12 +675,48 @@ export function CryptoFheNode({
     }
   };
 
+  const handleRotatePrivateFheKey = async () => {
+    setErrorMsg('');
+    try {
+      await ensureCryptoModules('fhe_calc', backend);
+      const fheMod = fheCpuRef.current;
+      const kp = fheMod.minFheKeygen();
+      const keyId = fheMod.minFhePublicKeyFingerprint(kp.publicKey);
+      const relinKeyWire = fheMod.minFheSerializeRelinKey(kp.relinKey);
+      privateCalcKeysRef.current = {
+        secretKey: kp.secretKey,
+        publicKey: kp.publicKey,
+        relinKey: kp.relinKey,
+        relinKeyWire,
+        keyId
+      };
+      setLocalCalcKeyId(keyId);
+    } catch (err) {
+      setErrorMsg(`Private FHE key rotation failed: ${err.message}`);
+    }
+  };
+
+  const handleRevealToHost = async (item) => {
+    if (!item || item.viewKind !== 'client' || item.status !== 'decrypted' || item.revealedToHost) return;
+    const revEnv = {
+      id: `rev-${item.jobId}-${Date.now()}`,
+      kind: 'fhe_calc_reveal',
+      mode: 'fhe_calc',
+      jobId: item.jobId,
+      revealedBy: role,
+      decryptedVal: item.decryptedVal,
+      exprSummary: item.exprLabel
+    };
+    await publishEnvelope(revEnv);
+  };
+
   const handleRunFheCalc = async (e) => {
     e.preventDefault();
+    const isUnary = calcOp === 'square' || calcOp === 'poly2';
     const xNum = Number(calcX);
-    const yNum = Number(calcY);
+    const yNum = isUnary ? 0 : Number(calcY);
     if (!Number.isFinite(xNum) || !Number.isFinite(yNum) || Math.abs(xNum) > 180 || Math.abs(yNum) > 180) {
-      setErrorMsg('Enter finite integers x, y in [-180, 180] so depth-1 products remain exact modulo T = 65537.');
+      setErrorMsg('Enter finite integers in [-180, 180] so depth-1 products remain exact modulo T = 65537.');
       return;
     }
     const xInt = Math.round(xNum);
@@ -506,64 +730,110 @@ export function CryptoFheNode({
     try {
       await ensureCryptoModules('fhe_calc', backend);
       const fheMod = fheCpuRef.current;
-      const { publicKey, relinKey, receiptKey32 } = derivedKeysRef.current.fheKeys;
+      const localKeys = privateCalcKeysRef.current;
 
-      const ctX = fheMod.minFheEncryptScalar(publicKey, xInt, { scale: 1 });
-      const ctY = fheMod.minFheEncryptScalar(publicKey, yInt, { scale: 1 });
-      const useGpu = backend === 'webgpu' && gpuFheEngineRef.current;
+      const tEnc0 = performance.now();
+      const ctX = fheMod.minFheEncryptScalar(localKeys.publicKey, xInt, { scale: 1 });
+      const inputCts = isUnary ? [ctX] : [ctX, fheMod.minFheEncryptScalar(localKeys.publicKey, yInt, { scale: 1 })];
+      const inputWires = inputCts.map((c) => fheMod.minFheSerializeCiphertext(c));
+      const encMs = performance.now() - tEnc0;
 
-      const t0 = performance.now();
-      let outCt;
       let exprLabel;
       let expectedOracle;
-      let inputCts = [ctX, ctY];
+      let circuitLabel;
+      let circuitSpec;
+      let needsRelin = false;
+      let polyCoeffs = null;
 
       if (calcOp === 'add') {
-        outCt = useGpu ? await gpuFheEngineRef.current.addGPU(ctX, ctY) : fheMod.minFheAdd(ctX, ctY);
         exprLabel = `Enc(${xInt}) + Enc(${yInt})`;
         expectedOracle = xInt + yInt;
+        circuitLabel = 'Enc(x) + Enc(y)';
+        circuitSpec = 'BFV_R_Q:add(ct0,ct1)';
       } else if (calcOp === 'sub') {
-        outCt = useGpu ? await gpuFheEngineRef.current.subGPU(ctX, ctY) : fheMod.minFheSub(ctX, ctY);
         exprLabel = `Enc(${xInt}) - Enc(${yInt})`;
         expectedOracle = xInt - yInt;
+        circuitLabel = 'Enc(x) - Enc(y)';
+        circuitSpec = 'BFV_R_Q:sub(ct0,ct1)';
       } else if (calcOp === 'mul') {
-        outCt = useGpu ? await gpuFheEngineRef.current.mulGPU(ctX, ctY, relinKey) : fheMod.minFheMul(ctX, ctY, relinKey);
         exprLabel = `Enc(${xInt}) * Enc(${yInt})`;
         expectedOracle = xInt * yInt;
+        circuitLabel = 'Enc(x) * Enc(y)';
+        circuitSpec = 'BFV_R_Q:mul_relin(ct0,ct1)';
+        needsRelin = true;
       } else if (calcOp === 'square') {
-        inputCts = [ctX];
-        outCt = useGpu ? await gpuFheEngineRef.current.squareGPU(ctX, relinKey) : fheMod.minFheSquare(ctX, relinKey);
         exprLabel = `Enc(${xInt})^2`;
         expectedOracle = xInt * xInt;
+        circuitLabel = 'Enc(x)^2';
+        circuitSpec = 'BFV_R_Q:square_relin(ct0)';
+        needsRelin = true;
       } else {
-        inputCts = [ctX];
-        outCt = useGpu
-          ? await gpuFheEngineRef.current.evalPoly2GPU(ctX, [c0Int, c1Int, c2Int], relinKey)
-          : fheMod.minFheEvalPoly2(ctX, [c0Int, c1Int, c2Int], relinKey);
+        polyCoeffs = [c0Int, c1Int, c2Int];
         exprLabel = `${c2Int}*Enc(${xInt})^2 + (${c1Int})*Enc(${xInt}) + (${c0Int})`;
         expectedOracle = c2Int * xInt * xInt + c1Int * xInt + c0Int;
+        circuitLabel = `${c2Int}*Enc(x)^2 + (${c1Int})*Enc(x) + (${c0Int})`;
+        circuitSpec = `BFV_R_Q:poly2_relin(ct0;c2=${c2Int},c1=${c1Int},c0=${c0Int})`;
+        needsRelin = true;
       }
-      const evalMs = performance.now() - t0;
 
-      const inputWires = inputCts.map((c) => fheMod.minFheSerializeCiphertext(c));
-      const outWire = fheMod.minFheSerializeCiphertext(outCt);
-      const receipt = fheMod.minFheCreateReceipt(receiptKey32, exprLabel, inputWires, outWire);
-
-      await publishEnvelope({
-        id: `calc-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        kind: 'fhe_calc_result',
+      const jobId = `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const reqEnv = {
+        id: `req-${jobId}`,
+        kind: 'fhe_calc_request',
         mode: 'fhe_calc',
-        senderRole: role,
-        senderBackend: useGpu ? 'WebGPU (5-Prime L1-SRAM NTT)' : 'Pure-JS (CPU NTT)',
+        jobId,
+        clientRole: role,
+        clientKeyId: localKeys.keyId,
+        op: calcOp,
+        polyCoeffs,
+        circuitLabel,
+        circuitSpec,
+        inputWires,
+        relinKeyWire: needsRelin ? localKeys.relinKeyWire : null
+      };
+
+      // Store secretKey and plaintext oracle ONLY in this Client's private memory
+      privateClientJobsRef.current.set(jobId, {
+        secretKey: localKeys.secretKey,
+        keyId: localKeys.keyId,
         exprLabel,
         expectedOracle,
         inputWires,
-        outWire,
-        receipt,
-        evalMs
+        circuitSpec,
+        autoReveal: autoShowAndTell,
+        reqEnvelope: reqEnv,
+        completed: false
       });
+
+      setCalcHistory((prev) => [
+        {
+          id: `client-${jobId}`,
+          jobId,
+          viewKind: 'client',
+          status: 'awaiting_host',
+          clientRole: role,
+          clientKeyId: localKeys.keyId,
+          hostRole: null,
+          evalBackend: null,
+          exprLabel,
+          circuitLabel,
+          expectedOracle,
+          decryptedVal: null,
+          noiseBudgetBits: null,
+          receiptOk: false,
+          encMs,
+          evalMs: 0,
+          decMs: 0,
+          revealedToHost: false,
+          ctPreview: `in0.a0[0..2]=[${ctX.a[0][0]}, ${ctX.a[0][1]}, ${ctX.a[0][2]}] | awaiting remote blind host`
+        },
+        ...prev
+      ]);
+
+      seenEnvelopeIdsRef.current.add(reqEnv.id);
+      await broadcastToTransport(reqEnv);
     } catch (err) {
-      setErrorMsg(`Homomorphic evaluation failed: ${err.message}`);
+      setErrorMsg(`Encrypted delegation failed: ${err.message}`);
     } finally {
       setBusyOp(false);
     }
@@ -909,10 +1179,23 @@ export function CryptoFheNode({
             </div>
           ) : selectedMode === 'fhe_calc' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div className="cf-key-isolation-bar">
+                <div>
+                  <strong>Strict FHE Key Isolation:</strong>{' '}
+                  Local PK <code>#{localCalcKeyId ? localCalcKeyId.slice(0, 12) : 'initializing'}</code>{' '}
+                  <span className="cf-hint">
+                    (OS-random <code>secretKey</code> stays strictly in this device&apos;s RAM — never derived from <code>#seed=</code> or sent over the wire)
+                  </span>
+                </div>
+                <button type="button" className="cf-btn" onClick={handleRotatePrivateFheKey}>
+                  Rotate Private FHE Key
+                </button>
+              </div>
+
               <form onSubmit={handleRunFheCalc} aria-labelledby={`${uidPrefix}-work-title`} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div className="cf-calc-grid">
                   <div className="cf-field">
-                    <label htmlFor={`${uidPrefix}-calc-x`} className="cf-label">Encrypted Operand x (-180..180)</label>
+                    <label htmlFor={`${uidPrefix}-calc-x`} className="cf-label">Private Plaintext Operand x (-180..180)</label>
                     <input
                       id={`${uidPrefix}-calc-x`}
                       name="calcX"
@@ -926,7 +1209,9 @@ export function CryptoFheNode({
                     />
                   </div>
                   <div className="cf-field">
-                    <label htmlFor={`${uidPrefix}-calc-y`} className="cf-label">Encrypted Operand y (-180..180)</label>
+                    <label htmlFor={`${uidPrefix}-calc-y`} className="cf-label">
+                      Private Plaintext Operand y (-180..180){calcOp === 'square' || calcOp === 'poly2' ? ' [unused for unary op]' : ''}
+                    </label>
                     <input
                       id={`${uidPrefix}-calc-y`}
                       name="calcY"
@@ -936,13 +1221,14 @@ export function CryptoFheNode({
                       className="cf-input cf-mono-input"
                       value={calcY}
                       onChange={(e) => setCalcY(e.target.value)}
-                      required
+                      disabled={calcOp === 'square' || calcOp === 'poly2'}
+                      required={calcOp !== 'square' && calcOp !== 'poly2'}
                     />
                   </div>
                 </div>
 
                 <fieldset className="cf-fieldset">
-                  <legend className="cf-legend">Homomorphic Circuit Operation</legend>
+                  <legend className="cf-legend">Homomorphic Circuit Sent to Blind Compute Host</legend>
                   <div className="cf-calc-ops">
                     {[
                       ['add', 'Enc(x) + Enc(y)'],
@@ -971,52 +1257,151 @@ export function CryptoFheNode({
                 {calcOp === 'poly2' && (
                   <div className="cf-calc-grid">
                     <div className="cf-field">
-                      <label htmlFor={`${uidPrefix}-c2`} className="cf-label">Quadratic c2</label>
+                      <label htmlFor={`${uidPrefix}-c2`} className="cf-label">Public Circuit Weight c2</label>
                       <input id={`${uidPrefix}-c2`} name="c2" type="text" inputMode="numeric" className="cf-input cf-mono-input" value={polyC2} onChange={(e) => setPolyC2(e.target.value)} />
                     </div>
                     <div className="cf-field">
-                      <label htmlFor={`${uidPrefix}-c1`} className="cf-label">Linear c1</label>
+                      <label htmlFor={`${uidPrefix}-c1`} className="cf-label">Public Circuit Weight c1</label>
                       <input id={`${uidPrefix}-c1`} name="c1" type="text" inputMode="numeric" className="cf-input cf-mono-input" value={polyC1} onChange={(e) => setPolyC1(e.target.value)} />
                     </div>
                     <div className="cf-field">
-                      <label htmlFor={`${uidPrefix}-c0`} className="cf-label">Constant c0</label>
+                      <label htmlFor={`${uidPrefix}-c0`} className="cf-label">Public Circuit Bias c0</label>
                       <input id={`${uidPrefix}-c0`} name="c0" type="text" inputMode="numeric" className="cf-input cf-mono-input" value={polyC0} onChange={(e) => setPolyC0(e.target.value)} />
                     </div>
                   </div>
                 )}
 
+                <div>
+                  <label htmlFor={`${uidPrefix}-auto-reveal`} className="cf-check-row">
+                    <input
+                      type="checkbox"
+                      id={`${uidPrefix}-auto-reveal`}
+                      checked={autoShowAndTell}
+                      onChange={(e) => setAutoShowAndTell(e.target.checked)}
+                    />
+                    <span>
+                      Show &amp; Tell: Auto-echo decrypted answer back to Blind Host after private decryption
+                    </span>
+                  </label>
+                </div>
+
                 <div className="cf-btn-row">
                   <button type="submit" className="cf-btn cf-btn-primary" disabled={busyOp}>
-                    {busyOp ? 'Evaluating on Ciphertexts...' : `Evaluate Homomorphically (${backend.toUpperCase()}) & Broadcast`}
+                    {busyOp
+                      ? 'Encrypting & Delegating Ciphertexts...'
+                      : `Encrypt Locally & Delegate Blind Compute to ${isMobileRole ? 'Desktop Host' : 'Mobile Peer'}`}
                   </button>
                 </div>
               </form>
 
               {calcHistory.length === 0 ? (
                 <div className="cf-hint">
-                  No homomorphic evaluations run yet. Submit an operation above from Desktop or Mobile to evaluate on
-                  encrypted polynomials and verify the 28-byte Lucas-L313 receipt across both peers.
+                  No delegated FHE jobs yet. Submit an encrypted job from Mobile (QR or Inline Twin) so Desktop evaluates
+                  blindly on {backend.toUpperCase()} with zero <code>secretKey</code>, or submit here to delegate to the other peer.
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {calcHistory.map((item) => (
-                    <div key={item.id} className="cf-result-banner">
-                      <div className="cf-msg-hdr">
-                        <span>
-                          Origin: <strong>{item.senderRole}</strong> via <strong>{item.evalBackend}</strong>
-                        </span>
-                        <span>
-                          Eval: {item.evalMs.toFixed(2)} ms | Decrypt: {item.decMs.toFixed(2)} ms
-                        </span>
+                  {calcHistory.map((item) => {
+                    if (item.viewKind === 'blind_host') {
+                      return (
+                        <div key={item.id} className="cf-result-banner cf-result-blind-host">
+                          <div className="cf-msg-hdr">
+                            <span>
+                              <strong>Blind Compute Host</strong> for <strong>{item.clientRole}</strong>{' '}
+                              (Client PK <code>#{String(item.clientKeyId).slice(0, 8)}</code>) via <strong>{item.evalBackend}</strong>
+                            </span>
+                            <span>
+                              Host Eval: {item.evalMs.toFixed(2)} ms | Host Secret Key: NONE
+                            </span>
+                          </div>
+                          <div className="cf-result-main cf-result-main-blind">
+                            {item.circuitLabel} = [ENCRYPTED RLWE CIPHERTEXT — Host Cannot Decrypt]
+                          </div>
+                          <div className="cf-wire-meta">
+                            Lucas-L313 Receipt: SIGNED &amp; RETURNED TO CLIENT | {item.ctPreview}
+                          </div>
+                          {item.revealedEcho && (
+                            <div className="cf-show-tell-box">
+                              Show &amp; Tell Echo from {item.revealedEcho.revealedBy} (sent back voluntarily after client decryption):{' '}
+                              {item.revealedEcho.exprSummary} = {item.revealedEcho.decryptedVal}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    if (item.status === 'awaiting_host') {
+                      return (
+                        <div key={item.id} className="cf-result-banner cf-result-pending">
+                          <div className="cf-msg-hdr">
+                            <span>
+                              <strong>Key-Owner Client ({item.clientRole})</strong> &rarr; Awaiting Blind Compute Host
+                            </span>
+                            <span>
+                              Local Encrypt: {item.encMs.toFixed(2)} ms
+                            </span>
+                          </div>
+                          <div className="cf-result-main cf-result-main-pending">
+                            {item.circuitLabel} &rarr; Ciphertexts + RelinKey broadcast (zero plaintext leaked)
+                          </div>
+                          <div className="cf-wire-meta">
+                            Secret Key: LOCAL ONLY (#{String(item.clientKeyId).slice(0, 8)}) | {item.ctPreview}
+                          </div>
+                          {!isMobileRole && !embeddedTwin && !showTwin && (
+                            <div className="cf-btn-row" style={{ marginTop: '4px' }}>
+                              <button
+                                type="button"
+                                className="cf-btn cf-btn-emerald"
+                                onClick={() => setShowTwin(true)}
+                              >
+                                Spawn Inline Mobile Pure-JS Host to Evaluate Blindly
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div key={item.id} className="cf-result-banner">
+                        <div className="cf-msg-hdr">
+                          <span>
+                            Blindly Evaluated by <strong>{item.hostRole}</strong> via <strong>{item.evalBackend}</strong> &rarr;{' '}
+                            <strong>Decrypted Locally</strong>
+                          </span>
+                          <span>
+                            Enc: {item.encMs.toFixed(2)} ms | Host Eval: {item.evalMs.toFixed(2)} ms | Local Dec: {item.decMs.toFixed(2)} ms
+                          </span>
+                        </div>
+                        <div className="cf-result-main">
+                          {item.exprLabel} = {item.decryptedVal} (Oracle: {item.expectedOracle}, Err: {Math.abs(item.decryptedVal - item.expectedOracle)})
+                        </div>
+                        <div className="cf-wire-meta">
+                          Secret Key: LOCAL ONLY (#{String(item.clientKeyId).slice(0, 8)}) | Noise budget: {item.noiseBudgetBits} bits | Lucas-L313 Receipt: {item.receiptOk ? 'VERIFIED' : 'INVALID'} | {item.ctPreview}
+                        </div>
+                        <div className="cf-btn-row" style={{ alignItems: 'center', marginTop: '2px' }}>
+                          {!item.revealedToHost ? (
+                            <>
+                              <button
+                                type="button"
+                                className="cf-btn"
+                                onClick={() => handleRevealToHost(item)}
+                              >
+                                Show &amp; Tell: Reveal Plaintext Result to Host
+                              </button>
+                              <span className="cf-hint">
+                                Host ({item.hostRole}) currently sees ciphertext only.
+                              </span>
+                            </>
+                          ) : (
+                            <span className="cf-hint" style={{ color: '#d2a8ff' }}>
+                              Show &amp; Tell plaintext echo sent back to Blind Host ({item.hostRole}).
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="cf-result-main">
-                        {item.exprLabel} = {item.decryptedVal} (Oracle: {item.expectedOracle}, Err: {Math.abs(item.decryptedVal - item.expectedOracle)})
-                      </div>
-                      <div className="cf-wire-meta">
-                        Noise budget: {item.noiseBudgetBits} bits | Lucas-L313 Receipt: {item.receiptOk ? 'VERIFIED' : 'INVALID'} | {item.ctPreview}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
