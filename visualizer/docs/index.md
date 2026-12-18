@@ -10,6 +10,12 @@ hero:
       text: Get Started
       link: /guide/introduction
     - theme: alt
+      text: Backend SDK
+      link: /backend/
+    - theme: alt
+      text: Hardware DSL & SMT
+      link: /backend/smt
+    - theme: alt
       text: Theory & Whitepapers
       link: /theory/index
     - theme: alt
@@ -23,6 +29,14 @@ hero:
       link: /examples/index
 
 features:
+  - title: Computational Backend SDK
+    details: Pure native GPU arbitrary-precision backend unifying compilation, solving, verification, optimization, and certification across disconnected stacks.
+    link: /backend/
+    linkText: Open Backend Brochure
+  - title: Hardware Intent DSL & Certified SMT
+    details: Write circuitry once in GHIL and return pre-techmap Yosys IR, certified SAT/UNSAT proofs with .vcd witnesses, synthesizable Verilog RTL, and optional 128-bit+ PQ FHE.
+    link: /backend/smt
+    linkText: Open SMT & DSL Brochure
   - title: Arbitrary-Precision WebGPU Compute
     details: Configurable Multi-Word Number (MWN) integers and fixed-point tensors compiled into monolithic WGSL opcode megakernels with pipeline caching across Node.js (Dawn) and browsers.
     link: /engine/architecture

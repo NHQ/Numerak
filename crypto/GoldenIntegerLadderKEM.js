@@ -1,15 +1,22 @@
 import {
-  randomBytes,
-  createCipheriv,
-  createDecipheriv
-} from 'node:crypto';
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenAeadEncrypt,
+  goldenAeadDecrypt,
+  toUint8Array,
+  utf8ToBytes,
+  bytesToUtf8,
+  concatBytes,
+  ctEqualBit,
+  ctSelectBytes
+} from './GoldenRandom.js';
 import {
   GOLAY_PARITY_ROWS,
-  encodeGolay24Word
-} from '../deep_learning/GoldenECC.js';
-import {
-  shake256,
+  encodeGolay24Word,
   decodeGolay24ConstTime
+} from '../codec/GoldenGolay24.js';
+import {
+  shake256
 } from './GoldenRingLWEAndCommitments.js';
 
 /**
@@ -63,6 +70,22 @@ export const INTEGER_LADDER_PROFILES = Object.freeze({
     h: 22,            // ~265.5-bit secret entropy, ~132.8-bit MITM
     rep: 35,          // 22 * 24 * 35 = 18,480 <= 19,469 rungs
     stride: 521,
+    golayBlocks: 22
+  }),
+  HIGH_192: Object.freeze({
+    name: 'HIGH_192',
+    p: 36779,         // Verified 25,534-bit Lucas prime L_36779 (3.19 KB)
+    h: 32,            // ~396.1-bit secret entropy, ~198.0-bit MITM
+    rep: 69,          // 22 * 24 * 69 = 36,432 <= 36,779 rungs
+    stride: 997,
+    golayBlocks: 22
+  }),
+  ULTRA_256: Object.freeze({
+    name: 'ULTRA_256',
+    p: 81563,         // Verified 56,625-bit Lucas prime L_81563 (7.08 KB)
+    h: 42,            // ~558.4-bit secret entropy, ~279.2-bit MITM (>256-bit PQ)
+    rep: 153,         // 22 * 24 * 153 = 80,784 <= 81,563 rungs
+    stride: 1597,
     golayBlocks: 22
   })
 });
@@ -168,29 +191,12 @@ function bigIntToLimbsU32(val, limbCount) {
   return out;
 }
 
-function ctEqualBytes(a, b) {
-  if (a.length !== b.length) return 0;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= (a[i] ^ b[i]);
-  return (((diff | -diff) >>> 31) ^ 1) & 1;
-}
-
-function ctSelectBytes(condBit, whenOne, whenZero) {
-  const mask = -(condBit & 1) & 0xff;
-  const invMask = (~mask) & 0xff;
-  const out = new Uint8Array(whenOne.length);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = (whenOne[i] & mask) | (whenZero[i] & invMask);
-  }
-  return out;
-}
-
 /**
  * Deterministically expands a uniform generator F_pub in [1, Q - 1] from 32-byte seed `rho`.
  * Uses 64 extra bits over `byteLen` before mod Q so statistical bias is < 2^-64.
  */
 function expandPublicGeneratorF(ctx, rho, xof = shake256) {
-  const raw = xof([Buffer.from(`numerak-int-ladder-F-${ctx.name}`), rho], ctx.byteLen + 8);
+  const raw = xof([utf8ToBytes(`numerak-int-ladder-F-${ctx.name}`), rho], ctx.byteLen + 8);
   const v = bytesLEToBigInt(raw) % (ctx.Q - 1n);
   return v + 1n;
 }
@@ -204,18 +210,38 @@ function sampleSparseLucasLadder(ctx, seedBytes, domainTag, xof = shake256) {
   const used = new Set();
   let acc = 0n;
   let block = 0;
-  // Unbiased 16-bit rejection threshold for p < 65536
-  const limit16 = Math.floor(65536 / p) * p;
+  const tagBytes = utf8ToBytes(domainTag);
 
+  if (p < 65536) {
+    // Unbiased 16-bit rejection threshold for p < 65536 (preserves exact existing KAT vectors)
+    const limit16 = Math.floor(65536 / p) * p;
+    while (used.size < h) {
+      const stream = xof([tagBytes, seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
+      for (let i = 0; i + 2 < stream.length && used.size < h; i += 3) {
+        const raw16 = stream[i] | (stream[i + 1] << 8);
+        if (raw16 >= limit16) continue;
+        const idx = raw16 % p;
+        if (used.has(idx)) continue;
+        used.add(idx);
+        const sign = (stream[i + 2] & 1) === 0 ? 1n : -1n;
+        acc = ((acc + sign * L[idx]) % Q + Q) % Q;
+      }
+      block++;
+    }
+    return acc;
+  }
+
+  // Unbiased 24-bit rejection threshold for 65536 <= p < 16777216 (e.g. ULTRA_256 p = 81563)
+  const limit24 = Math.floor(16777216 / p) * p;
   while (used.size < h) {
-    const stream = xof([Buffer.from(domainTag), seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 192);
-    for (let i = 0; i + 2 < stream.length && used.size < h; i += 3) {
-      const raw16 = stream[i] | (stream[i + 1] << 8);
-      if (raw16 >= limit16) continue;
-      const idx = raw16 % p;
+    const stream = xof([tagBytes, seedBytes, Uint8Array.of(block & 0xff, (block >>> 8) & 0xff)], 256);
+    for (let i = 0; i + 3 < stream.length && used.size < h; i += 4) {
+      const raw24 = stream[i] | (stream[i + 1] << 8) | (stream[i + 2] << 16);
+      if (raw24 >= limit24) continue;
+      const idx = raw24 % p;
       if (used.has(idx)) continue;
       used.add(idx);
-      const sign = (stream[i + 2] & 1) === 0 ? 1n : -1n;
+      const sign = (stream[i + 3] & 1) === 0 ? 1n : -1n;
       acc = ((acc + sign * L[idx]) % Q + Q) % Q;
     }
     block++;
@@ -351,7 +377,7 @@ export function foVerifyBatchSlice(profileName, publicKey, zBytes, mPrimes, ctBy
     const ctHash = xof(ctBytes, 32);
     const kOk = xof([kBarPrime, ctHash], 32);
     const kRej = xof([zBytes, ctHash], 32);
-    const isMatch = ctEqualBytes(ctBytes, ctPrime);
+    const isMatch = ctEqualBit(ctBytes, ctPrime);
     sharedSecrets[i] = ctSelectBytes(isMatch, kOk, kRej);
   }
   return sharedSecrets;
@@ -392,13 +418,13 @@ function pkeDecryptCPUConstTime(ctx, secretKey, ctBytes) {
  * Defaults to `STANDARD_128` (verified 13,517-bit Lucas prime L_19469, ~132.8-bit MITM).
  * Optional `xof` defaults to `shake256`; pass `goldenSpongeXof` for 100% pure-Golden mode.
  */
-export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { seed96 = null, xof = shake256 } = {}) {
+export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { seed96 = null, xof = goldenSpongeXof } = {}) {
   const ctx = getProfileContext(profileName);
   const entropy = seed96
     ? (seed96 instanceof Uint8Array && seed96.length === 96
       ? seed96
       : (() => { throw new RangeError('seed96 must be Uint8Array(96)'); })())
-    : new Uint8Array(randomBytes(96));
+    : goldenRandomBytes(96);
 
   const rho = entropy.slice(0, 32);
   const sigma = entropy.slice(32, 64);
@@ -410,7 +436,7 @@ export function generateIntegerLadderKeyPair(profileName = 'STANDARD_128', { see
   const H = (Fpub * S + Ekey) % ctx.Q;
 
   const hBytes = bigIntToFixedBytesLE(H, ctx.byteLen);
-  const pkHash = xof([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
+  const pkHash = xof([utf8ToBytes(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
 
   const publicKey = Object.freeze({
     format: 'numerak-int-ladder-pk-v1',
@@ -441,8 +467,8 @@ export function exportIntegerLadderPublicKey(publicKey) {
   if (!publicKey || publicKey.format !== 'numerak-int-ladder-pk-v1') {
     throw new TypeError('Expected valid numerak-int-ladder-pk-v1 publicKey');
   }
-  const magic = Buffer.from('NMKILPK1');
-  const nameBuf = Buffer.from(publicKey.profile, 'utf8');
+  const magic = utf8ToBytes('NMKILPK1');
+  const nameBuf = utf8ToBytes(publicKey.profile);
   const out = new Uint8Array(magic.length + 1 + nameBuf.length + 32 + publicKey.hBytes.length);
   let o = 0;
   out.set(magic, o); o += magic.length;
@@ -453,13 +479,13 @@ export function exportIntegerLadderPublicKey(publicKey) {
   return out;
 }
 
-export function importIntegerLadderPublicKey(bytes, { xof = shake256 } = {}) {
+export function importIntegerLadderPublicKey(bytes, { xof = goldenSpongeXof } = {}) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (b.length < 42 || Buffer.from(b.subarray(0, 8)).toString('utf8') !== 'NMKILPK1') {
+  if (b.length < 42 || bytesToUtf8(b.subarray(0, 8)) !== 'NMKILPK1') {
     throw new Error('Invalid GoldenIntegerLadder public key header');
   }
   const nameLen = b[8];
-  const profile = Buffer.from(b.subarray(9, 9 + nameLen)).toString('utf8');
+  const profile = bytesToUtf8(b.subarray(9, 9 + nameLen));
   const ctx = getProfileContext(profile);
   const off = 9 + nameLen;
   if (b.length !== off + 32 + ctx.byteLen) {
@@ -467,7 +493,7 @@ export function importIntegerLadderPublicKey(bytes, { xof = shake256 } = {}) {
   }
   const rho = b.slice(off, off + 32);
   const hBytes = b.slice(off + 32);
-  const pkHash = xof([Buffer.from(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
+  const pkHash = xof([utf8ToBytes(`numerak-int-pk-${ctx.name}`), rho, hBytes], 32);
   return Object.freeze({
     format: 'numerak-int-ladder-pk-v1',
     profile: ctx.name,
@@ -482,7 +508,7 @@ export function importIntegerLadderPublicKey(bytes, { xof = shake256 } = {}) {
 /**
  * IND-CCA2 Fujisaki-Okamoto Encapsulation over a verified Lucas prime L_p.
  */
-export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = shake256 } = {}) {
+export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-int-ladder-pk-v1') {
     throw new TypeError('encapsulateIntegerLadder requires a valid numerak-int-ladder-pk-v1 publicKey');
   }
@@ -491,15 +517,15 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = sh
     ? (message32 instanceof Uint8Array && message32.length === 32
       ? message32
       : (() => { throw new RangeError('message32 must be Uint8Array(32)'); })())
-    : new Uint8Array(randomBytes(32));
+    : goldenRandomBytes(32);
 
   const gOut = xof([m, publicKey.pkHash], 64);
   const kBar = gOut.slice(0, 32);
   const coins = gOut.slice(32, 64);
 
   const ctBytes = pkeEncryptDeterministic(ctx, publicKey, m, coins, xof);
-  const ctHash = xof(ctBytes, 32);
-  const sharedSecret = xof([kBar, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const sharedSecret = xof([kBar, ctHash], sharedKeyBytes);
 
   return {
     sharedSecret,
@@ -511,10 +537,7 @@ export function encapsulateIntegerLadder(publicKey, { message32 = null, xof = sh
   };
 }
 
-/**
- * IND-CCA2 Fujisaki-Okamoto Decapsulation with Constant-Time Implicit Rejection.
- */
-export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = shake256 } = {}) {
+export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-int-ladder-sk-v1') {
     throw new TypeError('decapsulateIntegerLadder requires a valid numerak-int-ladder-sk-v1 secretKey');
   }
@@ -530,31 +553,28 @@ export function decapsulateIntegerLadder(secretKey, ciphertext, { xof = shake256
   const coinsPrime = gPrime.slice(32, 64);
 
   const ctPrime = pkeEncryptDeterministic(ctx, secretKey.publicKey, mPrime, coinsPrime, xof);
-  const ctHash = xof(ctBytes, 32);
-  const kOk = xof([kBarPrime, ctHash], 32);
-  const kRej = xof([secretKey.z, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const kOk = xof([kBarPrime, ctHash], sharedKeyBytes);
+  const kRej = xof([secretKey.z, ctHash], sharedKeyBytes);
 
-  const isMatch = ctEqualBytes(ctBytes, ctPrime);
+  const isMatch = ctEqualBit(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);
 }
 
 /**
- * Misuse-Resistant User-Friendly Asymmetric Encryption (`GoldenIntegerLadderKEM + AES-256-GCM`).
- * Zero raw BigInts, zero prime generation, zero manual nonces or seeds.
+ * Misuse-Resistant User-Friendly Asymmetric Encryption (`GoldenIntegerLadderKEM + Pure-Golden ARX-512 / Lucas-L313 AEAD`).
+ * Zero raw BigInts, zero prime generation, zero manual nonces or seeds, zero node:crypto dependencies.
  */
 export function sealIntegerLadder(publicKey, plaintext, { aad = new Uint8Array(0) } = {}) {
-  const ptBytes = plaintext instanceof Uint8Array ? plaintext : Buffer.from(plaintext);
-  const aadBytes = aad instanceof Uint8Array ? aad : Buffer.from(aad);
+  const ptBytes = toUint8Array(plaintext);
+  const aadBytes = toUint8Array(aad);
   const { sharedSecret, ciphertext: kemCiphertext } = encapsulateIntegerLadder(publicKey);
 
-  const keyMaterial = shake256([Buffer.from('numerak-int-gcm-v1'), sharedSecret, kemCiphertext.bytes], 44);
-  const aesKey = keyMaterial.slice(0, 32);
+  const keyMaterial = goldenSpongeXof(['numerak-int-aead-v1', sharedSecret, kemCiphertext.bytes], 44);
+  const aeadKey = keyMaterial.slice(0, 32);
   const nonce = keyMaterial.slice(32, 44);
-
-  const cipher = createCipheriv('aes-256-gcm', aesKey, nonce);
-  cipher.setAAD(Buffer.concat([Buffer.from(kemCiphertext.bytes), Buffer.from(aadBytes)]));
-  const encrypted = Buffer.concat([cipher.update(ptBytes), cipher.final()]);
-  const tag = new Uint8Array(cipher.getAuthTag());
+  const boundAad = concatBytes([kemCiphertext.bytes, aadBytes]);
+  const { ciphertext, tag } = goldenAeadEncrypt(aeadKey, nonce, ptBytes, boundAad);
 
   return Object.freeze({
     format: 'numerak-int-ladder-box-v1',
@@ -562,7 +582,7 @@ export function sealIntegerLadder(publicKey, plaintext, { aad = new Uint8Array(0
     kemCiphertext,
     nonce,
     tag,
-    ciphertext: new Uint8Array(encrypted)
+    ciphertext
   });
 }
 
@@ -570,18 +590,14 @@ export function openIntegerLadder(secretKey, box, { aad = new Uint8Array(0) } = 
   if (!box || box.format !== 'numerak-int-ladder-box-v1') {
     throw new TypeError('openIntegerLadder requires a valid numerak-int-ladder-box-v1 object');
   }
-  const aadBytes = aad instanceof Uint8Array ? aad : Buffer.from(aad);
+  const aadBytes = toUint8Array(aad);
   const sharedSecret = decapsulateIntegerLadder(secretKey, box.kemCiphertext);
 
-  const keyMaterial = shake256([Buffer.from('numerak-int-gcm-v1'), sharedSecret, box.kemCiphertext.bytes], 44);
-  const aesKey = keyMaterial.slice(0, 32);
+  const keyMaterial = goldenSpongeXof(['numerak-int-aead-v1', sharedSecret, box.kemCiphertext.bytes], 44);
+  const aeadKey = keyMaterial.slice(0, 32);
   const nonce = keyMaterial.slice(32, 44);
-
-  const decipher = createDecipheriv('aes-256-gcm', aesKey, nonce);
-  decipher.setAAD(Buffer.concat([Buffer.from(box.kemCiphertext.bytes), Buffer.from(aadBytes)]));
-  decipher.setAuthTag(Buffer.from(box.tag));
-  const decrypted = Buffer.concat([decipher.update(box.ciphertext), decipher.final()]);
-  return new Uint8Array(decrypted);
+  const boundAad = concatBytes([box.kemCiphertext.bytes, aadBytes]);
+  return goldenAeadDecrypt(aeadKey, nonce, box.ciphertext, box.tag, boundAad);
 }
 
 // ============================================================================
@@ -1005,10 +1021,12 @@ export class GoldenIntegerLadderKEMWebGPU {
     }
 
     // Complete FO IND-CCA2 re-encryption verification & constant-time implicit rejection
-    // (dispatched across multi-core workerPool when provided!)
+    // (dispatched across multi-core workerPool when provided)
     const tFo0 = performance.now();
     let sharedSecrets;
-    const xofKind = xof === shake256 ? 'shake256' : (xof && xof.name === 'goldenSpongeXof' ? 'golden' : null);
+    const xofKind = (xof === shake256 || (xof && (xof.name === 'goldenSpongeXof' || xof.name === 'shake256')))
+      ? 'golden'
+      : null;
     if (workerPool && xofKind && B >= 2) {
       sharedSecrets = await workerPool.verifyKemFoBatch(
         this.ctx.name,

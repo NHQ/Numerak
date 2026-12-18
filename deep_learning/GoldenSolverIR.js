@@ -27,7 +27,7 @@
  *   - `linear_eq`        : exact integer/rational linear equation `sum(coeff_i * var_i) == rhs`
  */
 
-import { createHash } from 'node:crypto';
+import { sha256Hex } from '../codec/GoldenGolay24.js';
 import {
     solveBandCDCLGloat252,
     solveSatProbSatGloat252,
@@ -2724,7 +2724,7 @@ export function sealResultToLingo(ir, result, {
         exactProof: Boolean(result?.exactProof),
         verifiedHardViolations: result?.verification?.hardViolations ?? null,
         assignmentDigest: result?.assignment
-            ? createHash('sha256').update(JSON.stringify(result.assignment, stableJsonReplacer)).digest('hex')
+            ? sha256Hex(JSON.stringify(result.assignment, stableJsonReplacer))
             : null
     };
     const canonicalJson = JSON.stringify(payload, stableJsonReplacer);
@@ -2765,7 +2765,7 @@ export function sealResultToLingo(ir, result, {
         ''
     ];
     const bodyText = bodyLines.join('\n');
-    const sha256 = createHash('sha256').update(bodyText).digest('hex');
+    const sha256 = sha256Hex(bodyText);
 
     const lingoText = [
         bodyText,
@@ -2791,7 +2791,7 @@ export function verifyLingoSeal(lingoText) {
     if (cut < 0 || !sealMatch) {
         return { valid: false, expected: sealMatch?.[1] ?? null, actual: null };
     }
-    const actual = createHash('sha256').update(lingoText.slice(0, cut)).digest('hex');
+    const actual = sha256Hex(lingoText.slice(0, cut));
     const expected = sealMatch[1];
     return { valid: actual === expected, expected, actual };
 }

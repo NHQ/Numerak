@@ -4,6 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { mathjaxPlugin, mathjaxStylesheet } from './mathPlugin.js'
+import { createCryptoBlindRelayPlugin } from '../../shared/cryptoBlindRelayMiddleware.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const shimPath = path.resolve(__dirname, '../../shared/emptyNodeShim.js')
@@ -92,7 +93,7 @@ export default defineConfig({
     }
   },
   vite: {
-    plugins: [serveLocalIdxData(), serveLocalGoModels(), react()],
+    plugins: [serveLocalIdxData(), serveLocalGoModels(), createCryptoBlindRelayPlugin(), react()],
     resolve: {
       preserveSymlinks: true,
       alias: {
@@ -107,6 +108,7 @@ export default defineConfig({
       }
     },
     server: {
+      host: true,
       fs: {
         allow: [path.resolve(__dirname, '../../..')]
       }
@@ -119,6 +121,7 @@ export default defineConfig({
         text: 'Backend SDK',
         items: [
           { text: 'Overview & SDK', link: '/backend/' },
+          { text: 'Hardware Intent DSL & SMT', link: '/backend/smt' },
           { text: 'Stack Failure Modes', link: '/backend/failure-modes' },
           { text: '5% Bottlenecks', link: '/backend/bottlenecks' }
         ]
@@ -205,6 +208,8 @@ export default defineConfig({
         {
           text: 'Architecture Guides',
           items: [
+            { text: 'Pure-Golden Crypto & FHE Studio', link: '/examples/crypto-fhe-viz/guide' },
+            { text: 'S³ Polyhedral Manifold Studio', link: '/examples/polyhedra-viz/guide' },
             { text: 'Toroidal Botanical Morphogenesis Studio', link: '/examples/toroidal-morphogenesis-viz/guide' },
             { text: 'Golden GNN Multi-Scale Go Studio', link: '/examples/go-viz/guide' },
             { text: 'Golden Dynamic CSP Hypervisor', link: '/examples/hypervisor-viz/guide' },
@@ -221,6 +226,8 @@ export default defineConfig({
         {
           text: 'Open Visualizers',
           items: [
+            { text: 'Pure-Golden Crypto & FHE Studio (QR Mobile + GPU)', link: '/examples/crypto-fhe-viz/' },
+            { text: 'S³ Polyhedral Manifold Studio (12 Modes + WebGPU)', link: '/examples/polyhedra-viz/' },
             { text: 'Toroidal Morphogenesis Studio (T² × T²)', link: '/examples/toroidal-morphogenesis-viz/' },
             { text: 'Golden GNN Go Studio (5x5..19x19)', link: '/examples/go-viz/' },
             { text: 'Golden Dynamic CSP Hypervisor (RPC + Meta-CSP)', link: '/examples/hypervisor-viz/' },

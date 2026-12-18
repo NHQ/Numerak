@@ -47,8 +47,16 @@ npx vite build react-apps/hypervisor-viz --base=/examples/hypervisor-viz-app/ --
 echo "-> Building go-viz"
 npx vite build react-apps/go-viz --base=/examples/go-viz-app/ --outDir ../../docs/public/examples/go-viz-app --emptyOutDir
 
+# Build crypto-fhe-viz
+echo "-> Building crypto-fhe-viz"
+npx vite build react-apps/crypto-fhe-viz --base=/examples/crypto-fhe-viz-app/ --outDir ../../docs/public/examples/crypto-fhe-viz-app --emptyOutDir
+
 # Build numerak-site
 echo "-> Building numerak-site"
 npx vite build react-apps/numerak-site --base=/examples/numerak-site-app/ --outDir ../../docs/public/examples/numerak-site-app --emptyOutDir
+
+# Build polyhedra-viz
+echo "-> Building polyhedra-viz"
+npx vite build react-apps/polyhedra-viz --base=/examples/polyhedra-viz-app/ --outDir ../../docs/public/examples/polyhedra-viz-app --emptyOutDir
 
 echo "Done."

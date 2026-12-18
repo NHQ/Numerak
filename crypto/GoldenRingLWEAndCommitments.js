@@ -1,16 +1,23 @@
 import {
-  randomBytes,
-  createHash,
-  createCipheriv,
-  createDecipheriv
-} from 'node:crypto';
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenAeadEncrypt,
+  goldenAeadDecrypt,
+  toUint8Array,
+  concatBytes,
+  ctEqualBit,
+  ctSelectBytes
+} from './GoldenRandom.js';
 import {
   GOLAY_PARITY_ROWS,
   encodeGolay24Word,
   computeGolay24Syndrome,
-  popcount32
-} from '../deep_learning/GoldenECC.js';
-import { GoldenIntRNG } from '../deep_learning/GoldenBoltzmann.js';
+  decodeGolay24ConstTime,
+  popcount32,
+  GoldenIntRNG
+} from '../codec/GoldenGolay24.js';
+
+export { decodeGolay24ConstTime };
 
 /**
  * Constructive Post-Quantum Golden Cryptography:
@@ -219,105 +226,7 @@ export function sampleDirtyDorfTernaryPoly(rng, { densityMod = 4 } = {}) {
   return poly;
 }
 
-// Precompute the 12 public columns of P (`mulP(1 << i)`) — fixed public constants, never secret-indexed
-const GOLAY_PARITY_COLS = (() => {
-  const cols = new Uint16Array(12);
-  for (let i = 0; i < 12; i++) {
-    let col = 0;
-    for (let r = 0; r < 12; r++) {
-      if ((GOLAY_PARITY_ROWS[r] >>> i) & 1) col |= (1 << r);
-    }
-    cols[i] = col;
-  }
-  return cols;
-})();
 
-function golayMulP(vec12) {
-  let out = 0;
-  for (let r = 0; r < 12; r++) {
-    out |= (popcount32(vec12 & GOLAY_PARITY_ROWS[r]) & 1) << r;
-  }
-  return out;
-}
-
-function golayMulPT(vec12) {
-  let out = 0;
-  for (let r = 0; r < 12; r++) {
-    const mask = -((vec12 >>> r) & 1);
-    out ^= (GOLAY_PARITY_ROWS[r] & mask);
-  }
-  return out & 0xfff;
-}
-
-/**
- * Branchless Constant-Time Algebraic Extended Binary Golay-[24, 12, d=8] Decoder.
- * Zero lookup tables, zero secret-dependent memory accesses, zero secret-dependent branches.
- * Since P * P^T === I_12 (mod 2), all <= 3-bit error patterns are recovered in fixed constant time.
- */
-export function decodeGolay24ConstTime(rxWord) {
-  const w24 = rxWord & 0xffffff;
-  const mRx = (w24 >>> 12) & 0xfff;
-  const pRx = w24 & 0xfff;
-  const s1 = pRx ^ golayMulP(mRx);
-  const s2 = golayMulPT(s1);
-
-  let errM = 0;
-  let errP = 0;
-  let found = 0;
-
-  // Case 1: w(e_m) == 0, w(e_p) <= 3  <=>  w(s1) <= 3
-  {
-    const cond = ((popcount32(s1) - 4) >>> 31) & 1;
-    const take = cond & (found ^ 1);
-    const mask = -take;
-    errM = (errM & ~mask) | (0 & mask);
-    errP = (errP & ~mask) | (s1 & mask);
-    found |= take;
-  }
-
-  // Case 2: w(e_m) == 1 (at bit i), w(e_p) <= 2  <=>  w(s1 ^ col_i(P)) <= 2
-  for (let i = 0; i < 12; i++) {
-    const remP = s1 ^ GOLAY_PARITY_COLS[i];
-    const cond = ((popcount32(remP) - 3) >>> 31) & 1;
-    const take = cond & (found ^ 1);
-    const mask = -take;
-    errM = (errM & ~mask) | ((1 << i) & mask);
-    errP = (errP & ~mask) | (remP & mask);
-    found |= take;
-  }
-
-  // Case 3: w(e_p) == 0, w(e_m) <= 3  <=>  w(s2) <= 3
-  {
-    const cond = ((popcount32(s2) - 4) >>> 31) & 1;
-    const take = cond & (found ^ 1);
-    const mask = -take;
-    errM = (errM & ~mask) | (s2 & mask);
-    errP = (errP & ~mask) | (0 & mask);
-    found |= take;
-  }
-
-  // Case 4: w(e_p) == 1 (at bit r), w(e_m) <= 2  <=>  w(s2 ^ row_r(P)) <= 2
-  for (let r = 0; r < 12; r++) {
-    const remM = s2 ^ GOLAY_PARITY_ROWS[r];
-    const cond = ((popcount32(remM) - 3) >>> 31) & 1;
-    const take = cond & (found ^ 1);
-    const mask = -take;
-    errM = (errM & ~mask) | (remM & mask);
-    errP = (errP & ~mask) | ((1 << r) & mask);
-    found |= take;
-  }
-
-  const foundMask = -found;
-  const errMask = ((((errM & 0xfff) << 12) | (errP & 0xfff)) & foundMask) >>> 0;
-  const fixed = (w24 ^ errMask) & 0xffffff;
-  return {
-    ok: found === 1,
-    word: fixed,
-    msg12: (fixed >>> 12) & 0xfff,
-    errMask,
-    errorsCorrected: popcount32(errMask)
-  };
-}
 
 /**
  * Encodes ten 12-bit words (120 secret bits total) into a 256-entry R_q lattice carrier
@@ -503,40 +412,15 @@ export function verifyHenselPhiMac89(secretKeyPair, traceWords, macObj) {
 // ============================================================================
 
 export const MODULE_LWE_PROFILES = Object.freeze({
-  MLWE_512: Object.freeze({ name: 'MLWE_512', k: 2, q: 3329, eta1: 3, eta2: 2, nistLevel: 1 }),
-  MLWE_768: Object.freeze({ name: 'MLWE_768', k: 3, q: 3329, eta1: 2, eta2: 2, nistLevel: 3 }),
-  MLWE_1024: Object.freeze({ name: 'MLWE_1024', k: 4, q: 3329, eta1: 2, eta2: 2, nistLevel: 5 })
+  MLWE_512: Object.freeze({ name: 'MLWE_512', k: 2, q: 3329, eta1: 3, eta2: 2, nistLevel: 1, estQuantumBits: 118 }),
+  MLWE_768: Object.freeze({ name: 'MLWE_768', k: 3, q: 3329, eta1: 2, eta2: 2, nistLevel: 3, estQuantumBits: 167 }),
+  MLWE_1024: Object.freeze({ name: 'MLWE_1024', k: 4, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 230 }),
+  MLWE_1280: Object.freeze({ name: 'MLWE_1280', k: 5, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 292 }),
+  MLWE_1536: Object.freeze({ name: 'MLWE_1536', k: 6, q: 3329, eta1: 2, eta2: 2, nistLevel: 5, estQuantumBits: 354 })
 });
 
 export function shake256(parts, outputLength = 32) {
-  const h = createHash('shake256', { outputLength });
-  if (parts instanceof Uint8Array || Buffer.isBuffer(parts)) {
-    h.update(parts);
-  } else if (Array.isArray(parts)) {
-    for (const p of parts) {
-      h.update(p instanceof Uint8Array ? p : Buffer.from(p));
-    }
-  } else {
-    h.update(Buffer.from(parts));
-  }
-  return new Uint8Array(h.digest());
-}
-
-function ctEqualBytes(a, b) {
-  if (a.length !== b.length) return 0;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= (a[i] ^ b[i]);
-  return (((diff | -diff) >>> 31) ^ 1) & 1;
-}
-
-function ctSelectBytes(condBit, whenOne, whenZero) {
-  const mask = -(condBit & 1) & 0xff;
-  const invMask = (~mask) & 0xff;
-  const out = new Uint8Array(whenOne.length);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = (whenOne[i] & mask) | (whenZero[i] & invMask);
-  }
-  return out;
+  return goldenSpongeXof(parts, outputLength);
 }
 
 /**
@@ -831,7 +715,7 @@ function mlwePkeDecryptConstTime(secretKey, ctBytes) {
  * Uses OS CSPRNG (`randomBytes`) by default; optional `seed96` is for deterministic test vectors only.
  * Optional `xof` defaults to `shake256`; pass `goldenSpongeXof` for 100% pure-Golden mode.
  */
-export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof = shake256 } = {}) {
+export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof = goldenSpongeXof } = {}) {
   const prof = MODULE_LWE_PROFILES[profileName];
   if (!prof) throw new RangeError(`Unknown Module-LWE profile '${profileName}'`);
   const { k, q, eta1 } = prof;
@@ -840,7 +724,7 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof =
     ? (seed96 instanceof Uint8Array && seed96.length === 96
       ? seed96
       : (() => { throw new RangeError('seed96 must be Uint8Array(96)'); })())
-    : new Uint8Array(randomBytes(96));
+    : goldenRandomBytes(96);
 
   const rho = entropy.slice(0, 32);
   const sigma = entropy.slice(32, 64);
@@ -868,7 +752,7 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof =
   }
 
   const bPacked = packPolyArray12(bHatCols);
-  const pkHash = xof([Buffer.from(prof.name), rho, bPacked], 32);
+  const pkHash = xof([toUint8Array(prof.name), rho, bPacked], 32);
 
   const publicKey = Object.freeze({
     format: 'numerak-mlwe-pk-v1',
@@ -894,7 +778,7 @@ export function moduleLweKeygen(profileName = 'MLWE_768', { seed96 = null, xof =
  * IND-CCA2 Fujisaki-Okamoto Module-LWE Key Encapsulation.
  * Returns `{ sharedSecret: Uint8Array(32), ciphertext: { format, profile, bytes } }`.
  */
-export function moduleLweEncapsulate(publicKey, { message32 = null, xof = shake256 } = {}) {
+export function moduleLweEncapsulate(publicKey, { message32 = null, xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!publicKey || publicKey.format !== 'numerak-mlwe-pk-v1') {
     throw new TypeError('moduleLweEncapsulate requires a valid numerak-mlwe-pk-v1 publicKey');
   }
@@ -902,15 +786,15 @@ export function moduleLweEncapsulate(publicKey, { message32 = null, xof = shake2
     ? (message32 instanceof Uint8Array && message32.length === 32
       ? message32
       : (() => { throw new RangeError('message32 must be Uint8Array(32)'); })())
-    : new Uint8Array(randomBytes(32));
+    : goldenRandomBytes(32);
 
   const gOut = xof([m, publicKey.pkHash], 64);
   const kBar = gOut.slice(0, 32);
   const coins = gOut.slice(32, 64);
 
   const ctBytes = mlwePkeEncryptDeterministic(publicKey, m, coins, xof);
-  const ctHash = xof(ctBytes, 32);
-  const sharedSecret = xof([kBar, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const sharedSecret = xof([kBar, ctHash], sharedKeyBytes);
 
   return {
     sharedSecret,
@@ -922,12 +806,7 @@ export function moduleLweEncapsulate(publicKey, { message32 = null, xof = shake2
   };
 }
 
-/**
- * IND-CCA2 Fujisaki-Okamoto Module-LWE Decapsulation with Constant-Time Implicit Rejection.
- * Any tampered ciphertext deterministically returns a pseudorandom rejection key bound to `z`
- * without leaking Golay-24 failure oracles or timing information.
- */
-export function moduleLweDecapsulate(secretKey, ciphertext, { xof = shake256 } = {}) {
+export function moduleLweDecapsulate(secretKey, ciphertext, { xof = goldenSpongeXof, sharedKeyBytes = 32 } = {}) {
   if (!secretKey || secretKey.format !== 'numerak-mlwe-sk-v1') {
     throw new TypeError('moduleLweDecapsulate requires a valid numerak-mlwe-sk-v1 secretKey');
   }
@@ -942,30 +821,27 @@ export function moduleLweDecapsulate(secretKey, ciphertext, { xof = shake256 } =
   const coinsPrime = gPrime.slice(32, 64);
 
   const ctPrime = mlwePkeEncryptDeterministic(secretKey.publicKey, mPrime, coinsPrime, xof);
-  const ctHash = xof(ctBytes, 32);
-  const kOk = xof([kBarPrime, ctHash], 32);
-  const kRej = xof([secretKey.z, ctHash], 32);
+  const ctHash = xof(ctBytes, sharedKeyBytes);
+  const kOk = xof([kBarPrime, ctHash], sharedKeyBytes);
+  const kRej = xof([secretKey.z, ctHash], sharedKeyBytes);
 
-  const isMatch = ctEqualBytes(ctBytes, ctPrime);
+  const isMatch = ctEqualBit(ctBytes, ctPrime);
   return ctSelectBytes(isMatch, kOk, kRej);
 }
 
 /**
- * Misuse-Resistant Asymmetric Authenticated Encryption (`Module-LWE FO-CCA2 + AES-256-GCM`).
+ * Misuse-Resistant Asymmetric Authenticated Encryption (`Module-LWE FO-CCA2 + Pure-Golden ARX-512 / Lucas-L313 AEAD`).
  */
 export function sealWithModuleLWE(publicKey, plaintext, { aad = new Uint8Array(0) } = {}) {
-  const ptBytes = plaintext instanceof Uint8Array ? plaintext : Buffer.from(plaintext);
-  const aadBytes = aad instanceof Uint8Array ? aad : Buffer.from(aad);
+  const ptBytes = toUint8Array(plaintext);
+  const aadBytes = toUint8Array(aad);
   const { sharedSecret, ciphertext: kemCiphertext } = moduleLweEncapsulate(publicKey);
 
-  const keyMaterial = shake256([Buffer.from('numerak-mlwe-gcm-v1'), sharedSecret, kemCiphertext.bytes], 44);
-  const aesKey = keyMaterial.slice(0, 32);
+  const keyMaterial = goldenSpongeXof(['numerak-mlwe-aead-v1', sharedSecret, kemCiphertext.bytes], 44);
+  const aeadKey = keyMaterial.slice(0, 32);
   const nonce = keyMaterial.slice(32, 44);
-
-  const cipher = createCipheriv('aes-256-gcm', aesKey, nonce);
-  cipher.setAAD(Buffer.concat([Buffer.from(kemCiphertext.bytes), Buffer.from(aadBytes)]));
-  const encrypted = Buffer.concat([cipher.update(ptBytes), cipher.final()]);
-  const tag = new Uint8Array(cipher.getAuthTag());
+  const boundAad = concatBytes([kemCiphertext.bytes, aadBytes]);
+  const { ciphertext, tag } = goldenAeadEncrypt(aeadKey, nonce, ptBytes, boundAad);
 
   return Object.freeze({
     format: 'numerak-mlwe-box-v1',
@@ -973,7 +849,7 @@ export function sealWithModuleLWE(publicKey, plaintext, { aad = new Uint8Array(0
     kemCiphertext,
     nonce,
     tag,
-    ciphertext: new Uint8Array(encrypted)
+    ciphertext
   });
 }
 
@@ -981,17 +857,13 @@ export function openWithModuleLWE(secretKey, box, { aad = new Uint8Array(0) } = 
   if (!box || box.format !== 'numerak-mlwe-box-v1') {
     throw new TypeError('openWithModuleLWE requires a valid numerak-mlwe-box-v1 object');
   }
-  const aadBytes = aad instanceof Uint8Array ? aad : Buffer.from(aad);
+  const aadBytes = toUint8Array(aad);
   const sharedSecret = moduleLweDecapsulate(secretKey, box.kemCiphertext);
 
-  const keyMaterial = shake256([Buffer.from('numerak-mlwe-gcm-v1'), sharedSecret, box.kemCiphertext.bytes], 44);
-  const aesKey = keyMaterial.slice(0, 32);
+  const keyMaterial = goldenSpongeXof(['numerak-mlwe-aead-v1', sharedSecret, box.kemCiphertext.bytes], 44);
+  const aeadKey = keyMaterial.slice(0, 32);
   const nonce = keyMaterial.slice(32, 44);
-
-  const decipher = createDecipheriv('aes-256-gcm', aesKey, nonce);
-  decipher.setAAD(Buffer.concat([Buffer.from(box.kemCiphertext.bytes), Buffer.from(aadBytes)]));
-  decipher.setAuthTag(Buffer.from(box.tag));
-  const decrypted = Buffer.concat([decipher.update(box.ciphertext), decipher.final()]);
-  return new Uint8Array(decrypted);
+  const boundAad = concatBytes([box.kemCiphertext.bytes, aadBytes]);
+  return goldenAeadDecrypt(aeadKey, nonce, box.ciphertext, box.tag, boundAad);
 }
 

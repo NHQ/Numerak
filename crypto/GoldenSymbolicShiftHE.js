@@ -1,5 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { goldenSpongeXof, goldenArx512XorStream } from './GoldenTransportChannel.js';
+import {
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenArx512XorStream
+} from './GoldenRandom.js';
 
 /**
  * GoldenSymbolicShiftHE — Mode 2 Pure-Golden Homomorphic Engine:
@@ -256,7 +259,7 @@ const REL_GADGET_BASE = 1024;
 const REL_GADGET_DIGITS = 7;  // Balanced max = 511*(1024^7 - 1)/1023 ~ 5.9e20 >> Q_60/2 = 5.76e17
 
 function nextSeed32() {
-  return new Uint8Array(randomBytes(32));
+  return goldenRandomBytes(32);
 }
 
 function polyAddP(a, b, p) {

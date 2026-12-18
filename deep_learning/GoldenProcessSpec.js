@@ -57,7 +57,7 @@ import {
     decodeGloat,
     gloatCmp
 } from '../codec/GoldenGloat.js';
-import { CASSINI_ROTOR_MODULI } from './GoldenPisanoTransformerSSM.js';
+import { CASSINI_ROTOR_MODULI } from '../codec/GoldenGolay24.js';
 import { glogQ12JS, gexpQ12JS } from '../engine/wgsl_libs/mwn_glog_arith.js';
 import {
     buildForbidPairsAdjacency,

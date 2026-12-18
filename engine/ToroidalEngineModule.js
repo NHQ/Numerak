@@ -19,7 +19,19 @@ import {
 } from '../codec/CrossingBotanicalGloatWireCodec.js';
 import {
   decodeChannels40ToOrganDag,
-  createDefaultBotanicalCamera
+  createDefaultBotanicalCamera,
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora
 } from './manifold_torus/CrossingBotanicalTorusEngine.js';
 import {
   createCrossingBotanicalRenderer,
@@ -88,6 +100,70 @@ function makeStageAKey(p) {
     p.seed
   ].join('|');
 }
+
+function getV2PrimitiveNames() {
+  if (typeof GoldenGeometricPrimitivesV2?.listPrimitives === 'function') {
+    try {
+      const listed = GoldenGeometricPrimitivesV2.listPrimitives();
+      if (Array.isArray(listed)) return listed.slice();
+    } catch {
+      // Fallback to tokenizer primitive catalog
+    }
+  }
+  if (Array.isArray(GoldenBotanicalGeoTokenizer?.GEOMETRIC_PRIMITIVE_NAMES)) {
+    return GoldenBotanicalGeoTokenizer.GEOMETRIC_PRIMITIVE_NAMES.slice();
+  }
+  return [];
+}
+
+function createFloraAssembler(assemblerOptions = {}) {
+  if (typeof GoldenDecoupledFloraAssembler === 'function') {
+    return new GoldenDecoupledFloraAssembler(assemblerOptions);
+  }
+  if (typeof GoldenDecoupledFloraAssembler?.GoldenDecoupledFloraAssembler === 'function') {
+    return new GoldenDecoupledFloraAssembler.GoldenDecoupledFloraAssembler(assemblerOptions);
+  }
+  return GoldenDecoupledFloraAssembler;
+}
+
+export function getToroidalEngineV2Capabilities() {
+  return {
+    version: '2.0',
+    MANIFOLD_40D_DIM,
+    MANIFOLD_104D_DIM,
+    manifoldDims: {
+      legacy40D: MANIFOLD_40D_DIM,
+      scaled104D: MANIFOLD_104D_DIM
+    },
+    decoupledOrganOverrides: true,
+    zeroLeafPetalCrossTalk: true,
+    primitives: getV2PrimitiveNames(),
+    modules: {
+      GoldenFibonacciDimensionalManifold: Boolean(GoldenFibonacciDimensionalManifold),
+      GoldenBotanicalGeoTokenizer: Boolean(GoldenBotanicalGeoTokenizer),
+      GoldenGeometricPrimitivesV2: Boolean(GoldenGeometricPrimitivesV2),
+      GoldenDecoupledFloraAssembler: Boolean(GoldenDecoupledFloraAssembler)
+    }
+  };
+}
+
+export const V2_MODULE_REGISTRY = Object.freeze({
+  version: '2.0',
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora,
+  createFloraAssembler,
+  getCapabilities: getToroidalEngineV2Capabilities
+});
 
 /**
  * Creates a persistent Toroidal Engine Session holding a single warmed Dawn WebGPU device,
@@ -350,12 +426,49 @@ export function createToroidalEngineSession(options = {}) {
     initPromise = null;
   }
 
+  function getV2Capabilities() {
+    return {
+      ...getToroidalEngineV2Capabilities(),
+      initialized: Boolean(renderer),
+      backend: renderer?.backend ?? null
+    };
+  }
+
+  const v2 = Object.freeze({
+    ...V2_MODULE_REGISTRY,
+    getCapabilities: getV2Capabilities
+  });
+
   return {
     init: ensureInit,
     emitWirePacket,
     evalAndRender,
     getStatus,
     clearCache,
-    destroy
+    destroy,
+    v2,
+    getV2Capabilities,
+    createDecoupledOrganOverrides,
+    toManifold104D,
+    fromManifold104D,
+    tokenizeFlora,
+    evaluateGeometricPrimitiveV2,
+    assembleDecoupledFlora
   };
 }
+
+export {
+  GoldenFibonacciDimensionalManifold,
+  GoldenBotanicalGeoTokenizer,
+  GoldenGeometricPrimitivesV2,
+  GoldenDecoupledFloraAssembler,
+  MANIFOLD_40D_DIM,
+  MANIFOLD_104D_DIM,
+  createDecoupledOrganOverrides,
+  toManifold104D,
+  fromManifold104D,
+  tokenizeFlora,
+  evaluateGeometricPrimitiveV2,
+  assembleDecoupledFlora
+};
+    

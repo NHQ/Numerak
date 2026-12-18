@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vitepress dev docs",
     "dev:app": "vite react-apps/network-viz",
+    "dev:crypto": "vite react-apps/crypto-fhe-viz --host",
+    "dev:polyhedra": "vite react-apps/polyhedra-viz",
     "dev:site": "vite react-apps/numerak-site",
     "build": "bash react-apps/build-all.sh && vitepress build docs",
     "build:apps": "bash react-apps/build-all.sh",

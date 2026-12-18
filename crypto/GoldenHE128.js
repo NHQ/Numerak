@@ -1,5 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { goldenSpongeXof, goldenArx512XorStream } from './GoldenTransportChannel.js';
+import {
+  goldenRandomBytes,
+  goldenSpongeXof,
+  goldenArx512XorStream
+} from './GoldenRandom.js';
 
 /**
  * GoldenHE128 — Production 128-Bit+ Post-Quantum Pure-Golden Homomorphic Encryption Engine
@@ -38,10 +41,17 @@ import { goldenSpongeXof, goldenArx512XorStream } from './GoldenTransportChannel
 // ============================================================================
 
 export const HE128_RING_N = 4096;
+export const HE256_RING_N = 8192;
 export const HE128_SIMD_T = 40961;          // Verified Golden-split prime: 8192 | 40960, 40961 === 1 mod 5, g = 3
 export const HE128_SIMD_T_PRIM_ROOT = 3;
+export const HE256_SIMD_T = 163841;         // Verified Golden-split prime: 32768 | 163840, 163841 === 1 mod 5, g = 3
+export const HE256_SIMD_T_PRIM_ROOT = 3;
 export const HE128_DIRTY_T = 65536;         // Exact signed [-32768, +32767] per DirtyGloat / SRSZ rung
 export const HE128_PHI = (1 + Math.sqrt(5)) / 2;
+
+export function getSimdPlainModForN(N = HE128_RING_N) {
+  return N > HE128_RING_N ? HE256_SIMD_T : HE128_SIMD_T;
+}
 
 export const GOLDEN_HE_PROFILES = Object.freeze({
   MODE1_GLOAT_128: Object.freeze({
@@ -59,20 +69,52 @@ export const GOLDEN_HE_PROFILES = Object.freeze({
     heStdMaxLog2Q128: 109,
     noiseSigma: Math.sqrt(10), // CBD_20 = 3.162
     estPostQuantumBits: 140
+  }),
+  MODE1_GLOAT_256: Object.freeze({
+    name: 'MODE1_GLOAT_256',
+    N: 4096,
+    log2Q: 30.0,
+    heStdMaxLog2Q256: 58,
+    noiseSigma: Math.sqrt(10), // CBD_20 = 3.162
+    estPostQuantumBits: 380
+  }),
+  MODE2_SYMBOLIC_256: Object.freeze({
+    name: 'MODE2_SYMBOLIC_256',
+    N: 8192,
+    log2Q: 90.0,
+    heStdMaxLog2Q256: 114,
+    noiseSigma: Math.sqrt(10), // CBD_20 = 3.162
+    estPostQuantumBits: 280
   })
 });
 
 // All 7 verified 30-bit Golden-split NTT primes with 8192 | (q - 1) and cRed = 2^30 - q < 1,045,000
-// (strictly zero-overflow in branchless 6-op pure-u32 WGSL mul_mod_q!)
+// (strictly zero-overflow in branchless pure-u32 WGSL mul_mod_q)
 export const RNS7_GOLDEN_PRIMES = Object.freeze([
-  Object.freeze({ q: 1073479681, g: 11, cRed: 262143 }), // Q1 = 0x3ffc0001 (=== 1 mod 5) [ct limb 0]
-  Object.freeze({ q: 1073643521, g: 6,  cRed: 98303  }), // Q2 = 0x3ffe8001 (=== 1 mod 5) [ct limb 1]
-  Object.freeze({ q: 1073430529, g: 7,  cRed: 311295 }), // Q3 = 0x3ffb4001 (=== 4 mod 5) [ct limb 2]
-  Object.freeze({ q: 1073233921, g: 13, cRed: 507903 }), // Q4 = 0x3ff84001 (=== 1 mod 5) [aux 0]
-  Object.freeze({ q: 1073184769, g: 11, cRed: 557055 }), // Q5 = 0x3ff78001 (=== 4 mod 5) [aux 1]
-  Object.freeze({ q: 1073029121, g: 6,  cRed: 712703 }), // Q6 = 0x3ff52001 (=== 1 mod 5) [aux 2]
-  Object.freeze({ q: 1072857089, g: 3,  cRed: 884735 })  // Q7 = 0x3ff28001 (=== 4 mod 5) [aux 3]
+  Object.freeze({ q: 1073479681, g: 11, cRed: 262143 }), // Q1 = 0x3ffc0001 (=== 1 mod 5) [ct limb 0, 65536 | q-1]
+  Object.freeze({ q: 1073643521, g: 6,  cRed: 98303  }), // Q2 = 0x3ffe8001 (=== 1 mod 5) [ct limb 1, 32768 | q-1]
+  Object.freeze({ q: 1073430529, g: 7,  cRed: 311295 }), // Q3 = 0x3ffb4001 (=== 4 mod 5) [ct limb 2, 16384 | q-1]
+  Object.freeze({ q: 1073233921, g: 13, cRed: 507903 }), // Q4 = 0x3ff84001 (=== 1 mod 5) [aux 0, 16384 | q-1]
+  Object.freeze({ q: 1073184769, g: 11, cRed: 557055 }), // Q5 = 0x3ff78001 (=== 4 mod 5) [aux 1, 32768 | q-1]
+  Object.freeze({ q: 1073029121, g: 6,  cRed: 712703 }), // Q6 = 0x3ff52001 (=== 1 mod 5) [aux 2, 8192 | q-1]
+  Object.freeze({ q: 1072857089, g: 3,  cRed: 884735 })  // Q7 = 0x3ff28001 (=== 4 mod 5) [aux 3, 32768 | q-1]
 ]);
+
+// 7-prime 30-bit Golden-split RNS basis for N = 8192 (all 7 primes satisfy 16384 | (q - 1) and q === +-1 mod 5;
+// Q1..Q3 ciphertext modulus limbs are identical to Q90_LIMBS, swapping only aux Q6 -> 0x3feec001)
+export const RNS7_GOLDEN_PRIMES_8192 = Object.freeze([
+  RNS7_GOLDEN_PRIMES[0],
+  RNS7_GOLDEN_PRIMES[1],
+  RNS7_GOLDEN_PRIMES[2],
+  RNS7_GOLDEN_PRIMES[3],
+  RNS7_GOLDEN_PRIMES[4],
+  Object.freeze({ q: 1072611329, g: 3, cRed: 1130495 }), // Q6_8192 = 0x3feec001 (=== 4 mod 5, 16384 | q-1)
+  RNS7_GOLDEN_PRIMES[6]
+]);
+
+export function getRns7PrimesForN(N = HE128_RING_N) {
+  return N > HE128_RING_N ? RNS7_GOLDEN_PRIMES_8192 : RNS7_GOLDEN_PRIMES;
+}
 
 export const Q90_LIMBS = Object.freeze([
   RNS7_GOLDEN_PRIMES[0].q,
@@ -84,7 +126,7 @@ export const Q90_BIG = BigInt(Q90_LIMBS[0]) * BigInt(Q90_LIMBS[1]) * BigInt(Q90_
 const Q90_HALF_BIG = Q90_BIG >> 1n;
 
 const REL90_BASE = 1024;
-const REL90_DIGITS = 10; // Balanced max = 511*(1024^10 - 1)/1023 ~ 6.3e29 >> Q_90/2 = 6.2e26 (zero truncation!)
+const REL90_DIGITS = 10; // Balanced max = 511*(1024^10 - 1)/1023 ~ 6.3e29 >> Q_90/2 = 6.2e26 (zero truncation)
 
 function modPosP(a, p) {
   const r = a % p;
@@ -150,6 +192,11 @@ function buildCrtTable(primesU32) {
 
 const CRT3_Q90 = buildCrtTable(Q90_LIMBS);
 const CRT7_M210 = buildCrtTable(RNS7_GOLDEN_PRIMES.map((p) => p.q));
+const CRT7_M210_8192 = buildCrtTable(RNS7_GOLDEN_PRIMES_8192.map((p) => p.q));
+
+function getCrt7TableForN(N = HE128_RING_N) {
+  return N > HE128_RING_N ? CRT7_M210_8192 : CRT7_M210;
+}
 
 // ============================================================================
 // 2. BARRETT NEGACYCLIC NTT TABLES (SHARED BY CPU & WEBGPU L1-SRAM KERNEL)
@@ -246,7 +293,7 @@ function getNtt128Table(p, g, N = HE128_RING_N) {
 }
 
 export function he128NttForwardCPU(poly, primeIdx, N = poly.length) {
-  const { q, g } = RNS7_GOLDEN_PRIMES[primeIdx];
+  const { q, g } = getRns7PrimesForN(N)[primeIdx];
   const { p, invP, psiPows, bitRev, fwdTwiddles } = getNtt128Table(q, g, N);
   const a = new Uint32Array(N);
   for (let i = 0; i < N; i++) {
@@ -274,7 +321,7 @@ export function he128NttForwardCPU(poly, primeIdx, N = poly.length) {
 }
 
 export function he128NttInverseCPU(hatPoly, primeIdx, N = hatPoly.length) {
-  const { q, g } = RNS7_GOLDEN_PRIMES[primeIdx];
+  const { q, g } = getRns7PrimesForN(N)[primeIdx];
   const { p, invP, invPsiPows, invN, bitRev, invTwiddles } = getNtt128Table(q, g, N);
   const a = new Uint32Array(N);
   for (let i = 0; i < N; i++) {
@@ -308,7 +355,7 @@ export function he128NttInverseCPU(hatPoly, primeIdx, N = hatPoly.length) {
 // ============================================================================
 
 function nextSeed32() {
-  return new Uint8Array(randomBytes(32));
+  return goldenRandomBytes(32);
 }
 
 function polyAddP(a, b, p) {
@@ -479,27 +526,36 @@ function roundDelta90Big(tMod) {
 }
 
 /**
- * Generates a 128-bit+ post-quantum secret key (`N = 4096`, `log2 Q_90 = 90.0 < 109`,
- * ternary secret S in {-1, 0, +1}^4096, HE-Standard sigma = 3.162 encryption noise).
+ * Generates a scale-agile post-quantum BFV secret key:
+ *  - `N = 4096` (`securityBits = 128`, `MODE2_SYMBOLIC_128`: `log2 Q_90 = 90.0 < 109` -> ~140-bit PQ)
+ *  - `N = 8192` (`securityBits = 256`, `MODE2_SYMBOLIC_256`: `log2 Q_90 = 90.0 < 114` -> ~280-bit PQ)
+ * with ternary secret S in {-1, 0, +1}^N and HE-Standard sigma = 3.162 encryption noise.
  */
-export function he128Keygen({ N = HE128_RING_N, seed32 = null } = {}) {
-  for (let l = 0; l < 3; l++) getNtt128Table(Q90_LIMBS[l], RNS7_GOLDEN_PRIMES[l].g, N);
+export function he128Keygen({ N = null, securityBits = 128, seed32 = null } = {}) {
+  const ringN = N ?? (securityBits >= 256 ? HE256_RING_N : HE128_RING_N);
+  const primes = getRns7PrimesForN(ringN);
+  for (let l = 0; l < 3; l++) getNtt128Table(Q90_LIMBS[l], primes[l].g, ringN);
   const seed = seed32 ? new Uint8Array(seed32) : nextSeed32();
-  const sSigned = sampleTernarySecret(N, seed, 'numerak-he128-sk-v1');
+  const sSigned = sampleTernarySecret(ringN, seed, 'numerak-he128-sk-v1');
   const sLimbs = signedToLimbTriple(sSigned);
   const sHat = [
-    he128NttForwardCPU(sLimbs[0], 0, N),
-    he128NttForwardCPU(sLimbs[1], 1, N),
-    he128NttForwardCPU(sLimbs[2], 2, N)
+    he128NttForwardCPU(sLimbs[0], 0, ringN),
+    he128NttForwardCPU(sLimbs[1], 1, ringN),
+    he128NttForwardCPU(sLimbs[2], 2, ringN)
   ];
   return Object.freeze({
     format: 'numerak-golden-he128-sk-v1',
-    profile: 'MODE2_SYMBOLIC_128',
-    N,
+    profile: ringN >= HE256_RING_N ? 'MODE2_SYMBOLIC_256' : 'MODE2_SYMBOLIC_128',
+    securityBits: ringN >= HE256_RING_N ? 256 : 128,
+    N: ringN,
     sSigned,
     sLimbs,
     sHat
   });
+}
+
+export function he256Keygen(opts = {}) {
+  return he128Keygen({ ...opts, N: opts.N ?? HE256_RING_N, securityBits: 256 });
 }
 
 function rns3EncryptRawPoly(sk128, mLimbs, { seed32 = null } = {}) {
@@ -1244,13 +1300,14 @@ export function he128ApplyGalois(ct, gsk) {
 
 function liftRns3To7Residues(limbs3) {
   const N = limbs3[0].length;
+  const primes7 = getRns7PrimesForN(N);
   const big = rns3ToCenteredBigInt(limbs3);
   const res7 = new Array(7);
   res7[0] = limbs3[0];
   res7[1] = limbs3[1];
   res7[2] = limbs3[2];
   for (let pi = 3; pi < 7; pi++) {
-    const qBig = BigInt(RNS7_GOLDEN_PRIMES[pi].q);
+    const qBig = BigInt(primes7[pi].q);
     const arr = new Uint32Array(N);
     for (let i = 0; i < N; i++) {
       const r = big[i] % qBig;
@@ -1262,7 +1319,7 @@ function liftRns3To7Residues(limbs3) {
 }
 
 function reconstruct7AndScaleBfv90(res7, N, tMod) {
-  const { M, MHalf, weights } = CRT7_M210;
+  const { M, MHalf, weights } = getCrt7TableForN(N);
   const tBig = BigInt(tMod);
   const twoQ90 = Q90_BIG << 1n;
   const q0B = BigInt(Q90_LIMBS[0]), q1B = BigInt(Q90_LIMBS[1]), q2B = BigInt(Q90_LIMBS[2]);
@@ -1291,12 +1348,13 @@ function reconstruct7AndScaleBfv90(res7, N, tMod) {
 }
 
 /**
- * CPU 128-bit PQ BFV Ciphertext-by-Ciphertext Multiplication over Q_90 (N = 4096)
- * using 7-prime Golden-split RNS exact tensor product + 10-digit base-1024 relinearization.
+ * CPU Post-Quantum BFV Ciphertext-by-Ciphertext Multiplication over Q_90 (N = 4096 or N = 8192)
+ * using 7-prime Golden-split RNS exact tensor product + RNS-6 or base-1024 relinearization.
  */
 export function he128MulCPU(ctA, ctB, rlk) {
   const N = ctA.N;
   const tMod = ctA.tMod;
+  const primes7 = getRns7PrimesForN(N);
   const aA7 = liftRns3To7Residues(ctA.a);
   const bA7 = liftRns3To7Residues(ctA.b);
   const aB7 = liftRns3To7Residues(ctB.a);
@@ -1307,7 +1365,7 @@ export function he128MulCPU(ctA, ctB, rlk) {
   const c2Res7 = new Array(7);
 
   for (let pi = 0; pi < 7; pi++) {
-    const q = RNS7_GOLDEN_PRIMES[pi].q;
+    const q = primes7[pi].q;
     const invQ = 1 / q;
     const haA = he128NttForwardCPU(aA7[pi], pi, N);
     const hbA = he128NttForwardCPU(bA7[pi], pi, N);
@@ -1455,15 +1513,17 @@ export function he128DirtyMul(ctA, ctB, rlk) {
 }
 
 // ============================================================================
-// 5. MODE 2B (128-BIT PQ): 4,096-LANE SIMD GOLDEN BOOLEAN LOGIC (F_40961)
+// 5. MODE 2B (128/256-BIT PQ): 4,096 / 8,192-LANE SIMD GOLDEN LOGIC (F_40961 / F_163841)
 // ============================================================================
 
 const SIMD128_CACHE = new Map();
 
-function getSimd40961Table(N = HE128_RING_N) {
-  if (SIMD128_CACHE.has(N)) return SIMD128_CACHE.get(N);
-  const t = HE128_SIMD_T;
-  const tbl = getNtt128Table(t, HE128_SIMD_T_PRIM_ROOT, N);
+function getSimd40961Table(N = HE128_RING_N, tOverride = null) {
+  const t = tOverride || getSimdPlainModForN(N);
+  const key = `${N}:${t}`;
+  if (SIMD128_CACHE.has(key)) return SIMD128_CACHE.get(key);
+  const primRoot = t === HE256_SIMD_T ? HE256_SIMD_T_PRIM_ROOT : HE128_SIMD_T_PRIM_ROOT;
+  const tbl = getNtt128Table(t, primRoot, N);
   const twoN = N << 1;
   const expToNttIdx = new Int32Array(twoN).fill(-1);
   for (let k = 0; k < N; k++) expToNttIdx[(1 + 2 * k) % twoN] = k;
@@ -1477,12 +1537,12 @@ function getSimd40961Table(N = HE128_RING_N) {
     p5 = (p5 * 5) % twoN;
   }
   const out = Object.freeze({ N, halfN, t, tbl, slotToNttIdx });
-  SIMD128_CACHE.set(N, out);
+  SIMD128_CACHE.set(key, out);
   return out;
 }
 
-function nttForward40961(poly, N = poly.length) {
-  const { t, tbl } = getSimd40961Table(N);
+function nttForward40961(poly, N = poly.length, tOverride = null) {
+  const { t, tbl } = getSimd40961Table(N, tOverride);
   const { invP, psiPows, bitRev, fwdTwiddles } = tbl;
   const a = new Uint32Array(N);
   for (let i = 0; i < N; i++) {
@@ -1506,8 +1566,8 @@ function nttForward40961(poly, N = poly.length) {
   return a;
 }
 
-function nttInverse40961(hatPoly, N = hatPoly.length) {
-  const { t, tbl } = getSimd40961Table(N);
+function nttInverse40961(hatPoly, N = hatPoly.length, tOverride = null) {
+  const { t, tbl } = getSimd40961Table(N, tOverride);
   const { invP, invPsiPows, invN, bitRev, invTwiddles } = tbl;
   const a = new Uint32Array(N);
   for (let i = 0; i < N; i++) a[bitRev[i]] = ((hatPoly[i] % t) + t) % t;
@@ -1531,29 +1591,34 @@ function nttInverse40961(hatPoly, N = hatPoly.length) {
   return a;
 }
 
-export function he128SimdEncode40961(slotVals, N = HE128_RING_N) {
-  const { t, slotToNttIdx } = getSimd40961Table(N);
+export function he128SimdEncode40961(slotVals, N = HE128_RING_N, tMod = null) {
+  const { t, slotToNttIdx } = getSimd40961Table(N, tMod);
   const hat = new Uint32Array(N);
   for (let s = 0; s < Math.min(N, slotVals.length); s++) {
     hat[slotToNttIdx[s]] = ((slotVals[s] % t) + t) % t;
   }
-  return nttInverse40961(hat, N);
+  return nttInverse40961(hat, N, t);
 }
 
-export function he128SimdDecode40961(poly, N = poly.length) {
-  const { slotToNttIdx } = getSimd40961Table(N);
-  const hat = nttForward40961(poly, N);
+export function he128SimdDecode40961(poly, N = poly.length, tMod = null) {
+  const { t, slotToNttIdx } = getSimd40961Table(N, tMod);
+  const hat = nttForward40961(poly, N, t);
   const slots = new Uint32Array(N);
   for (let s = 0; s < N; s++) slots[s] = hat[slotToNttIdx[s]];
   return slots;
 }
 
-export function he128SimdEncrypt(sk128, slotVals) {
-  return he128EncryptPoly(sk128, he128SimdEncode40961(slotVals, sk128.N), HE128_SIMD_T);
+export const heSimdEncode = he128SimdEncode40961;
+export const heSimdDecode = he128SimdDecode40961;
+
+export function he128SimdEncrypt(sk128, slotVals, tMod = null) {
+  const t = tMod || getSimdPlainModForN(sk128.N);
+  return he128EncryptPoly(sk128, he128SimdEncode40961(slotVals, sk128.N, t), t);
 }
 
 export function he128SimdDecrypt(sk128, ctSimd) {
-  return he128SimdDecode40961(he128DecryptPoly(sk128, ctSimd, HE128_SIMD_T), ctSimd.N);
+  const t = ctSimd.tMod || getSimdPlainModForN(ctSimd.N);
+  return he128SimdDecode40961(he128DecryptPoly(sk128, ctSimd, t), ctSimd.N, t);
 }
 
 export function he128EncryptK7Vector(sk128, k7Values) {
@@ -1628,9 +1693,9 @@ export async function he128ProjectK7ToKleene3(ctK7, rlk, mulFn = he128MulCPU) {
 }
 
 // ============================================================================
-// 6. WEBGPU L1-SRAM 4096-POINT 7-PRIME RADIX-4 SHOUP RNS NTT, FUSED BFV MUL/SQ,
+// 6. WEBGPU L1-SRAM 4096 / 8192-POINT 7-PRIME RADIX-4 SHOUP RNS NTT, FUSED BFV MUL/SQ,
 //    2-DISPATCH RNS-6 GALOIS, PLAIN-MUL & ZERO-COPY GPU ARENA (`GoldenRnsNttWebGPU`)
-//    (100% Pure-u32 WGSL — Strictly Zero Floats, 16 KiB L1-SRAM, Bit-Exact CPU Parity)
+//    (100% Pure-u32 WGSL — Strictly Zero Floats, 16-32 KiB L1-SRAM, Bit-Exact CPU Parity)
 // ============================================================================
 
 const WGSL_MOD_HELPERS = /* wgsl */ `
@@ -1656,9 +1721,10 @@ fn mul_shoup(v: u32, w: u32, ws: u32, q: u32) -> u32 {
   return select(r, r - q, r >= q);
 }
 
-// Branchless zero-division pure-u32 dynamic modular multiply valid for ALL 7 primes (c_red <= 884,735)
+// Branchless zero-division pure-u32 dynamic modular multiply valid for ALL N=4096 & N=8192 primes (c_red <= 1,130,495 < 2^21)
 fn mul_pow2_10(x: u32, q: u32, c_red: u32) -> u32 {
-  let s = ((x & 0xfffffu) << 10u) + ((x >> 20u) * c_red);
+  var s = ((x & 0xfffffu) << 10u) + ((x >> 20u) * c_red);
+  s = select(s, s - q, s >= q);
   return select(s, s - q, s >= q);
 }
 
@@ -1666,8 +1732,9 @@ fn mul_small10(c: u32, b: u32, q: u32, c_red: u32) -> u32 {
   var p0 = c * (b & 0xfffffu);
   p0 = select(p0, p0 - q, p0 >= q);
   let t = c * (b >> 20u);
-  let p1_raw = ((t & 0x3ffu) << 20u) + ((t >> 10u) * c_red);
-  let p1 = select(p1_raw, p1_raw - q, p1_raw >= q);
+  var p1 = ((t & 0x3ffu) << 20u) + ((t >> 10u) * c_red);
+  p1 = select(p1, p1 - q, p1 >= q);
+  p1 = select(p1, p1 - q, p1 >= q);
   return add_mod(p0, p1, q);
 }
 
@@ -1679,14 +1746,50 @@ fn mul_mod_q(a: u32, b: u32, q: u32, c_red: u32) -> u32 {
 }
 `;
 
-// Reusable inline WGSL snippet: 6-stage Radix-4 Shoup L1-SRAM 4096-point DIT NTT
-// (halves workgroupBarrier() syncs from 12 -> 6 and halves smem traffic vs Radix-2!).
-function emitRadix4Ntt4096LoopWGSL(twArrayExpr) {
+function ringWgslParams(N = HE128_RING_N) {
+  if (N < 1024 || (N & (N - 1)) !== 0) {
+    throw new RangeError(`WebGPU RNS-NTT requires power-of-2 N >= 1024, got N=${N}`);
+  }
+  const logN = Math.round(Math.log2(N));
+  return {
+    N,
+    logN,
+    revShift: 32 - logN,
+    nMask: N - 1,
+    twoN: N * 2,
+    twoNMask: N * 2 - 1,
+    elemsPerThread: N >>> 8,
+    qtrsPerThread: N >>> 10,
+    numRadix4Stages: logN >>> 1,
+    hasFinalRadix2: (logN & 1) === 1
+  };
+}
+
+// Reusable inline WGSL snippet: Radix-4 (+ final Radix-2 for odd log2 N, e.g. N=8192) Shoup L1-SRAM DIT NTT
+function emitRadix4Ntt4096LoopWGSL(twArrayExpr, N = HE128_RING_N) {
+  const { qtrsPerThread, numRadix4Stages, hasFinalRadix2 } = ringWgslParams(N);
+  const halfN = N >>> 1;
+  const finalRadix2 = hasFinalRadix2 ? /* wgsl */ `
+  // Final Radix-2 stage (len = ${N}, half = ${halfN}) for odd log2(N)
+  {
+    let half_n = ${halfN}u;
+    let tw_off = tbl_base + ${halfN - 1}u;
+    for (var k: u32 = 0u; k < ${halfN >>> 8}u; k = k + 1u) {
+      let j = lid + k * 256u;
+      let u = smem[j];
+      let tw = ${twArrayExpr}[tw_off + j];
+      let v = mul_shoup(smem[j + half_n], tw.x, tw.y, q);
+      smem[j] = add_mod(u, v, q);
+      smem[j + half_n] = sub_mod(u, v, q);
+    }
+    workgroupBarrier();
+  }` : '';
+
   return /* wgsl */ `
-  // Stage rs = 0 (qtr = 1, len = 4): w0 = 1, w1 = 1, w2 = J = tw[tbl_base + 2u] (only 1 mul per 4 elems!)
+  // Stage rs = 0 (qtr = 1, len = 4): w0 = 1, w1 = 1, w2 = J = tw[tbl_base + 2u] (only 1 mul per 4 elems)
   {
     let j_tw = ${twArrayExpr}[tbl_base + 2u];
-    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${qtrsPerThread}u; k = k + 1u) {
       let b_idx = lid + k * 256u;
       let i0 = b_idx << 2u;
       let x0 = smem[i0];
@@ -1705,15 +1808,15 @@ function emitRadix4Ntt4096LoopWGSL(twArrayExpr) {
     }
     workgroupBarrier();
   }
-  // Stages rs = 1..5 (qtr = 4, 16, 64, 256, 1024): 5 barriers total!
-  for (var rs: u32 = 1u; rs < 6u; rs = rs + 1u) {
+  // Stages rs = 1..${numRadix4Stages - 1}
+  for (var rs: u32 = 1u; rs < ${numRadix4Stages}u; rs = rs + 1u) {
     let s0 = rs << 1u;
     let qtr = 1u << s0;
     let qmask = qtr - 1u;
     let len4 = qtr << 2u;
     let off0 = tbl_base + qmask;
     let off1 = tbl_base + (qtr << 1u) - 1u;
-    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${qtrsPerThread}u; k = k + 1u) {
       let b_idx = lid + k * 256u;
       let blk = b_idx >> s0;
       let j = b_idx & qmask;
@@ -1740,13 +1843,14 @@ function emitRadix4Ntt4096LoopWGSL(twArrayExpr) {
       smem[i3] = sub_mod(a1, p1, q);
     }
     workgroupBarrier();
-  }
+  }${finalRadix2}
 `;
 }
 
-function buildRns7Ntt4096WGSL() {
+function buildRns7Ntt4096WGSL(N = HE128_RING_N) {
+  const { revShift, elemsPerThread } = ringWgslParams(N);
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>; // Exact 16 KiB workgroup L1-SRAM
+var<workgroup> smem: array<u32, ${N}>; // Workgroup L1-SRAM (16 KiB @ N=4096, 32 KiB @ N=8192)
 
 struct NttUniforms {
   num_polys: u32,
@@ -1781,30 +1885,30 @@ fn main(
   let local_p = wg % uni.num_primes;
   let p_idx = uni.prime_offset + local_p;
   let q = prime_meta[p_idx].x;
-  let data_base = wg * 4096u;
-  let tbl_base = p_idx * 4096u;
+  let data_base = wg * ${N}u;
+  let tbl_base = p_idx * ${N}u;
 
   if (uni.is_inverse == 0u) {
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let ps = psi_shoup[tbl_base + i];
-      smem[reverseBits(i) >> 20u] = mul_shoup(in_polys[data_base + i], ps.x, ps.y, q);
+      smem[reverseBits(i) >> ${revShift}u] = mul_shoup(in_polys[data_base + i], ps.x, ps.y, q);
     }
     workgroupBarrier();
-    ${emitRadix4Ntt4096LoopWGSL('fwd_tw')}
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    ${emitRadix4Ntt4096LoopWGSL('fwd_tw', N)}
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       out_polys[data_base + i] = smem[i];
     }
   } else {
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
-      smem[reverseBits(i) >> 20u] = in_polys[data_base + i];
+      smem[reverseBits(i) >> ${revShift}u] = in_polys[data_base + i];
     }
     workgroupBarrier();
-    ${emitRadix4Ntt4096LoopWGSL('inv_tw')}
-    // Pre-merged (inv_n * inv_psi) untwist: 1 single Shoup mul per element!
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    ${emitRadix4Ntt4096LoopWGSL('inv_tw', N)}
+    // Pre-merged (inv_n * inv_psi) untwist: 1 single Shoup mul per element
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let ips = inv_psi_scaled_shoup[tbl_base + i];
       out_polys[data_base + i] = mul_shoup(smem[i], ips.x, ips.y, q);
@@ -1814,11 +1918,11 @@ fn main(
 `;
 }
 
-// Opt #8 Fusion A: Fused 3->7 Garner Base Extension + 4096-pt Radix-4 Shoup Forward NTT!
-// Eliminates `in7` global VRAM buffer and 1 full compute pass over 4*B*7*4096 u32s.
-function buildRns3To7FusedFwdNtt4096WGSL() {
+// Opt #8 Fusion A: Fused 3->7 Garner Base Extension + N-pt Radix-4 Shoup Forward NTT
+function buildRns3To7FusedFwdNtt4096WGSL(N = HE128_RING_N) {
+  const { revShift, elemsPerThread } = ringWgslParams(N);
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>;
+var<workgroup> smem: array<u32, ${N}>;
 
 struct FusedExtUniforms {
   num_polys: u32,
@@ -1851,15 +1955,15 @@ fn main(
   let poly_idx = wg / 7u;
   let p_idx = wg % 7u;
   let q = prime_meta[p_idx].x;
-  let tbl_base = p_idx * 4096u;
-  let in_base = poly_idx * 3u * 4096u;
+  let tbl_base = p_idx * ${N}u;
+  let in_base = poly_idx * 3u * ${N}u;
 
   if (p_idx < 3u) {
-    let limb_off = in_base + p_idx * 4096u;
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    let limb_off = in_base + p_idx * ${N}u;
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let ps = psi_shoup[tbl_base + i];
-      smem[reverseBits(i) >> 20u] = mul_shoup(in3[limb_off + i], ps.x, ps.y, q);
+      smem[reverseBits(i) >> ${revShift}u] = mul_shoup(in3[limb_off + i], ps.x, ps.y, q);
     }
   } else {
     let q1 = prime_meta[1].x;
@@ -1872,11 +1976,11 @@ fn main(
     let q01_mp = gc[63u + p_idx];
     let q90_mp = gc[56u + p_idx].x;
 
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let r0 = in3[in_base + i];
-      let r1 = in3[in_base + 4096u + i];
-      let r2 = in3[in_base + 8192u + i];
+      let r1 = in3[in_base + ${N}u + i];
+      let r2 = in3[in_base + ${2 * N}u + i];
 
       let v0 = r0;
       let v0_m1 = select(v0, v0 - q1, v0 >= q1);
@@ -1895,15 +1999,15 @@ fn main(
       up = add_mod(up, mul_shoup(v2p, q01_mp.x, q01_mp.y, q), q);
       let val = select(up, sub_mod(up, q90_mp, q), is_neg);
       let ps = psi_shoup[tbl_base + i];
-      smem[reverseBits(i) >> 20u] = mul_shoup(val, ps.x, ps.y, q);
+      smem[reverseBits(i) >> ${revShift}u] = mul_shoup(val, ps.x, ps.y, q);
     }
   }
   workgroupBarrier();
 
-  ${emitRadix4Ntt4096LoopWGSL('fwd_tw')}
+  ${emitRadix4Ntt4096LoopWGSL('fwd_tw', N)}
 
-  let out_base = wg * 4096u;
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  let out_base = wg * ${N}u;
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
     hat_out7[out_base + i] = smem[i];
   }
@@ -1911,12 +2015,13 @@ fn main(
 `;
 }
 
-function buildRns7BfvTensorPointwiseWGSL() {
+function buildRns7BfvTensorPointwiseWGSL(N = HE128_RING_N) {
+  const { logN, nMask } = ringWgslParams(N);
   return /* wgsl */ `
 struct TensorUniforms {
   num_pairs: u32,
   num_primes: u32,
-  is_square: u32, // 0 = ctA * ctB (stride 4 polys/pair), 1 = ctA^2 (stride 2 polys/pair!)
+  is_square: u32, // 0 = ctA * ctB (stride 4 polys/pair), 1 = ctA^2 (stride 2 polys/pair)
   _p1: u32,
 };
 
@@ -1930,26 +2035,26 @@ ${WGSL_MOD_HELPERS}
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  let total_elems = uni.num_pairs * uni.num_primes * 4096u;
+  let total_elems = uni.num_pairs * uni.num_primes * ${N}u;
   if (idx >= total_elems) {
     return;
   }
 
-  let coeff = idx & 4095u;
-  let pp = idx >> 12u;
+  let coeff = idx & ${nMask}u;
+  let pp = idx >> ${logN}u;
   let pair_idx = pp / uni.num_primes;
   let p_idx = pp % uni.num_primes;
   let p_info = prime_meta[p_idx];
   let q = p_info.x;
   let c_red = p_info.y;
 
-  let stride_p = uni.num_primes * 4096u;
+  let stride_p = uni.num_primes * ${N}u;
   var c0: u32;
   var c1: u32;
   var c2: u32;
 
   if (uni.is_square == 0u) {
-    let in_base = pair_idx * 4u * stride_p + p_idx * 4096u + coeff;
+    let in_base = pair_idx * 4u * stride_p + p_idx * ${N}u + coeff;
     let aA = hat_in[in_base];
     let bA = hat_in[in_base + stride_p];
     let aB = hat_in[in_base + 2u * stride_p];
@@ -1958,7 +2063,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     c1 = add_mod(mul_mod_q(aA, bB, q, c_red), mul_mod_q(bA, aB, q, c_red), q);
     c2 = mul_mod_q(aA, aB, q, c_red);
   } else {
-    let in_base = pair_idx * 2u * stride_p + p_idx * 4096u + coeff;
+    let in_base = pair_idx * 2u * stride_p + p_idx * ${N}u + coeff;
     let aA = hat_in[in_base];
     let bA = hat_in[in_base + stride_p];
     c0 = mul_mod_q(bA, bA, q, c_red);
@@ -1967,7 +2072,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     c2 = mul_mod_q(aA, aA, q, c_red);
   }
 
-  let out_base = pair_idx * 3u * stride_p + p_idx * 4096u + coeff;
+  let out_base = pair_idx * 3u * stride_p + p_idx * ${N}u + coeff;
   hat_out[out_base] = c0;
   hat_out[out_base + stride_p] = c1;
   hat_out[out_base + 2u * stride_p] = c2;
@@ -1975,8 +2080,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
-function buildGarnerConstU32() {
-  const qs = RNS7_GOLDEN_PRIMES.map((p) => p.q);
+function buildGarnerConstU32(N = HE128_RING_N) {
+  const qs = getRns7PrimesForN(N).map((p) => p.q);
   const qBigs = qs.map((q) => BigInt(q));
   const out = new Uint32Array(96 * 2);
   const setG = (idx, val, modQ) => {
@@ -2012,7 +2117,7 @@ function buildGarnerConstU32() {
     setG(73 + l, Number(tmp % qBigs[l]), 0);
     tmp /= qBigs[l];
   }
-  tmp = CRT7_M210.MHalf;
+  tmp = getCrt7TableForN(N).MHalf;
   for (let k = 0; k < 7; k++) {
     setG(76 + k, Number(tmp % qBigs[k]), 0);
     tmp /= qBigs[k];
@@ -2020,11 +2125,9 @@ function buildGarnerConstU32() {
   return out;
 }
 
-function buildRns7GarnerScaleAndSplit6WGSL() {
-  // Opt #15 (ported from b29a75e/d15ccd5 Zero-Spill Scalar-GPR Budgeting):
-  // Fully codegen-unrolled scalar-register 7-prime Garner reconstruction + 3-limb streaming output!
-  // Eliminates `var v: array<u32, 7>`, `var out_l: array<u32, 3>`, and ALL runtime array indexing =>
-  // 0% Metal thread-local stack spill and < 40 GPRs for maximal dual-workgroup occupancy!
+function buildRns7GarnerScaleAndSplit6WGSL(N = HE128_RING_N) {
+  const { logN, nMask } = ringWgslParams(N);
+  // Opt #15: Fully codegen-unrolled scalar-register 7-prime Garner reconstruction + 3-limb streaming output
   const garnerLines = [
     '  let q0 = prime_meta[0].x; let c0 = prime_meta[0].y;',
     '  let q1 = prime_meta[1].x; let c1 = prime_meta[1].y;',
@@ -2035,7 +2138,7 @@ function buildRns7GarnerScaleAndSplit6WGSL() {
     garnerLines.push(`  var v${k}: u32;`);
     garnerLines.push(`  {`);
     garnerLines.push(`    let qk = prime_meta[${k}u].x;`);
-    garnerLines.push(`    let rk = in7[in_base + ${k * 4096}u];`);
+    garnerLines.push(`    let rk = in7[in_base + ${k * N}u];`);
     garnerLines.push(`    var acc = select(v${k - 1}, v${k - 1} - qk, v${k - 1} >= qk);`);
     for (let j = k - 2; j >= 0; j--) {
       garnerLines.push(
@@ -2055,7 +2158,7 @@ function buildRns7GarnerScaleAndSplit6WGSL() {
     );
   }
 
-  // Streaming per-limb K reconstruction + direct write to c01_out or 6-digit rel_digits_out (no out_l array!)
+  // Streaming per-limb K reconstruction + direct write to c01_out or 6-digit rel_digits_out
   const outLines = [];
   for (let l = 0; l < 3; l++) {
     outLines.push(`  {`);
@@ -2068,20 +2171,20 @@ function buildRns7GarnerScaleAndSplit6WGSL() {
     outLines.push(`    km = select(km, sub_mod(km, gc[${70 + l}u].x, ql), is_neg);`);
     outLines.push(`    let val = add_mod(mul_shoup(km, uni.t_mod, ts_l, ql), rho, ql);`);
     outLines.push(`    if (comp < 2u) {`);
-    outLines.push(`      c01_out[(pair_idx * 2u + comp) * 3u * 4096u + ${l * 4096}u + coeff] = val;`);
+    outLines.push(`      c01_out[(pair_idx * 2u + comp) * 3u * ${N}u + ${l * N}u + coeff] = val;`);
     outLines.push(`    } else {`);
     outLines.push(`      let s_l: i32 = select(i32(val), i32(val) - i32(ql), val > (ql >> 1u));`);
     outLines.push(`      let u_lo: i32 = s_l & 32767;`);
     outLines.push(`      let d_lo: i32 = select(u_lo, u_lo - 32768, u_lo >= 16384);`);
     outLines.push(`      let d_hi: i32 = (s_l - d_lo) >> 15u;`);
-    outLines.push(`      let base_lo = (pair_idx * 6u + ${l * 2}u) * 3u * 4096u + coeff;`);
-    outLines.push(`      let base_hi = (pair_idx * 6u + ${l * 2 + 1}u) * 3u * 4096u + coeff;`);
+    outLines.push(`      let base_lo = (pair_idx * 6u + ${l * 2}u) * 3u * ${N}u + coeff;`);
+    outLines.push(`      let base_hi = (pair_idx * 6u + ${l * 2 + 1}u) * 3u * ${N}u + coeff;`);
     for (let m = 0; m < 3; m++) {
       outLines.push(
-        `      rel_digits_out[base_lo + ${m * 4096}u] = u32(select(d_lo, i32(q${m}) + d_lo, d_lo < 0));`
+        `      rel_digits_out[base_lo + ${m * N}u] = u32(select(d_lo, i32(q${m}) + d_lo, d_lo < 0));`
       );
       outLines.push(
-        `      rel_digits_out[base_hi + ${m * 4096}u] = u32(select(d_hi, i32(q${m}) + d_hi, d_hi < 0));`
+        `      rel_digits_out[base_hi + ${m * N}u] = u32(select(d_hi, i32(q${m}) + d_hi, d_hi < 0));`
       );
     }
     outLines.push(`    }`);
@@ -2163,14 +2266,14 @@ fn div64_by_q30(val: vec2<u32>, q: u32, c_red: u32) -> u32 {
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
   let total_polys = uni.num_pairs * 3u;
-  if (idx >= total_polys * 4096u) {
+  if (idx >= total_polys * ${N}u) {
     return;
   }
-  let poly_idx = idx >> 12u;
-  let coeff = idx & 4095u;
+  let poly_idx = idx >> ${logN}u;
+  let coeff = idx & ${nMask}u;
   let pair_idx = poly_idx / 3u;
   let comp = poly_idx % 3u;
-  let in_base = poly_idx * 7u * 4096u + coeff;
+  let in_base = poly_idx * 7u * ${N}u + coeff;
 
 ${garnerLines.join('\n')}
 ${cmpLines.join('\n')}
@@ -2187,10 +2290,11 @@ ${outLines.join('\n')}
 }
 
 // Opt #8 Fusion B + Opt #12B L2-Grouped Key-Locality Ordering:
-// Fused RNS-6 RLK Shoup Dot-Product + 4096-pt Radix-4 Inverse NTT + Final Add (c1+sumA, c0+sumB)!
-function buildRns6RelinDotInvNttAddWGSL() {
+// Fused RNS-6 RLK Shoup Dot-Product + N-pt Radix-4 Inverse NTT + Final Add (c1+sumA, c0+sumB)
+function buildRns6RelinDotInvNttAddWGSL(N = HE128_RING_N) {
+  const { revShift, elemsPerThread } = ringWgslParams(N);
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>;
+var<workgroup> smem: array<u32, ${N}>;
 
 struct RelinFusedUniforms {
   num_pairs: u32,
@@ -2204,7 +2308,7 @@ struct RelinFusedUniforms {
 @group(0) @binding(2) var<storage, read> inv_psi_scaled_shoup: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read> inv_tw: array<vec2<u32>>;
 @group(0) @binding(4) var<storage, read> digits_hat: array<u32>;
-@group(0) @binding(5) var<storage, read> rlk_ab_shoup: array<vec2<u32>>; // [ab * 6 * 3 * 4096 + (d*3+l)*4096 + i]
+@group(0) @binding(5) var<storage, read> rlk_ab_shoup: array<vec2<u32>>;
 @group(0) @binding(6) var<storage, read> c01_in: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ct_out: array<u32>;
 
@@ -2221,36 +2325,32 @@ fn main(
     return;
   }
   let lid = lid_v.x;
-  // Opt #12B (L2-Grouped Key Locality): group all batch pairs sharing the same 192 KiB (ab, l) key slice!
   let rem = wg / uni.num_pairs;
   let pair_idx = wg % uni.num_pairs;
   let ab = rem / 3u;   // 0 = outA (rlkA + c1), 1 = outB (rlkB + c0)
   let l = rem % 3u;
   let q = prime_meta[l].x;
-  let tbl_base = l * 4096u;
-  let rlk_ab_off = ab * 18u * 4096u;
-  let dig_pair_off = pair_idx * 18u * 4096u + l * 4096u;
+  let tbl_base = l * ${N}u;
+  let rlk_ab_off = ab * 18u * ${N}u;
+  let dig_pair_off = pair_idx * 18u * ${N}u + l * ${N}u;
 
-  // 1. Fused 6-digit Shoup dot-product straight into bit-reversed L1 SRAM!
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
     var acc = 0u;
     for (var d: u32 = 0u; d < 6u; d = d + 1u) {
-      let dh = digits_hat[dig_pair_off + d * 3u * 4096u + i];
-      let kv = rlk_ab_shoup[rlk_ab_off + (d * 3u + l) * 4096u + i];
+      let dh = digits_hat[dig_pair_off + d * 3u * ${N}u + i];
+      let kv = rlk_ab_shoup[rlk_ab_off + (d * 3u + l) * ${N}u + i];
       acc = add_mod(acc, mul_shoup(dh, kv.x, kv.y, q), q);
     }
-    smem[reverseBits(i) >> 20u] = acc;
+    smem[reverseBits(i) >> ${revShift}u] = acc;
   }
   workgroupBarrier();
 
-  // 2. All 6 Radix-4 Shoup inverse NTT stages in 16 KiB L1 SRAM
-  ${emitRadix4Ntt4096LoopWGSL('inv_tw')}
+  ${emitRadix4Ntt4096LoopWGSL('inv_tw', N)}
 
-  // 3. Merged untwist (inv_n * inv_psi) + add c1 (when ab=0) / c0 (when ab=1) directly to ct_out!
-  let c01_base = (pair_idx * 2u + (1u - ab)) * 3u * 4096u + l * 4096u;
-  let out_base = (pair_idx * 2u + ab) * 3u * 4096u + l * 4096u;
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  let c01_base = (pair_idx * 2u + (1u - ab)) * 3u * ${N}u + l * ${N}u;
+  let out_base = (pair_idx * 2u + ab) * 3u * ${N}u + l * ${N}u;
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
     let ips = inv_psi_scaled_shoup[tbl_base + i];
     let sum_v = mul_shoup(smem[i], ips.x, ips.y, q);
@@ -2260,14 +2360,15 @@ fn main(
 `;
 }
 
-// Opt #9 Dispatch 1: Fused Negacyclic Galois Pull-Permutation + 6-Digit 15-Bit Split + Radix-4 Shoup Fwd NTT!
-function buildRns3GaloisSplitFwdNttWGSL() {
+// Opt #9 Dispatch 1: Fused Negacyclic Galois Pull-Permutation + 6-Digit 15-Bit Split + Radix-4 Shoup Fwd NTT
+function buildRns3GaloisSplitFwdNttWGSL(N = HE128_RING_N) {
+  const { revShift, nMask, twoNMask, elemsPerThread } = ringWgslParams(N);
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>;
+var<workgroup> smem: array<u32, ${N}>;
 
 struct GaloisUniforms {
   num_cts: u32,
-  g_inv: u32, // g^-1 mod 8192 (exact odd inverse)
+  g_inv: u32, // g^-1 mod 2N (exact odd inverse)
   _p0: u32,
   _p1: u32,
 };
@@ -2302,15 +2403,15 @@ fn main(
   let q = prime_meta[l].x;
   let q_src = prime_meta[src_limb].x;
   let half_q_src = q_src >> 1u;
-  let tbl_base = l * 4096u;
-  let ct_a_base = (ct_idx * 2u) * 3u * 4096u + src_limb * 4096u;
+  let tbl_base = l * ${N}u;
+  let ct_a_base = (ct_idx * 2u) * 3u * ${N}u + src_limb * ${N}u;
 
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
-    let raw = (i * uni.g_inv) & 8191u;
-    let src_i = raw & 4095u;
+    let raw = (i * uni.g_inv) & ${twoNMask}u;
+    let src_i = raw & ${nMask}u;
     let v_raw = ct_in[ct_a_base + src_i];
-    let v_rot = select(v_raw, select(0u, q_src - v_raw, v_raw != 0u), raw >= 4096u);
+    let v_rot = select(v_raw, select(0u, q_src - v_raw, v_raw != 0u), raw >= ${N}u);
 
     let s_val: i32 = select(i32(v_rot), i32(v_rot) - i32(q_src), v_rot > half_q_src);
     let u_lo: i32 = s_val & 32767;
@@ -2319,14 +2420,14 @@ fn main(
     let d_mod = u32(select(dig, i32(q) + dig, dig < 0));
 
     let ps = psi_shoup[tbl_base + i];
-    smem[reverseBits(i) >> 20u] = mul_shoup(d_mod, ps.x, ps.y, q);
+    smem[reverseBits(i) >> ${revShift}u] = mul_shoup(d_mod, ps.x, ps.y, q);
   }
   workgroupBarrier();
 
-  ${emitRadix4Ntt4096LoopWGSL('fwd_tw')}
+  ${emitRadix4Ntt4096LoopWGSL('fwd_tw', N)}
 
-  let out_base = wg * 4096u;
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  let out_base = wg * ${N}u;
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
     digits_hat_out[out_base + i] = smem[i];
   }
@@ -2335,10 +2436,11 @@ fn main(
 }
 
 // Opt #9 Dispatch 2 + Opt #12B L2-Grouped Key Locality:
-// Fused 6-Digit GSK Shoup Dot-Product + Radix-4 Inverse NTT + (-sumA, sigma_g(b) - sumB)!
-function buildRns3GaloisDotInvNttSubWGSL() {
+// Fused 6-Digit GSK Shoup Dot-Product + Radix-4 Inverse NTT + (-sumA, sigma_g(b) - sumB)
+function buildRns3GaloisDotInvNttSubWGSL(N = HE128_RING_N) {
+  const { revShift, nMask, twoNMask, elemsPerThread } = ringWgslParams(N);
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>;
+var<workgroup> smem: array<u32, ${N}>;
 
 struct GaloisUniforms {
   num_cts: u32,
@@ -2369,48 +2471,47 @@ fn main(
     return;
   }
   let lid = lid_v.x;
-  // Opt #12B (L2-Grouped Key Locality): group all cts sharing the same 192 KiB (ab, l) GSK slice!
   let rem = wg / uni.num_cts;
   let ct_idx = wg % uni.num_cts;
   let ab = rem / 3u; // 0 = outA (-sumA), 1 = outB (sigma_g(b) - sumB)
   let l = rem % 3u;
   let q = prime_meta[l].x;
-  let tbl_base = l * 4096u;
-  let gsk_ab_off = ab * 18u * 4096u;
-  let dig_off = ct_idx * 18u * 4096u + l * 4096u;
+  let tbl_base = l * ${N}u;
+  let gsk_ab_off = ab * 18u * ${N}u;
+  let dig_off = ct_idx * 18u * ${N}u + l * ${N}u;
 
-  for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+  for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
     let i = lid + k * 256u;
     var acc = 0u;
     for (var d: u32 = 0u; d < 6u; d = d + 1u) {
-      let dh = digits_hat[dig_off + d * 3u * 4096u + i];
-      let kv = gsk_ab_shoup[gsk_ab_off + (d * 3u + l) * 4096u + i];
+      let dh = digits_hat[dig_off + d * 3u * ${N}u + i];
+      let kv = gsk_ab_shoup[gsk_ab_off + (d * 3u + l) * ${N}u + i];
       acc = add_mod(acc, mul_shoup(dh, kv.x, kv.y, q), q);
     }
-    smem[reverseBits(i) >> 20u] = acc;
+    smem[reverseBits(i) >> ${revShift}u] = acc;
   }
   workgroupBarrier();
 
-  ${emitRadix4Ntt4096LoopWGSL('inv_tw')}
+  ${emitRadix4Ntt4096LoopWGSL('inv_tw', N)}
 
-  let out_base = (ct_idx * 2u + ab) * 3u * 4096u + l * 4096u;
+  let out_base = (ct_idx * 2u + ab) * 3u * ${N}u + l * ${N}u;
   if (ab == 0u) {
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let ips = inv_psi_scaled_shoup[tbl_base + i];
       let sum_v = mul_shoup(smem[i], ips.x, ips.y, q);
       ct_out[out_base + i] = select(0u, q - sum_v, sum_v != 0u);
     }
   } else {
-    let b_in_base = (ct_idx * 2u + 1u) * 3u * 4096u + l * 4096u;
-    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+    let b_in_base = (ct_idx * 2u + 1u) * 3u * ${N}u + l * ${N}u;
+    for (var k: u32 = 0u; k < ${elemsPerThread}u; k = k + 1u) {
       let i = lid + k * 256u;
       let ips = inv_psi_scaled_shoup[tbl_base + i];
       let sum_v = mul_shoup(smem[i], ips.x, ips.y, q);
-      let raw = (i * uni.g_inv) & 8191u;
-      let src_i = raw & 4095u;
+      let raw = (i * uni.g_inv) & ${twoNMask}u;
+      let src_i = raw & ${nMask}u;
       let vb = ct_in[b_in_base + src_i];
-      let b_rot = select(vb, select(0u, q - vb, vb != 0u), raw >= 4096u);
+      let b_rot = select(vb, select(0u, q - vb, vb != 0u), raw >= ${N}u);
       ct_out[out_base + i] = sub_mod(b_rot, sum_v, q);
     }
   }
@@ -2418,8 +2519,9 @@ fn main(
 `;
 }
 
-// Opt #10A: 3-Limb Pointwise Ciphertext-by-Plaintext Multiply (zero relin, zero 7-prime lift!)
-function buildRns3PlainMulPointwiseWGSL() {
+// Opt #10A: 3-Limb Pointwise Ciphertext-by-Plaintext Multiply (zero relin, zero 7-prime lift)
+function buildRns3PlainMulPointwiseWGSL(N = HE128_RING_N) {
+  const { logN, nMask } = ringWgslParams(N);
   return /* wgsl */ `
 struct PlainMulUniforms {
   num_cts: u32,
@@ -2430,8 +2532,8 @@ struct PlainMulUniforms {
 
 @group(0) @binding(0) var<uniform> uni: PlainMulUniforms;
 @group(0) @binding(1) var<storage, read> prime_meta: array<vec4<u32>, 7>;
-@group(0) @binding(2) var<storage, read> ct_hat: array<u32>;    // [B * 2 * 3 * 4096]
-@group(0) @binding(3) var<storage, read> plain_hat: array<u32>; // [B * 3 * 4096]
+@group(0) @binding(2) var<storage, read> ct_hat: array<u32>;
+@group(0) @binding(3) var<storage, read> plain_hat: array<u32>;
 @group(0) @binding(4) var<storage, read_write> out_hat: array<u32>;
 
 ${WGSL_MOD_HELPERS}
@@ -2439,12 +2541,12 @@ ${WGSL_MOD_HELPERS}
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  let total = uni.num_cts * 3u * 4096u;
+  let total = uni.num_cts * 3u * ${N}u;
   if (idx >= total) {
     return;
   }
-  let coeff = idx & 4095u;
-  let bl = idx >> 12u;
+  let coeff = idx & ${nMask}u;
+  let bl = idx >> ${logN}u;
   let b = bl / 3u;
   let l = bl % 3u;
   let p_info = prime_meta[l];
@@ -2452,8 +2554,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c_red = p_info.y;
 
   let ph = plain_hat[idx];
-  let a_off = (b * 2u * 3u + l) * 4096u + coeff;
-  let b_off = ((b * 2u + 1u) * 3u + l) * 4096u + coeff;
+  let a_off = (b * 2u * 3u + l) * ${N}u + coeff;
+  let b_off = ((b * 2u + 1u) * 3u + l) * ${N}u + coeff;
   out_hat[a_off] = mul_mod_q(ct_hat[a_off], ph, q, c_red);
   out_hat[b_off] = mul_mod_q(ct_hat[b_off], ph, q, c_red);
 }
@@ -2461,42 +2563,42 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Opt #10B: Batched GPU-Resident Arena Linear Ops (op: 0=add, 1=sub, 2=neg, 3=addConst, 4=subFromConst, 5=mulScalar, 6=addPlainPoly, 7=copy)
-// Dispatched as (48, numOps, 1): executes 1..256 independent linear ops in a SINGLE compute dispatch!
-function buildRns3ArenaLinearWGSL() {
+function buildRns3ArenaLinearWGSL(N = HE128_RING_N) {
+  const { logN, nMask } = ringWgslParams(N);
   return /* wgsl */ `
 struct ArenaLinOp {
   op: u32,
   dst_slot: u32,
   src_a_slot: u32,
   src_b_slot: u32,
-  s0: u32, // per-limb scalar / scaled constant limb 0
-  s1: u32, // limb 1
-  s2: u32, // limb 2
-  plain_idx: u32, // index into plain3 for op == 6
+  s0: u32,
+  s1: u32,
+  s2: u32,
+  plain_idx: u32,
 };
 
 @group(0) @binding(0) var<storage, read> ops: array<ArenaLinOp>;
 @group(0) @binding(1) var<storage, read> prime_meta: array<vec4<u32>, 7>;
 @group(0) @binding(2) var<storage, read_write> arena: array<u32>;
-@group(0) @binding(3) var<storage, read> plain3: array<u32>; // [P * 3 * 4096] scaled plain limbs
+@group(0) @binding(3) var<storage, read> plain3: array<u32>;
 
 ${WGSL_MOD_HELPERS}
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  if (idx >= 3u * 4096u) {
+  if (idx >= 3u * ${N}u) {
     return;
   }
   let u = ops[gid.y];
-  let l = idx >> 12u;
-  let coeff = idx & 4095u;
+  let l = idx >> ${logN}u;
+  let coeff = idx & ${nMask}u;
   let p_info = prime_meta[l];
   let q = p_info.x;
   let c_red = p_info.y;
-  let ct_stride = 6u * 4096u;
-  let poly_stride = 3u * 4096u;
-  let lc = l * 4096u + coeff;
+  let ct_stride = 6u * ${N}u;
+  let poly_stride = 3u * ${N}u;
+  let lc = l * ${N}u + coeff;
 
   let a_off = u.src_a_slot * ct_stride + lc;
   let b_off = u.src_b_slot * ct_stride + lc;
@@ -2537,7 +2639,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
-function buildRns3K7CircuitWGSL() {
+function buildRns3K7CircuitWGSL(N = HE128_RING_N) {
+  const { logN, nMask } = ringWgslParams(N);
   return /* wgsl */ `
 struct K7Uniforms {
   delta0: u32,
@@ -2564,15 +2667,15 @@ fn sub_mod(a: u32, b: u32, q: u32) -> u32 {
 @compute @workgroup_size(256)
 fn k7_mid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  if (idx >= 3u * 4096u) {
+  if (idx >= 3u * ${N}u) {
     return;
   }
-  let l = idx >> 12u;
-  let coeff = idx & 4095u;
+  let l = idx >> ${logN}u;
+  let coeff = idx & ${nMask}u;
   let q = prime_meta[l].x;
-  let ct_stride = 6u * 4096u;
-  let poly_stride = 3u * 4096u;
-  let lc = l * 4096u + coeff;
+  let ct_stride = 6u * ${N}u;
+  let poly_stride = 3u * ${N}u;
+  let lc = l * ${N}u + coeff;
   let delta_l = select(select(uni.delta2, uni.delta1, l == 1u), uni.delta0, l == 0u);
 
   for (var ab: u32 = 0u; ab < 2u; ab = ab + 1u) {
@@ -2604,15 +2707,15 @@ fn k7_mid(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(256)
 fn k7_final(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  if (idx >= 3u * 4096u) {
+  if (idx >= 3u * ${N}u) {
     return;
   }
-  let l = idx >> 12u;
-  let coeff = idx & 4095u;
+  let l = idx >> ${logN}u;
+  let coeff = idx & ${nMask}u;
   let q = prime_meta[l].x;
-  let ct_stride = 6u * 4096u;
-  let poly_stride = 3u * 4096u;
-  let lc = l * 4096u + coeff;
+  let ct_stride = 6u * ${N}u;
+  let poly_stride = 3u * ${N}u;
+  let lc = l * ${N}u + coeff;
 
   for (var ab: u32 = 0u; ab < 2u; ab = ab + 1u) {
     let ab_off = ab * poly_stride + lc;
@@ -2627,57 +2730,69 @@ fn k7_final(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
-// Opt #13B (ported from 5fd3a66 Zero-Readback On-GPU VRAM Builder + b29a75e Scalar-GPR Unroll):
-// Generates an entire bundle of 6-digit RNS-6 RLK & GSK keys (pure-Golden ARX-512 uniform aHat +
-// cross-limb shared hardware-popcount CBD_20 noise + Radix-4 Shoup30 NTT + pure-u32 Shoup30 precomp)
-// directly into GPU VRAM in ONE Metal dispatch with ZERO host readback and ZERO CPU NTTs!
-function buildGpuGenKeyRns6_4096WGSL() {
+// Opt #13B: Zero-Readback On-GPU VRAM RNS-6 Keygen (parameterized for N=4096 and N=8192)
+function buildGpuGenKeyRns6_4096WGSL(N = HE128_RING_N) {
+  const { revShift, nMask, twoNMask, elemsPerThread } = ringWgslParams(N);
+  const numEBlks = elemsPerThread >>> 3;
+  const numABlks = elemsPerThread >>> 4;
+
   let preNttUnrolled = '';
-  for (let k = 0; k < 16; k++) {
-    const blk = k < 8 ? 'e_blk0' : 'e_blk1';
-    const wPos = (k & 7) * 2;
-    const wNeg = wPos + 1;
+  for (let b = 0; b < numEBlks; b++) {
     preNttUnrolled += `  {\n`;
-    preNttUnrolled += `    let i = lid + ${k * 256}u;\n`;
-    preNttUnrolled += `    let e_s = i32(countOneBits(${blk}[${wPos}u] & 0xfffffu)) - i32(countOneBits(${blk}[${wNeg}u] & 0xfffffu));\n`;
-    preNttUnrolled += `    var coeff_v = u32(select(e_s, i32(q) + e_s, e_s < 0));\n`;
-    preNttUnrolled += `    if (is_gsk && l == target_limb) {\n`;
-    preNttUnrolled += `      let raw = (i * g_inv) & 8191u;\n`;
-    preNttUnrolled += `      let src_i = raw & 4095u;\n`;
-    preNttUnrolled += `      let vs = s_limbs[tbl_base + src_i];\n`;
-    preNttUnrolled += `      let s_rot = select(vs, select(0u, q - vs, vs != 0u), raw >= 4096u);\n`;
-    preNttUnrolled += `      let m_c = select(s_rot, mul_pow2_15(s_rot, q, c_red), is_hi != 0u);\n`;
-    preNttUnrolled += `      coeff_v = add_mod(coeff_v, m_c, q);\n`;
-    preNttUnrolled += `    }\n`;
-    preNttUnrolled += `    let ps = psi_shoup[tbl_base + i];\n`;
-    preNttUnrolled += `    smem[reverseBits(i) >> 20u] = mul_shoup(coeff_v, ps.x, ps.y, q);\n`;
+    preNttUnrolled += `    let e_blk = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + ${1 + b * 256}u, uni.domain_tag, e_row_id, 0x${(0x454e3030 + b).toString(16)}u);\n`;
+    for (let j = 0; j < 8; j++) {
+      const k = b * 8 + j;
+      const wPos = j * 2;
+      const wNeg = wPos + 1;
+      preNttUnrolled += `    {\n`;
+      preNttUnrolled += `      let i = lid + ${k * 256}u;\n`;
+      preNttUnrolled += `      let e_s = i32(countOneBits(e_blk[${wPos}u] & 0xfffffu)) - i32(countOneBits(e_blk[${wNeg}u] & 0xfffffu));\n`;
+      preNttUnrolled += `      var coeff_v = u32(select(e_s, i32(q) + e_s, e_s < 0));\n`;
+      preNttUnrolled += `      if (is_gsk && l == target_limb) {\n`;
+      preNttUnrolled += `        let raw = (i * g_inv) & ${twoNMask}u;\n`;
+      preNttUnrolled += `        let src_i = raw & ${nMask}u;\n`;
+      preNttUnrolled += `        let vs = s_limbs[tbl_base + src_i];\n`;
+      preNttUnrolled += `        let s_rot = select(vs, select(0u, q - vs, vs != 0u), raw >= ${N}u);\n`;
+      preNttUnrolled += `        let m_c = select(s_rot, mul_pow2_15(s_rot, q, c_red), is_hi != 0u);\n`;
+      preNttUnrolled += `        coeff_v = add_mod(coeff_v, m_c, q);\n`;
+      preNttUnrolled += `      }\n`;
+      preNttUnrolled += `      let ps = psi_shoup[tbl_base + i];\n`;
+      preNttUnrolled += `      smem[reverseBits(i) >> ${revShift}u] = mul_shoup(coeff_v, ps.x, ps.y, q);\n`;
+      preNttUnrolled += `    }\n`;
+    }
     preNttUnrolled += `  }\n`;
   }
 
   let postNttUnrolled = '';
-  for (let k = 0; k < 16; k++) {
+  for (let b = 0; b < numABlks; b++) {
     postNttUnrolled += `  {\n`;
-    postNttUnrolled += `    let i = lid + ${k * 256}u;\n`;
-    postNttUnrolled += `    var a_hat = a_blk[${k}u] & 0x3fffffffu;\n`;
-    postNttUnrolled += `    while (a_hat >= q) {\n`;
-    postNttUnrolled += `      let fb = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 1024u + fb_ctr * 256u + lid, uni.domain_tag, wg, 0x41484642u);\n`;
-    postNttUnrolled += `      a_hat = fb[0u] & 0x3fffffffu;\n`;
-    postNttUnrolled += `      fb_ctr = fb_ctr + 1u;\n`;
-    postNttUnrolled += `    }\n`;
-    postNttUnrolled += `    let sh = s_hat_shoup[tbl_base + i];\n`;
-    postNttUnrolled += `    var b_hat = add_mod(mul_shoup(a_hat, sh.x, sh.y, q), smem[i], q);\n`;
-    postNttUnrolled += `    if (!is_gsk && l == target_limb) {\n`;
-    postNttUnrolled += `      let s_sq_hat = mul_shoup(sh.x, sh.x, sh.y, q);\n`;
-    postNttUnrolled += `      let m_hat = select(s_sq_hat, mul_pow2_15(s_sq_hat, q, c_red), is_hi != 0u);\n`;
-    postNttUnrolled += `      b_hat = add_mod(b_hat, m_hat, q);\n`;
-    postNttUnrolled += `    }\n`;
-    postNttUnrolled += `    key_out_shoup[out_a_base + i] = vec2<u32>(a_hat, compute_shoup30(a_hat, q, c_red));\n`;
-    postNttUnrolled += `    key_out_shoup[out_b_base + i] = vec2<u32>(b_hat, compute_shoup30(b_hat, q, c_red));\n`;
+    postNttUnrolled += `    let a_blk = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + ${1 + b * 256}u, uni.domain_tag, wg, 0x${(0x41484154 + b).toString(16)}u);\n`;
+    for (let j = 0; j < 16; j++) {
+      const k = b * 16 + j;
+      postNttUnrolled += `    {\n`;
+      postNttUnrolled += `      let i = lid + ${k * 256}u;\n`;
+      postNttUnrolled += `      var a_hat = a_blk[${j}u] & 0x3fffffffu;\n`;
+      postNttUnrolled += `      while (a_hat >= q) {\n`;
+      postNttUnrolled += `        let fb = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, 1024u + fb_ctr * 256u + lid, uni.domain_tag, wg, 0x41484642u);\n`;
+      postNttUnrolled += `        a_hat = fb[0u] & 0x3fffffffu;\n`;
+      postNttUnrolled += `        fb_ctr = fb_ctr + 1u;\n`;
+      postNttUnrolled += `      }\n`;
+      postNttUnrolled += `      let sh = s_hat_shoup[tbl_base + i];\n`;
+      postNttUnrolled += `      var b_hat = add_mod(mul_shoup(a_hat, sh.x, sh.y, q), smem[i], q);\n`;
+      postNttUnrolled += `      if (!is_gsk && l == target_limb) {\n`;
+      postNttUnrolled += `        let s_sq_hat = mul_shoup(sh.x, sh.x, sh.y, q);\n`;
+      postNttUnrolled += `        let m_hat = select(s_sq_hat, mul_pow2_15(s_sq_hat, q, c_red), is_hi != 0u);\n`;
+      postNttUnrolled += `        b_hat = add_mod(b_hat, m_hat, q);\n`;
+      postNttUnrolled += `      }\n`;
+      postNttUnrolled += `      key_out_shoup[out_a_base + i] = vec2<u32>(a_hat, compute_shoup30(a_hat, q, c_red));\n`;
+      postNttUnrolled += `      key_out_shoup[out_b_base + i] = vec2<u32>(b_hat, compute_shoup30(b_hat, q, c_red));\n`;
+      postNttUnrolled += `    }\n`;
+    }
     postNttUnrolled += `  }\n`;
   }
 
   return /* wgsl */ `
-var<workgroup> smem: array<u32, 4096>; // Exact 16 KiB workgroup L1-SRAM
+var<workgroup> smem: array<u32, ${N}>;
 
 struct GenKeyRns6Uniforms {
   num_keys: u32,
@@ -2691,10 +2806,10 @@ struct GenKeyRns6Uniforms {
 @group(0) @binding(1) var<storage, read> prime_meta: array<vec4<u32>, 7>;
 @group(0) @binding(2) var<storage, read> psi_shoup: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read> fwd_tw: array<vec2<u32>>;
-@group(0) @binding(4) var<storage, read> key_specs: array<u32>; // 0 = RLK, odd g_inv in 1..8191 = GSK
-@group(0) @binding(5) var<storage, read> s_hat_shoup: array<vec2<u32>>; // [3 * 4096]
-@group(0) @binding(6) var<storage, read> s_limbs: array<u32>; // [3 * 4096]
-@group(0) @binding(7) var<storage, read_write> key_out_shoup: array<vec2<u32>>; // [K * 36 * 4096]
+@group(0) @binding(4) var<storage, read> key_specs: array<u32>;
+@group(0) @binding(5) var<storage, read> s_hat_shoup: array<vec2<u32>>;
+@group(0) @binding(6) var<storage, read> s_limbs: array<u32>;
+@group(0) @binding(7) var<storage, read_write> key_out_shoup: array<vec2<u32>>;
 
 ${WGSL_MOD_HELPERS}
 
@@ -2722,8 +2837,6 @@ fn mul32_u64(a: u32, b: u32) -> vec2<u32> {
   return vec2<u32>(lo, hi);
 }
 
-// Exact pure-u32 Shoup30 precomputation: floor(w * 2^30 / q) for all 0 <= w < q = 2^30 - c_red.
-// Zero branches, zero loops, zero overflow: exact across all 7 Golden-split RNS primes.
 fn compute_shoup30(w: u32, q: u32, c_red: u32) -> u32 {
   var q_acc = w;
   let p1 = mul32_u64(w, c_red);
@@ -2746,7 +2859,6 @@ fn rotl32(x: u32, n: u32) -> u32 {
   return (x << n) | (x >> (32u - n));
 }
 
-// Pure-Golden 10-round Golden-ARX-512 block (exact Fibonacci rotations 13, 8, 21, 5 & phi/sqrt(2) IVs).
 fn golden_arx512_block(
   k0: u32, k1: u32, k2: u32, k3: u32,
   k4: u32, k5: u32, k6: u32, k7: u32,
@@ -2812,8 +2924,8 @@ fn main(
   let lid = lid_v.x;
   let key_idx = wg / 18u;
   let rem = wg % 18u;
-  let d = rem / 3u;       // 0..5
-  let l = rem % 3u;       // 0..2
+  let d = rem / 3u;
+  let l = rem % 3u;
   let target_limb = d >> 1u;
   let is_hi = d & 1u;
 
@@ -2823,28 +2935,20 @@ fn main(
   let p_info = prime_meta[l];
   let q = p_info.x;
   let c_red = p_info.y;
-  let tbl_base = l * 4096u;
+  let tbl_base = l * ${N}u;
 
   let k0 = uni.seed[0].x; let k1 = uni.seed[0].y; let k2 = uni.seed[0].z; let k3 = uni.seed[0].w;
   let k4 = uni.seed[1].x; let k5 = uni.seed[1].y; let k6 = uni.seed[1].z; let k7 = uni.seed[1].w;
 
-  // 1. Cross-limb shared CBD_20 noise E_{key_idx, d} (identical signed integer across l=0,1,2!)
-  //    + optional GSK rotated secret sigma_g(S) payload, twisted straight into bit-reversed L1-SRAM.
   let e_row_id = key_idx * 6u + d;
-  let e_blk0 = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 1u, uni.domain_tag, e_row_id, 0x454e3030u);
-  let e_blk1 = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 257u, uni.domain_tag, e_row_id, 0x454e3031u);
 ${preNttUnrolled}
   workgroupBarrier();
 
-  // 2. All 6 Radix-4 Shoup30 forward NTT stages inside 16 KiB L1-SRAM
-  ${emitRadix4Ntt4096LoopWGSL('fwd_tw')}
+  ${emitRadix4Ntt4096LoopWGSL('fwd_tw', N)}
 
-  // 3. Independent uniform NTT-domain mask a_hat (mod q_l) + b_hat = a_hat*s_hat + smem[i] (+ RLK s_hat^2 payload)
-  //    packed straight into vec2<u32>(w, shoup30(w)) VRAM storage!
-  let a_blk = golden_arx512_block(k0, k1, k2, k3, k4, k5, k6, k7, lid + 1u, uni.domain_tag, wg, 0x41484154u);
   var fb_ctr: u32 = 1u;
-  let out_a_base = (key_idx * 36u + d * 3u + l) * 4096u;
-  let out_b_base = (key_idx * 36u + 18u + d * 3u + l) * 4096u;
+  let out_a_base = (key_idx * 36u + d * 3u + l) * ${N}u;
+  let out_b_base = (key_idx * 36u + 18u + d * 3u + l) * ${N}u;
 ${postNttUnrolled}
 }
 `;
@@ -2853,24 +2957,24 @@ ${postNttUnrolled}
 /**
  * Returns all WGSL shader source strings in `GoldenHE128.js` for static zero-float auditing.
  */
-export function getHe128WgslShadersForAudit() {
+export function getHe128WgslShadersForAudit(N = HE128_RING_N) {
   return [
-    { name: 'Rns7Radix4ShoupNtt4096', code: buildRns7Ntt4096WGSL() },
-    { name: 'Rns3To7FusedFwdNtt4096', code: buildRns3To7FusedFwdNtt4096WGSL() },
-    { name: 'Rns7BfvTensorPointwise', code: buildRns7BfvTensorPointwiseWGSL() },
-    { name: 'Rns7GarnerScaleSplit6', code: buildRns7GarnerScaleAndSplit6WGSL() },
-    { name: 'Rns6RelinDotInvNttAdd', code: buildRns6RelinDotInvNttAddWGSL() },
-    { name: 'Rns3GaloisSplitFwdNtt', code: buildRns3GaloisSplitFwdNttWGSL() },
-    { name: 'Rns3GaloisDotInvNttSub', code: buildRns3GaloisDotInvNttSubWGSL() },
-    { name: 'Rns3PlainMulPointwise', code: buildRns3PlainMulPointwiseWGSL() },
-    { name: 'Rns3ArenaLinear', code: buildRns3ArenaLinearWGSL() },
-    { name: 'Rns3K7Circuit', code: buildRns3K7CircuitWGSL() },
-    { name: 'Rns6GpuGenKey4096', code: buildGpuGenKeyRns6_4096WGSL() }
+    { name: `Rns7Radix4ShoupNtt${N}`, code: buildRns7Ntt4096WGSL(N) },
+    { name: `Rns3To7FusedFwdNtt${N}`, code: buildRns3To7FusedFwdNtt4096WGSL(N) },
+    { name: `Rns7BfvTensorPointwise${N}`, code: buildRns7BfvTensorPointwiseWGSL(N) },
+    { name: `Rns7GarnerScaleSplit6_${N}`, code: buildRns7GarnerScaleAndSplit6WGSL(N) },
+    { name: `Rns6RelinDotInvNttAdd${N}`, code: buildRns6RelinDotInvNttAddWGSL(N) },
+    { name: `Rns3GaloisSplitFwdNtt${N}`, code: buildRns3GaloisSplitFwdNttWGSL(N) },
+    { name: `Rns3GaloisDotInvNttSub${N}`, code: buildRns3GaloisDotInvNttSubWGSL(N) },
+    { name: `Rns3PlainMulPointwise${N}`, code: buildRns3PlainMulPointwiseWGSL(N) },
+    { name: `Rns3ArenaLinear${N}`, code: buildRns3ArenaLinearWGSL(N) },
+    { name: `Rns3K7Circuit${N}`, code: buildRns3K7CircuitWGSL(N) },
+    { name: `Rns6GpuGenKey${N}`, code: buildGpuGenKeyRns6_4096WGSL(N) }
   ];
 }
 
 function packRns6KeyShoupVec2(keyObj) {
-  const N = HE128_RING_N;
+  const N = keyObj.N || HE128_RING_N;
   const out = new Uint32Array(2 * REL90_RNS6_DIGITS * 3 * N * 2);
   for (let d = 0; d < REL90_RNS6_DIGITS; d++) {
     for (let l = 0; l < 3; l++) {
@@ -2893,18 +2997,48 @@ function packRns6KeyShoupVec2(keyObj) {
 }
 
 /**
+ * Requests a WebGPU `GPUDevice` configured with the workgroup shared-memory limit (`32 KiB`)
+ * and storage buffer binding limits required for `N = 8192` (`256-bit+` PQ) L1-SRAM RNS-NTT kernels.
+ */
+export async function requestHeWebGPUDevice(adapter, descriptor = {}) {
+  if (!adapter) throw new TypeError('requestHeWebGPUDevice requires a WebGPU GPUAdapter');
+  const limits = adapter.limits || {};
+  const requiredLimits = { ...(descriptor.requiredLimits || {}) };
+  if (limits.maxComputeWorkgroupStorageSize) {
+    requiredLimits.maxComputeWorkgroupStorageSize = Math.max(
+      requiredLimits.maxComputeWorkgroupStorageSize || 0,
+      Math.min(32768, limits.maxComputeWorkgroupStorageSize)
+    );
+  }
+  if (limits.maxStorageBufferBindingSize) {
+    requiredLimits.maxStorageBufferBindingSize = Math.max(
+      requiredLimits.maxStorageBufferBindingSize || 0,
+      Math.min(536870912, limits.maxStorageBufferBindingSize)
+    );
+  }
+  if (limits.maxBufferSize) {
+    requiredLimits.maxBufferSize = Math.max(
+      requiredLimits.maxBufferSize || 0,
+      Math.min(536870912, limits.maxBufferSize)
+    );
+  }
+  return adapter.requestDevice({ ...descriptor, requiredLimits });
+}
+
+/**
  * Zero-Copy GPU-Resident Ciphertext Handle Arena (`GoldenHE128GpuArena`).
- * Holds up to `maxSlots` 128-bit+ PQ `N=4096, Q_90` ciphertexts in ONE persistent VRAM buffer
- * (96 KiB/slot) and executes arbitrary multi-depth BFV circuits (`add`, `sub`, `neg`, `mulPlain`,
- * `mul`, `square`, `galoisRotate`) entirely inside GPU memory with ZERO intermediate host readbacks!
+ * Holds up to `maxSlots` post-quantum `N = 4096` (96 KiB/slot) or `N = 8192` (192 KiB/slot)
+ * `Q_90` ciphertexts in ONE persistent VRAM buffer and executes arbitrary multi-depth BFV circuits
+ * entirely inside GPU memory with ZERO intermediate host readbacks.
  */
 export class GoldenHE128GpuArena {
-  constructor(gpuNtt, maxSlots = 64, tMod = HE128_SIMD_T) {
+  constructor(gpuNtt, maxSlots = 64, tMod = null) {
     this.gpu = gpuNtt;
     this.device = gpuNtt.device;
+    this.ringN = gpuNtt.ringN;
     this.maxSlots = Math.max(4, maxSlots);
-    this.tMod = tMod;
-    this.ctU32 = 6 * HE128_RING_N;
+    this.tMod = tMod ?? getSimdPlainModForN(this.ringN);
+    this.ctU32 = 6 * this.ringN;
     this.ctBytes = this.ctU32 * 4;
     this._nextSlot = 0;
     this._maxLinearOps = 256;
@@ -2917,7 +3051,7 @@ export class GoldenHE128GpuArena {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
     });
     this.plainScratchBuf = dev.createBuffer({
-      size: this._maxPlainScratch * 3 * HE128_RING_N * 4,
+      size: this._maxPlainScratch * 3 * this.ringN * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
     this.linOpsBuf = dev.createBuffer({
@@ -2951,7 +3085,7 @@ export class GoldenHE128GpuArena {
   }
 
   uploadCiphertext(ct, slot = this.allocSlot()) {
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const flat = new Uint32Array(this.ctU32);
     for (let l = 0; l < 3; l++) {
       flat.set(ct.a[l], l * N);
@@ -2963,7 +3097,7 @@ export class GoldenHE128GpuArena {
 
   async downloadCiphertext(slot, tMod = this.tMod) {
     const dev = this.device;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const enc = dev.createCommandEncoder();
     enc.copyBufferToBuffer(this.arenaBuf, slot * this.ctBytes, this.readOneBuf, 0, this.ctBytes);
     dev.queue.submit([enc.finish()]);
@@ -3005,7 +3139,7 @@ export class GoldenHE128GpuArena {
   }
 
   _packPlainScaledDelta(plainPoly) {
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = this.tMod;
     const deltaBig = roundDelta90Big(tMod);
     const dLimbs = Q90_LIMBS.map((q) => Number(deltaBig % BigInt(q)));
@@ -3030,8 +3164,8 @@ export class GoldenHE128GpuArena {
 
   _packPlainCenteredRns3(plainPoly) {
     const cached = this._plainRns3Cache.get(plainPoly);
-    if (cached && cached.tMod === this.tMod) return cached.flat;
-    const N = HE128_RING_N;
+    if (cached && cached.tMod === this.tMod && cached.ringN === this.ringN) return cached.flat;
+    const N = this.ringN;
     const tMod = this.tMod;
     const halfT = tMod >>> 1;
     const flat = new Uint32Array(3 * N);
@@ -3044,18 +3178,15 @@ export class GoldenHE128GpuArena {
         flat[off + i] = mv < 0 ? q + mv : mv;
       }
     }
-    this._plainRns3Cache.set(plainPoly, { tMod, flat });
+    this._plainRns3Cache.set(plainPoly, { tMod, ringN: N, flat });
     return flat;
   }
 
-  /**
-   * Executes a wave of independent arena linear operations in a SINGLE WebGPU compute dispatch!
-   * Each op: `{ op, dst, srcA, srcB?, scalars?, plainPoly? }` (op: 0=add,1=sub,2=neg,3=addConst,4=subFromConst,5=mulScalar,6=addPlainPoly,7=copy).
-   */
   linearBatch(ops) {
     const K = ops.length;
     if (K === 0) return;
     const dev = this.device;
+    const N = this.ringN;
     let plainCount = 0;
     for (let i = 0; i < K; i++) {
       if (ops[i].op === 6) plainCount++;
@@ -3073,7 +3204,7 @@ export class GoldenHE128GpuArena {
         this.plainScratchBuf.destroy();
         this._maxPlainScratch = Math.max(plainCount, this._maxPlainScratch * 2);
         this.plainScratchBuf = dev.createBuffer({
-          size: this._maxPlainScratch * 3 * HE128_RING_N * 4,
+          size: this._maxPlainScratch * 3 * N * 4,
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
         });
       }
@@ -3090,7 +3221,7 @@ export class GoldenHE128GpuArena {
 
     const desc = new Uint32Array(K * 8);
     let pIdx = 0;
-    const polyStrideBytes = 3 * HE128_RING_N * 4;
+    const polyStrideBytes = 3 * N * 4;
     for (let i = 0; i < K; i++) {
       const o = ops[i];
       const base = i * 8;
@@ -3120,7 +3251,7 @@ export class GoldenHE128GpuArena {
     const pass = enc.beginComputePass();
     pass.setPipeline(this.gpu.arenaLinearPipeline);
     pass.setBindGroup(0, this._linBG);
-    pass.dispatchWorkgroups((3 * HE128_RING_N) >>> 8, K);
+    pass.dispatchWorkgroups((3 * N) >>> 8, K);
     pass.end();
     dev.queue.submit([enc.finish()]);
   }
@@ -3170,10 +3301,6 @@ export class GoldenHE128GpuArena {
     return this._runLinearOp(6, dst, srcA, 0, [0, 0, 0], plainPoly);
   }
 
-  /**
-   * Batched GPU-Resident BFV Multiplication directly between arena slots (`pairs = [[sA, sB, dst], ...]`)
-   * with ZERO host readbacks!
-   */
   mulBatchSlots(pairs) {
     const B = pairs.length;
     if (B === 0) return;
@@ -3194,10 +3321,6 @@ export class GoldenHE128GpuArena {
     dev.queue.submit([enc.finish()]);
   }
 
-  /**
-   * Batched GPU-Resident Specialized BFV Squaring (`pairs = [[sA, dst], ...]`, 59 NTTs vs 73!)
-   * directly between arena slots with ZERO host readbacks!
-   */
   squareBatchSlots(pairs) {
     const B = pairs.length;
     if (B === 0) return;
@@ -3215,10 +3338,6 @@ export class GoldenHE128GpuArena {
     dev.queue.submit([enc.finish()]);
   }
 
-  /**
-   * Batched GPU-Resident 2-Dispatch RNS-6 Galois Rotation (`pairs = [[src, dst], ...]`, same `g`)
-   * directly between arena slots with ZERO host readbacks!
-   */
   galoisBatchSlots(pairs, g) {
     const B = pairs.length;
     if (B === 0) return;
@@ -3237,15 +3356,11 @@ export class GoldenHE128GpuArena {
     dev.queue.submit([enc.finish()]);
   }
 
-  /**
-   * Batched GPU-Resident 3-Limb Plaintext Polynomial Multiplication (`items = [[srcSlot, plainPoly, dstSlot], ...]`)
-   * with ZERO relinearization, cached RNS-3 plaintext packing, and ZERO host readbacks!
-   */
   mulPlainBatchSlots(items) {
     const B = items.length;
     if (B === 0) return;
     const dev = this.device;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const pPool = this.gpu._ensurePlainMulPool(B);
 
     const plainFlat = new Uint32Array(B * 3 * N);
@@ -3277,20 +3392,25 @@ export class GoldenHE128GpuArena {
 }
 
 /**
- * WebGPU L1-SRAM 4096-Point 7-Prime Radix-4 Shoup RNS NTT & 100% GPU-Resident BFV/Galois Accelerator.
- * Uploads all 7 prime Shoup twiddle tables + Garner tables ONCE per device and executes:
- *  - `nttBatchGPU`: pure-u32 Radix-4 Shoup L1-SRAM 4096-pt NTT/INTT (6 barriers vs 12, merged invN*invPsi)
- *  - `bfvMulBatchResidentGPU`: 6-dispatch fused GPU-resident 128-bit+ PQ BFV multiply (cached BindGroups)
- *  - `bfvSquareBatchResidentGPU`: specialized 59-NTT GPU-resident BFV squaring fast-path
- *  - `uploadGaloisKeyRns6` + `applyGaloisBatchResidentGPU`: 2-dispatch GPU-resident RNS-6 Galois rotation
- *  - `mulPlainBatchResidentGPU`: 3-limb GPU-resident ciphertext-by-plaintext multiply (0 relin)
- *  - `evalK7BPhiAndResidentGPU`: full Depth-2 4,096-lane K_7 `bPhiAnd` circuit in ONE GPU submit
- *  - `createArena(maxSlots, tMod)`: zero-copy GPU ciphertext handle arena for arbitrary FHE DAGs
+ * WebGPU L1-SRAM 4096 / 8192-Point 7-Prime Radix-4 Shoup RNS NTT & 100% GPU-Resident BFV/Galois Accelerator.
+ * Supports both `ringN = 4096` (`128-bit+` PQ, 16 KiB workgroup L1-SRAM) and `ringN = 8192`
+ * (`256-bit+` PQ, 32 KiB workgroup L1-SRAM) with 100% 0-ULP bit-exact CPU parity.
  */
 export class GoldenRnsNttWebGPU {
-  constructor(device) {
+  constructor(device, { ringN = null, securityBits = 128 } = {}) {
     if (!device) throw new TypeError('GoldenRnsNttWebGPU requires a WebGPU GPUDevice');
+    const N = ringN ?? (securityBits >= 256 ? HE256_RING_N : HE128_RING_N);
+    const reqWorkgroupBytes = N * 4;
+    if (device.limits && device.limits.maxComputeWorkgroupStorageSize < reqWorkgroupBytes) {
+      throw new RangeError(
+        `GoldenRnsNttWebGPU(ringN=${N}) requires ${reqWorkgroupBytes}B workgroup storage, ` +
+        `but device.limits.maxComputeWorkgroupStorageSize=${device.limits.maxComputeWorkgroupStorageSize}. ` +
+        `Request device via requestHeWebGPUDevice(adapter) or initWebGPU().`
+      );
+    }
     this.device = device;
+    this.ringN = N;
+    this.securityBits = N >= HE256_RING_N ? 256 : 128;
 
     const mkPipe = (label, code, entryPoint = 'main') => {
       const mod = device.createShaderModule({ label, code });
@@ -3301,48 +3421,48 @@ export class GoldenRnsNttWebGPU {
       });
     };
 
-    this.nttPipeline = mkPipe('GoldenRns7Radix4ShoupNtt4096', buildRns7Ntt4096WGSL());
-    this.extFwd7Pipeline = mkPipe('GoldenRns3To7FusedFwdNtt4096', buildRns3To7FusedFwdNtt4096WGSL());
-    this.tensorPipeline = mkPipe('GoldenRns7BfvTensorPointwise', buildRns7BfvTensorPointwiseWGSL());
-    this.garnerScalePipeline = mkPipe('GoldenRns7GarnerScaleSplit6', buildRns7GarnerScaleAndSplit6WGSL());
-    this.relinFusedInvPipeline = mkPipe('GoldenRns6RelinDotInvNttAdd', buildRns6RelinDotInvNttAddWGSL());
-    this.galoisFwdPipeline = mkPipe('GoldenRns3GaloisSplitFwdNtt', buildRns3GaloisSplitFwdNttWGSL());
-    this.galoisInvPipeline = mkPipe('GoldenRns3GaloisDotInvNttSub', buildRns3GaloisDotInvNttSubWGSL());
-    this.plainMulPipeline = mkPipe('GoldenRns3PlainMulPointwise', buildRns3PlainMulPointwiseWGSL());
-    this.arenaLinearPipeline = mkPipe('GoldenRns3ArenaLinear', buildRns3ArenaLinearWGSL());
-    this.genKeyRns6Pipeline = mkPipe('GoldenRns6GpuGenKey4096', buildGpuGenKeyRns6_4096WGSL());
+    this.nttPipeline = mkPipe(`GoldenRns7Radix4ShoupNtt${N}`, buildRns7Ntt4096WGSL(N));
+    this.extFwd7Pipeline = mkPipe(`GoldenRns3To7FusedFwdNtt${N}`, buildRns3To7FusedFwdNtt4096WGSL(N));
+    this.tensorPipeline = mkPipe(`GoldenRns7BfvTensorPointwise${N}`, buildRns7BfvTensorPointwiseWGSL(N));
+    this.garnerScalePipeline = mkPipe(`GoldenRns7GarnerScaleSplit6_${N}`, buildRns7GarnerScaleAndSplit6WGSL(N));
+    this.relinFusedInvPipeline = mkPipe(`GoldenRns6RelinDotInvNttAdd${N}`, buildRns6RelinDotInvNttAddWGSL(N));
+    this.galoisFwdPipeline = mkPipe(`GoldenRns3GaloisSplitFwdNtt${N}`, buildRns3GaloisSplitFwdNttWGSL(N));
+    this.galoisInvPipeline = mkPipe(`GoldenRns3GaloisDotInvNttSub${N}`, buildRns3GaloisDotInvNttSubWGSL(N));
+    this.plainMulPipeline = mkPipe(`GoldenRns3PlainMulPointwise${N}`, buildRns3PlainMulPointwiseWGSL(N));
+    this.arenaLinearPipeline = mkPipe(`GoldenRns3ArenaLinear${N}`, buildRns3ArenaLinearWGSL(N));
+    this.genKeyRns6Pipeline = mkPipe(`GoldenRns6GpuGenKey${N}`, buildGpuGenKeyRns6_4096WGSL(N));
     this._gpuKeygenDomainCounter = 1;
 
-    const k7Mod = device.createShaderModule({ label: 'GoldenRns3K7Circuit', code: buildRns3K7CircuitWGSL() });
+    const k7Mod = device.createShaderModule({ label: `GoldenRns3K7Circuit${N}`, code: buildRns3K7CircuitWGSL(N) });
     this.k7MidPipeline = device.createComputePipeline({
-      label: 'GoldenRns3K7MidPipeline',
+      label: `GoldenRns3K7MidPipeline${N}`,
       layout: 'auto',
       compute: { module: k7Mod, entryPoint: 'k7_mid' }
     });
     this.k7FinalPipeline = device.createComputePipeline({
-      label: 'GoldenRns3K7FinalPipeline',
+      label: `GoldenRns3K7FinalPipeline${N}`,
       layout: 'auto',
       compute: { module: k7Mod, entryPoint: 'k7_final' }
     });
 
-    // Precompute and upload all 7 Golden-split prime metadata & Shoup30 vec2<u32> twiddle tables ONCE!
+    const primes7 = getRns7PrimesForN(N);
     const meta = new Uint32Array(7 * 4);
-    const psiShoupAll = new Uint32Array(7 * 4096 * 2);
-    const invPsiScaledShoupAll = new Uint32Array(7 * 4096 * 2);
-    const fwdShoupAll = new Uint32Array(7 * 4096 * 2);
-    const invShoupAll = new Uint32Array(7 * 4096 * 2);
+    const psiShoupAll = new Uint32Array(7 * N * 2);
+    const invPsiScaledShoupAll = new Uint32Array(7 * N * 2);
+    const fwdShoupAll = new Uint32Array(7 * N * 2);
+    const invShoupAll = new Uint32Array(7 * N * 2);
 
     for (let pi = 0; pi < 7; pi++) {
-      const { q, g, cRed } = RNS7_GOLDEN_PRIMES[pi];
-      const tbl = getNtt128Table(q, g, 4096);
+      const { q, g, cRed } = primes7[pi];
+      const tbl = getNtt128Table(q, g, N);
       meta[pi * 4 + 0] = q;
       meta[pi * 4 + 1] = cRed;
       meta[pi * 4 + 2] = tbl.invN;
       meta[pi * 4 + 3] = 0;
-      psiShoupAll.set(tbl.psiShoup2, pi * 4096 * 2);
-      invPsiScaledShoupAll.set(tbl.invPsiScaledShoup2, pi * 4096 * 2);
-      fwdShoupAll.set(tbl.fwdShoup2, pi * 4096 * 2);
-      invShoupAll.set(tbl.invShoup2, pi * 4096 * 2);
+      psiShoupAll.set(tbl.psiShoup2, pi * N * 2);
+      invPsiScaledShoupAll.set(tbl.invPsiScaledShoup2, pi * N * 2);
+      fwdShoupAll.set(tbl.fwdShoup2, pi * N * 2);
+      invShoupAll.set(tbl.invShoup2, pi * N * 2);
     }
 
     const mkBuf = (arr) => {
@@ -3355,17 +3475,17 @@ export class GoldenRnsNttWebGPU {
     this.invPsiBuf = mkBuf(invPsiScaledShoupAll);
     this.fwdTwBuf = mkBuf(fwdShoupAll);
     this.invTwBuf = mkBuf(invShoupAll);
-    this.garnerBuf = mkBuf(buildGarnerConstU32());
+    this.garnerBuf = mkBuf(buildGarnerConstU32(N));
 
     this._rlkRns6Ref = null;
     this._rlkShoupBuf = null;
-    this._galoisKeys = new Map(); // g -> { ref, g, gInv, buf, bgCache: WeakMap }
+    this._galoisKeys = new Map();
     this._pool = null;
     this._galoisPool = null;
     this._plainMulPool = null;
     this._k7Pool = null;
     this._uniSlots = [null, null];
-    this._mulBgCache = new Map(); // key `${slot}:${inBufId}:${outBufId}:${rlkGen}` -> bindGroups
+    this._mulBgCache = new Map();
     this._rlkGen = 0;
     this._bufIds = new WeakMap();
     this._nextBufId = 1;
@@ -3380,18 +3500,14 @@ export class GoldenRnsNttWebGPU {
     return id;
   }
 
-  createArena(maxSlots = 64, tMod = HE128_SIMD_T) {
-    return new GoldenHE128GpuArena(this, maxSlots, tMod);
+  createArena(maxSlots = 64, tMod = null) {
+    return new GoldenHE128GpuArena(this, maxSlots, tMod ?? getSimdPlainModForN(this.ringN));
   }
 
-  /**
-   * Executes `numPolys * numPrimes` independent 4096-point exact negacyclic Radix-4 Shoup NTTs
-   * in parallel inside L1 workgroup shared memory.
-   */
   async nttBatchGPU(inFlat, numPolys, numPrimes = 7, { isInverse = false, primeOffset = 0 } = {}) {
     const dev = this.device;
     const totalWg = numPolys * numPrimes;
-    const byteLen = totalWg * 4096 * 4;
+    const byteLen = totalWg * this.ringN * 4;
 
     const uniBuf = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     dev.queue.writeBuffer(uniBuf, 0, new Uint32Array([numPolys, numPrimes, isInverse ? 1 : 0, primeOffset]));
@@ -3444,7 +3560,7 @@ export class GoldenRnsNttWebGPU {
    */
   async bfvMulBatchGPU(ctListA, ctListB, rlk) {
     const B = ctListA.length;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctListA[0].tMod;
     const tTotal0 = performance.now();
 
@@ -3660,7 +3776,7 @@ export class GoldenRnsNttWebGPU {
     const dev = this.device;
     const buf = dev.createBuffer({ size: packed.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     dev.queue.writeBuffer(buf, 0, packed);
-    const gInv = Number(invModBig(BigInt(g), BigInt(2 * HE128_RING_N))) >>> 0;
+    const gInv = Number(invModBig(BigInt(g), BigInt(2 * this.ringN))) >>> 0;
     this._galoisKeys.set(g, { ref: gskRns6, g, gInv, buf, bgCache: new WeakMap() });
   }
 
@@ -3675,7 +3791,7 @@ export class GoldenRnsNttWebGPU {
     if (!sk128 || sk128.format !== 'numerak-golden-he128-sk-v1') {
       throw new TypeError('generateKeyBundleRns6OnGPU expects a secret key from he128Keygen()');
     }
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const twoN = N << 1;
     const uniqueG = [];
     const seenG = new Set();
@@ -3720,7 +3836,7 @@ export class GoldenRnsNttWebGPU {
       sLimbsFlat.set(sk128.sLimbs[l], l * N);
     }
 
-    const seedBytes = randomBytes(32);
+    const seedBytes = goldenRandomBytes(32);
     const seedU32 = new Uint32Array(seedBytes.buffer, seedBytes.byteOffset, 8);
     const domainTag = (0x4b524e36 ^ (this._gpuKeygenDomainCounter++)) >>> 0;
     const uniWords = new Uint32Array(12);
@@ -3836,7 +3952,7 @@ export class GoldenRnsNttWebGPU {
   }
 
   _getGaloisKeyEntry(g) {
-    const gMod = ((g % (2 * HE128_RING_N)) + 2 * HE128_RING_N) % (2 * HE128_RING_N);
+    const gMod = ((g % (2 * this.ringN)) + 2 * this.ringN) % (2 * this.ringN);
     const entry = this._galoisKeys.get(gMod);
     if (!entry) {
       throw new Error(`Galois key g=${gMod} not uploaded; call uploadGaloisKeyRns6(gskRns6) first`);
@@ -3866,7 +3982,7 @@ export class GoldenRnsNttWebGPU {
       for (const b of Object.values(this._pool.bufs)) b.destroy();
     }
     const dev = this.device;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const P = Math.max(minPairs, 4);
     const mkS = (u32Count, extra = 0) => dev.createBuffer({
       size: u32Count * 4,
@@ -3900,7 +4016,7 @@ export class GoldenRnsNttWebGPU {
       }
     }
     const dev = this.device;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const B = Math.max(minBatch, 4);
     const mkS = (u32Count, extra = 0) => dev.createBuffer({
       size: u32Count * 4,
@@ -3935,7 +4051,7 @@ export class GoldenRnsNttWebGPU {
       }
     }
     const dev = this.device;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const B = Math.max(minBatch, 4);
     const mkU = () => dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const mkS = (u32Count, extra = 0) => dev.createBuffer({ size: u32Count * 4, usage: GPUBufferUsage.STORAGE | extra });
@@ -4113,7 +4229,7 @@ export class GoldenRnsNttWebGPU {
   }
 
   _encodeBfvMulStep(enc, slot, B, in3Buf, outCtBuf, isSquare = false) {
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const bgs = this._getMulBindGroups(slot, in3Buf, outCtBuf);
     const inPolys = isSquare ? 2 * B : 4 * B;
 
@@ -4175,7 +4291,7 @@ export class GoldenRnsNttWebGPU {
   }
 
   _encodePlainMulStep(enc, B, pPool) {
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const pass = enc.beginComputePass();
     pass.setPipeline(this.nttPipeline);
     pass.setBindGroup(0, pPool.bgCtFwd);
@@ -4201,7 +4317,7 @@ export class GoldenRnsNttWebGPU {
       throw new Error('Call uploadRelinKeyRns6(rlkRns6) or pass rlkRns6 to bfvMulBatchResidentGPU');
     }
     const B = ctListA.length;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctListA[0].tMod;
     const tTotal0 = performance.now();
 
@@ -4263,7 +4379,7 @@ export class GoldenRnsNttWebGPU {
       throw new Error('Call uploadRelinKeyRns6(rlkRns6) or pass rlkRns6 to bfvSquareBatchResidentGPU');
     }
     const B = ctList.length;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctList[0].tMod;
     const tTotal0 = performance.now();
 
@@ -4328,7 +4444,7 @@ export class GoldenRnsNttWebGPU {
     }
     const gEntry = this._getGaloisKeyEntry(g);
     const B = ctList.length;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctList[0].tMod;
     const tTotal0 = performance.now();
 
@@ -4385,7 +4501,7 @@ export class GoldenRnsNttWebGPU {
    */
   async mulPlainBatchResidentGPU(ctList, plainPolyList) {
     const B = ctList.length;
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctList[0].tMod;
     const halfT = tMod >>> 1;
     const tTotal0 = performance.now();
@@ -4453,7 +4569,7 @@ export class GoldenRnsNttWebGPU {
   _ensureK7Pool() {
     if (this._k7Pool) return this._k7Pool;
     const dev = this.device;
-    const ctU32 = 2 * 3 * HE128_RING_N;
+    const ctU32 = 2 * 3 * this.ringN;
     const mkS = (cts, extra = 0) => dev.createBuffer({
       size: cts * ctU32 * 4,
       usage: GPUBufferUsage.STORAGE | extra
@@ -4501,7 +4617,7 @@ export class GoldenRnsNttWebGPU {
     if (!this._rlkShoupBuf) {
       throw new Error('Call uploadRelinKeyRns6(rlkRns6) or pass rlkRns6 to evalK7BPhiAndResidentGPU');
     }
-    const N = HE128_RING_N;
+    const N = this.ringN;
     const tMod = ctK7A.ctHi.tMod;
     const tTotal0 = performance.now();
 

@@ -1,7 +1,6 @@
 import { GoldenAST, CalculusParser } from '../engine/CalculusParser.js';
 import { GoldenDorf } from '../engine/GoldenDorf.js';
-import { fwhtFibonacciInt32, isPowerOfTwo } from '../deep_learning/GoldenHadamard.js';
-import { FIB_I32 } from '../deep_learning/GoldenBoltzmann.js';
+import { FIB_I32, fwhtFibonacciInt32, isPowerOfTwo } from './GoldenGolay24.js';
 
 /**
  * Recursive Golden-AST Superduction Codec & Matched Multi-Level Fibonacci-Hadamard Block Codec.

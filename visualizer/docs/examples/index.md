@@ -9,6 +9,28 @@ Interactive laboratories built on the Numerak integer engine, Golden Calculus, a
 
 <div class="examples-list">
 
+  <div class="example-row accent-gold">
+    <div class="example-info">
+      <h2>Pure-Golden Crypto &amp; FHE Studio (Desktop JS/WebGPU + Mobile QR Pure-JS Bootstrap)</h2>
+      <p>Zero-dependency ISO QR handoff pairing a <strong>0 KB WGSL Mobile Pure-JS Bootstrap</strong> (<code>29.1 KB</code> symmetric AEAD / <code>60.1 KB</code> 5-prime RLWE FHE) with a live-switchable <strong>Desktop Pure-JS &harr; WebGPU</strong> workspace across <strong>Symmetric Encrypted Chat</strong> (Lucas-L<sub>313</sub> AEAD), <strong>FHE Bidirectional Chat</strong> (blind homomorphic ciphertext shift), and an <strong>FHE Encrypted Compute Calculator</strong> (<code>+</code>, <code>-</code>, <code>*</code>, <code>x&sup2;</code>, <code>c<sub>2</sub>x&sup2;+c<sub>1</sub>x+c<sub>0</sub></code>).</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/crypto-fhe-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/crypto-fhe-viz/" class="link-primary btn-gold">Open Crypto Studio &rarr;</a>
+    </div>
+  </div>
+
+  <div class="example-row accent-gold">
+    <div class="example-info">
+      <h2>S³ Polyhedral Manifold Studio (Native 3D Polygons, Concave Stars &amp; Faceted Tori · WebGPU)</h2>
+      <p>Zero-triangle WebGPU compute studio rendering 12 native $S^3$ polyhedral manifold modes—Platonic &amp; Golden $H_3$ solids, space-filling Kelvin &amp; rhombic dodecahedra, concave Stella Octangula &amp; Kepler-Poinsot stellated dodecahedron, extruded $N$-gon &amp; star-polygon prisms, and Möbius-twisted faceted polygonal tori—with continuous Torus &harr; Polyhedron homotopy morphing, 4D Hurwitz $H_4$ conformal rotation, translucent UProb8 diaphanous crystal shells, and live 84-byte Pure-Gloat wire codec inspection.</p>
+    </div>
+    <div class="example-actions">
+      <a href="/examples/polyhedra-viz/guide" class="link-secondary">Read More</a>
+      <a href="/examples/polyhedra-viz/" class="link-primary btn-gold">Open Studio &rarr;</a>
+    </div>
+  </div>
+
   <div class="example-row accent-emerald">
     <div class="example-info">
       <h2>Toroidal Botanical Morphogenesis &amp; Manifold Studio (T² × T² + WebGPU)</h2>

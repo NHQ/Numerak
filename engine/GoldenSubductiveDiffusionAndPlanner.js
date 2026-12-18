@@ -1,5 +1,5 @@
 import { GoldenDorf } from './GoldenDorf.js';
-import { GoldenIntRNG } from '../deep_learning/GoldenBoltzmann.js';
+import { GoldenIntRNG } from '../codec/GoldenGolay24.js';
 import { PHI } from '../codec/GoldenLogBridge.js';
 
 /**

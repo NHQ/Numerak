@@ -33,7 +33,7 @@ import {
 } from './GoldenHadamard.js';
 import { GoldenBoltzmann, FIB_I32 } from './GoldenBoltzmann.js';
 import { KLEENE3 } from './GoldenCapabilities.js';
-import { decodeGolay24ConstTime } from '../crypto/GoldenRingLWEAndCommitments.js';
+import { decodeGolay24ConstTime } from '../codec/GoldenGolay24.js';
 
 // ---------------------------------------------------------------------------
 // 1. Canonical Structural Opcode & Landscape Class Taxonomy (32 Balanced Dodecads)

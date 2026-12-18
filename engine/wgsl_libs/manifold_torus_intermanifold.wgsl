@@ -141,6 +141,452 @@ fn get_torus_eta(c8z: f32) -> f32 {
     return clamp(v, 0.16, HALF_PI);
 }
 
+const INV_SQRT2: f32 = 0.7071067811865475;
+const INV_SQRT3: f32 = 0.5773502691896258;
+const KELVIN_HEX_RATIO: f32 = 0.8660254037844386;
+const ICO_A: f32 = 0.3568220897730899;
+const ICO_B: f32 = 0.9341723589627157;
+
+struct PolyS3State {
+    val: f32,
+    gp: vec4<f32>,
+    dD: f32,
+};
+
+struct Ngon2DState {
+    val: f32,
+    g: vec2<f32>,
+};
+
+// Unified S^3 plane table: vec4(nx, ny, nz, offsetRatio)
+// Slices: [0..4)=TETRA_POS, [4..8)=TETRA_NEG, [0..8)=OCTA, [8..14)=CUBE,
+//         [14..26)=DODEC, [26..46)=ICO, [46..58)=RHOMBIC_DODEC, [58..72)=KELVIN
+var<private> POLY_PLANES: array<vec4<f32>, 72> = array<vec4<f32>, 72>(
+    // 0..3: TETRA_POS
+    vec4<f32>( INV_SQRT3,  INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3,  INV_SQRT3, 1.0),
+    // 4..7: TETRA_NEG (0..7 = OCTA)
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3,  INV_SQRT3, -INV_SQRT3, 1.0),
+    // 8..13: CUBE
+    vec4<f32>( 1.0,  0.0,  0.0, 1.0),
+    vec4<f32>(-1.0,  0.0,  0.0, 1.0),
+    vec4<f32>( 0.0,  1.0,  0.0, 1.0),
+    vec4<f32>( 0.0, -1.0,  0.0, 1.0),
+    vec4<f32>( 0.0,  0.0,  1.0, 1.0),
+    vec4<f32>( 0.0,  0.0, -1.0, 1.0),
+    // 14..25: GOLDEN DODECAHEDRON (Clifford golden radii pair)
+    vec4<f32>( 0.0,  CLIFFORD_B_PHI,  CLIFFORD_A_PHI, 1.0),
+    vec4<f32>( 0.0, -CLIFFORD_B_PHI, -CLIFFORD_A_PHI, 1.0),
+    vec4<f32>( 0.0, -CLIFFORD_B_PHI,  CLIFFORD_A_PHI, 1.0),
+    vec4<f32>( 0.0,  CLIFFORD_B_PHI, -CLIFFORD_A_PHI, 1.0),
+    vec4<f32>( CLIFFORD_B_PHI,  CLIFFORD_A_PHI,  0.0, 1.0),
+    vec4<f32>(-CLIFFORD_B_PHI, -CLIFFORD_A_PHI,  0.0, 1.0),
+    vec4<f32>(-CLIFFORD_B_PHI,  CLIFFORD_A_PHI,  0.0, 1.0),
+    vec4<f32>( CLIFFORD_B_PHI, -CLIFFORD_A_PHI,  0.0, 1.0),
+    vec4<f32>( CLIFFORD_A_PHI,  0.0,  CLIFFORD_B_PHI, 1.0),
+    vec4<f32>(-CLIFFORD_A_PHI,  0.0, -CLIFFORD_B_PHI, 1.0),
+    vec4<f32>( CLIFFORD_A_PHI,  0.0, -CLIFFORD_B_PHI, 1.0),
+    vec4<f32>(-CLIFFORD_A_PHI,  0.0,  CLIFFORD_B_PHI, 1.0),
+    // 26..45: GOLDEN ICOSAHEDRON (20)
+    vec4<f32>( INV_SQRT3,  INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3,  INV_SQRT3, 1.0),
+    vec4<f32>( INV_SQRT3,  INV_SQRT3, -INV_SQRT3, 1.0),
+    vec4<f32>( 0.0,  ICO_A,  ICO_B, 1.0),
+    vec4<f32>( 0.0, -ICO_A, -ICO_B, 1.0),
+    vec4<f32>( 0.0, -ICO_A,  ICO_B, 1.0),
+    vec4<f32>( 0.0,  ICO_A, -ICO_B, 1.0),
+    vec4<f32>( ICO_A,  ICO_B,  0.0, 1.0),
+    vec4<f32>(-ICO_A, -ICO_B,  0.0, 1.0),
+    vec4<f32>(-ICO_A,  ICO_B,  0.0, 1.0),
+    vec4<f32>( ICO_A, -ICO_B,  0.0, 1.0),
+    vec4<f32>( ICO_B,  0.0,  ICO_A, 1.0),
+    vec4<f32>(-ICO_B,  0.0, -ICO_A, 1.0),
+    vec4<f32>( ICO_B,  0.0, -ICO_A, 1.0),
+    vec4<f32>(-ICO_B,  0.0,  ICO_A, 1.0),
+    // 46..57: RHOMBIC DODECAHEDRON (12)
+    vec4<f32>( INV_SQRT2,  INV_SQRT2,  0.0, 1.0),
+    vec4<f32>(-INV_SQRT2, -INV_SQRT2,  0.0, 1.0),
+    vec4<f32>( INV_SQRT2, -INV_SQRT2,  0.0, 1.0),
+    vec4<f32>(-INV_SQRT2,  INV_SQRT2,  0.0, 1.0),
+    vec4<f32>( INV_SQRT2,  0.0,  INV_SQRT2, 1.0),
+    vec4<f32>(-INV_SQRT2,  0.0, -INV_SQRT2, 1.0),
+    vec4<f32>( INV_SQRT2,  0.0, -INV_SQRT2, 1.0),
+    vec4<f32>(-INV_SQRT2,  0.0,  INV_SQRT2, 1.0),
+    vec4<f32>( 0.0,  INV_SQRT2,  INV_SQRT2, 1.0),
+    vec4<f32>( 0.0, -INV_SQRT2, -INV_SQRT2, 1.0),
+    vec4<f32>( 0.0,  INV_SQRT2, -INV_SQRT2, 1.0),
+    vec4<f32>( 0.0, -INV_SQRT2,  INV_SQRT2, 1.0),
+    // 58..71: KELVIN TRUNCATED OCTAHEDRON (6 squares @ 1.0 + 8 hexagons @ sqrt(3)/2)
+    vec4<f32>( 1.0,  0.0,  0.0, 1.0),
+    vec4<f32>(-1.0,  0.0,  0.0, 1.0),
+    vec4<f32>( 0.0,  1.0,  0.0, 1.0),
+    vec4<f32>( 0.0, -1.0,  0.0, 1.0),
+    vec4<f32>( 0.0,  0.0,  1.0, 1.0),
+    vec4<f32>( 0.0,  0.0, -1.0, 1.0),
+    vec4<f32>( INV_SQRT3,  INV_SQRT3,  INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3, -INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3, -INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3,  INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>(-INV_SQRT3, -INV_SQRT3, -INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>(-INV_SQRT3,  INV_SQRT3,  INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>( INV_SQRT3, -INV_SQRT3,  INV_SQRT3, KELVIN_HEX_RATIO),
+    vec4<f32>( INV_SQRT3,  INV_SQRT3, -INV_SQRT3, KELVIN_HEX_RATIO)
+);
+
+var<private> POLY_SLICE_START: array<u32, 8> = array<u32, 8>(0u, 0u, 8u, 0u, 14u, 26u, 46u, 58u);
+var<private> POLY_SLICE_COUNT: array<u32, 8> = array<u32, 8>(4u, 4u, 6u, 8u, 12u, 20u, 12u, 14u);
+
+var<private> DODEC_NBR: array<u32, 60> = array<u32, 60>(
+    2u, 4u, 6u, 8u, 11u,
+    3u, 5u, 7u, 9u, 10u,
+    0u, 5u, 7u, 8u, 11u,
+    1u, 4u, 6u, 9u, 10u,
+    0u, 3u, 6u, 8u, 10u,
+    1u, 2u, 7u, 9u, 11u,
+    0u, 3u, 4u, 9u, 11u,
+    1u, 2u, 5u, 8u, 10u,
+    0u, 2u, 4u, 7u, 10u,
+    1u, 3u, 5u, 6u, 11u,
+    1u, 3u, 4u, 7u, 8u,
+    0u, 2u, 5u, 6u, 9u
+);
+
+fn get_poly_kappa(c6w: f32) -> f32 {
+    let rk = abs(c6w);
+    return select(48.0, clamp(rk, 4.0, 96.0), rk > 0.0);
+}
+
+fn eval_plane_slice_val(qp: vec4<f32>, dEff: f32, kappa: f32, startIdx: u32, count: u32) -> f32 {
+    let off = dEff * (1.0 - qp.w);
+    var maxV: f32 = -1e9;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pl = POLY_PLANES[startIdx + i];
+        maxV = max(maxV, dot(pl.xyz, qp.xyz) - pl.w * off);
+    }
+    var sumW: f32 = 0.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pl = POLY_PLANES[startIdx + i];
+        sumW = sumW + exp(kappa * (dot(pl.xyz, qp.xyz) - pl.w * off - maxV));
+    }
+    return maxV + log(sumW) / kappa;
+}
+
+fn eval_plane_slice_field(qp: vec4<f32>, dEff: f32, kappa: f32, startIdx: u32, count: u32) -> PolyS3State {
+    let omw = 1.0 - qp.w;
+    let off = dEff * omw;
+    var maxV: f32 = -1e9;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pl = POLY_PLANES[startIdx + i];
+        maxV = max(maxV, dot(pl.xyz, qp.xyz) - pl.w * off);
+    }
+    var sumW: f32 = 0.0;
+    var gp = vec4<f32>(0.0);
+    var dD: f32 = 0.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pl = POLY_PLANES[startIdx + i];
+        let w = exp(kappa * (dot(pl.xyz, qp.xyz) - pl.w * off - maxV));
+        sumW = sumW + w;
+        gp = gp + w * vec4<f32>(pl.xyz, pl.w * dEff);
+        dD = dD + w * (-pl.w * omw);
+    }
+    var st: PolyS3State;
+    st.val = maxV + log(sumW) / kappa;
+    st.gp = gp / sumW;
+    st.dD = dD / sumW;
+    return st;
+}
+
+fn eval_ngon2d_field(u: f32, v: f32, sides: u32, kappa: f32) -> Ngon2DState {
+    let step = TWO_PI / f32(sides);
+    var maxV: f32 = -1e9;
+    for (var j: u32 = 0u; j < sides; j = j + 1u) {
+        let ang = f32(j) * step;
+        maxV = max(maxV, u * cos(ang) + v * sin(ang));
+    }
+    var sumW: f32 = 0.0;
+    var g = vec2<f32>(0.0, 0.0);
+    for (var j: u32 = 0u; j < sides; j = j + 1u) {
+        let ang = f32(j) * step;
+        let c = cos(ang);
+        let s = sin(ang);
+        let w = exp(kappa * (u * c + v * s - maxV));
+        sumW = sumW + w;
+        g = g + w * vec2<f32>(c, s);
+    }
+    var outN: Ngon2DState;
+    outN.val = maxV + log(sumW) / kappa;
+    outN.g = g / sumW;
+    return outN;
+}
+
+fn eval_dodec_pyr_field(qp: vec4<f32>, dEff: f32, kappa: f32, m: u32) -> PolyS3State {
+    let omw = 1.0 - qp.w;
+    let off = dEff * omw;
+    let backN = POLY_PLANES[14u + (m ^ 1u)].xyz;
+    let backH = dot(backN, qp.xyz) + 0.65 * off;
+    var maxV: f32 = backH;
+    for (var k: u32 = 0u; k < 5u; k = k + 1u) {
+        let idx = 14u + DODEC_NBR[m * 5u + k];
+        maxV = max(maxV, dot(POLY_PLANES[idx].xyz, qp.xyz) - off);
+    }
+    let wBack = exp(kappa * (backH - maxV));
+    var sumW: f32 = wBack;
+    var gp = wBack * vec4<f32>(backN, -0.65 * dEff);
+    var dD: f32 = wBack * (0.65 * omw);
+    for (var k: u32 = 0u; k < 5u; k = k + 1u) {
+        let idx = 14u + DODEC_NBR[m * 5u + k];
+        let n = POLY_PLANES[idx].xyz;
+        let w = exp(kappa * (dot(n, qp.xyz) - off - maxV));
+        sumW = sumW + w;
+        gp = gp + w * vec4<f32>(n, dEff);
+        dD = dD + w * (-omw);
+    }
+    var st: PolyS3State;
+    st.val = maxV + log(sumW) / kappa;
+    st.gp = gp / sumW;
+    st.dD = dD / sumW;
+    return st;
+}
+
+fn eval_star_wedge_field(ux: f32, uz: f32, omw: f32, dEff: f32, kappa: f32, cj: f32, sj: f32, nuA: f32, nuB: f32, rhoEdge: f32) -> PolyS3State {
+    let n0x = nuA * cj - nuB * sj;
+    let n0z = nuA * sj + nuB * cj;
+    let n1x = nuA * cj + nuB * sj;
+    let n1z = nuA * sj - nuB * cj;
+    let h0 = n0x * ux + n0z * uz - rhoEdge * dEff * omw;
+    let h1 = n1x * ux + n1z * uz - rhoEdge * dEff * omw;
+    let h2 = (-cj) * ux + (-sj) * uz - 0.18 * dEff * omw;
+    let m = max(h0, max(h1, h2));
+    let w0 = exp(kappa * (h0 - m));
+    let w1 = exp(kappa * (h1 - m));
+    let w2 = exp(kappa * (h2 - m));
+    let invS = 1.0 / (w0 + w1 + w2);
+    var st: PolyS3State;
+    st.val = m + log(w0 + w1 + w2) / kappa;
+    st.gp = vec4<f32>(
+        (w0 * n0x + w1 * n1x + w2 * (-cj)) * invS,
+        0.0,
+        (w0 * n0z + w1 * n1z + w2 * (-sj)) * invS,
+        ((w0 + w1) * rhoEdge * dEff + w2 * 0.18 * dEff) * invS
+    );
+    st.dD = -((w0 + w1) * rhoEdge + w2 * 0.18) * omw * invS;
+    return st;
+}
+
+fn eval_poly_s3_field(qp: vec4<f32>, dEff: f32, polyKind: u32, c1: vec4<f32>, c6: vec4<f32>, c8: vec4<f32>) -> PolyS3State {
+    let kappa = get_poly_kappa(c6.w);
+    let omw = 1.0 - qp.w;
+    let off = dEff * omw;
+    var outSt: PolyS3State;
+
+    // Modes 1..7: Unified convex & space-filling polyhedra table
+    if (polyKind <= 7u) {
+        return eval_plane_slice_field(qp, dEff, kappa, POLY_SLICE_START[polyKind], POLY_SLICE_COUNT[polyKind]);
+    }
+    // Mode 8: Concave Stella Octangula (T+ U T-)
+    if (polyKind == 8u) {
+        let sp = eval_plane_slice_field(qp, dEff, kappa, 0u, 4u);
+        let sn = eval_plane_slice_field(qp, dEff, kappa, 4u, 4u);
+        let m = min(sp.val, sn.val);
+        let wp = exp(-kappa * (sp.val - m));
+        let wn = exp(-kappa * (sn.val - m));
+        let invS = 1.0 / (wp + wn);
+        outSt.val = m - log(wp + wn) / kappa;
+        outSt.gp = (wp * sp.gp + wn * sn.gp) * invS;
+        outSt.dD = (wp * sp.dD + wn * sn.dD) * invS;
+        return outSt;
+    }
+    // Mode 9: Concave Small Stellated Dodecahedron (core + 12 golden pyramids)
+    if (polyKind == 9u) {
+        let coreSt = eval_plane_slice_field(qp, dEff, kappa, 14u, 12u);
+        var minV: f32 = coreSt.val;
+        var pVals: array<f32, 12>;
+        for (var mIdx: u32 = 0u; mIdx < 12u; mIdx = mIdx + 1u) {
+            let pSt = eval_dodec_pyr_field(qp, dEff, kappa, mIdx);
+            pVals[mIdx] = pSt.val;
+            minV = min(minV, pSt.val);
+        }
+        let w0 = exp(-kappa * (coreSt.val - minV));
+        var sumW: f32 = w0;
+        var gp = w0 * coreSt.gp;
+        var dD: f32 = w0 * coreSt.dD;
+        for (var mIdx: u32 = 0u; mIdx < 12u; mIdx = mIdx + 1u) {
+            let wm = exp(-kappa * (pVals[mIdx] - minV));
+            sumW = sumW + wm;
+            if (wm > 1e-6) {
+                let pSt = eval_dodec_pyr_field(qp, dEff, kappa, mIdx);
+                gp = gp + wm * pSt.gp;
+                dD = dD + wm * pSt.dD;
+            }
+        }
+        outSt.val = minV - log(sumW) / kappa;
+        outSt.gp = gp / sumW;
+        outSt.dD = dD / sumW;
+        return outSt;
+    }
+    // Mode 10: Regular N-gon 3D Prism (+ optional helical twist)
+    if (polyKind == 10u) {
+        let rawT = abs(c1.w);
+        let sides: u32 = select(6u, u32(clamp(round(rawT), 3.0, 12.0)), rawT > 0.5);
+        let rawH = abs(c6.z);
+        let aspectH = select(0.85, clamp(rawH, 0.25, 2.2), rawH > 0.05);
+        let twist = c1.z;
+        let angTw = twist * qp.y;
+        let cTw = cos(angTw);
+        let sTw = sin(angTw);
+        let ux = qp.x * cTw - qp.z * sTw;
+        let uz = qp.x * sTw + qp.z * cTw;
+        let ring = eval_ngon2d_field(ux, uz, sides, kappa);
+        let sSide = ring.val - off;
+        let hTop = qp.y - aspectH * off;
+        let hBot = -qp.y - aspectH * off;
+        let mCap = max(sSide, max(hTop, hBot));
+        let ws = exp(kappa * (sSide - mCap));
+        let wt = exp(kappa * (hTop - mCap));
+        let wb = exp(kappa * (hBot - mCap));
+        let invCap = 1.0 / (ws + wt + wb);
+        let lgux = ws * ring.g.x * invCap;
+        let lgy = (wt - wb) * invCap;
+        let lguz = ws * ring.g.y * invCap;
+        outSt.val = mCap + log(ws + wt + wb) / kappa;
+        outSt.gp = vec4<f32>(
+            lgux * cTw + lguz * sTw,
+            lgy + twist * (-uz * lgux + ux * lguz),
+            -lgux * sTw + lguz * cTw,
+            (ws * dEff + (wt + wb) * aspectH * dEff) * invCap
+        );
+        outSt.dD = -(ws + (wt + wb) * aspectH) * omw * invCap;
+        return outSt;
+    }
+    // Mode 11: Concave N-pointed Star-Polygon 3D Prism
+    if (polyKind == 11u) {
+        let rawT = abs(c1.w);
+        let sides: u32 = select(5u, u32(clamp(round(rawT), 3.0, 10.0)), rawT > 0.5);
+        let rawH = abs(c6.z);
+        let aspectH = select(0.72, clamp(rawH, 0.25, 2.2), rawH > 0.05);
+        let twist = c1.z;
+        let angTw = twist * qp.y;
+        let cTw = cos(angTw);
+        let sTw = sin(angTw);
+        let ux = qp.x * cTw - qp.z * sTw;
+        let uz = qp.x * sTw + qp.z * cTw;
+        let halfStep = PI / f32(sides);
+        let rTip: f32 = 1.38;
+        let rRatio = max(0.32, 0.62 * cos(halfStep) - 0.12);
+        let rIn = rTip * rRatio;
+        let ex = rIn * cos(halfStep) - rTip;
+        let ez = rIn * sin(halfStep);
+        let eLen = safe_sqrt(ex * ex + ez * ez);
+        let nuA = (rIn * sin(halfStep)) / eLen;
+        let nuB = (rTip - rIn * cos(halfStep)) / eLen;
+        let rhoEdge = rTip * nuA;
+        let step = TWO_PI / f32(sides);
+        var wVals: array<f32, 10>;
+        var minV: f32 = 1e9;
+        for (var j: u32 = 0u; j < sides; j = j + 1u) {
+            let phiJ = f32(j) * step;
+            let wst = eval_star_wedge_field(ux, uz, omw, dEff, kappa, cos(phiJ), sin(phiJ), nuA, nuB, rhoEdge);
+            wVals[j] = wst.val;
+            minV = min(minV, wst.val);
+        }
+        var sumW: f32 = 0.0;
+        var sGp = vec4<f32>(0.0);
+        var sDD: f32 = 0.0;
+        for (var j: u32 = 0u; j < sides; j = j + 1u) {
+            let wj = exp(-kappa * (wVals[j] - minV));
+            sumW = sumW + wj;
+            if (wj > 1e-6) {
+                let phiJ = f32(j) * step;
+                let wst = eval_star_wedge_field(ux, uz, omw, dEff, kappa, cos(phiJ), sin(phiJ), nuA, nuB, rhoEdge);
+                sGp = sGp + wj * wst.gp;
+                sDD = sDD + wj * wst.dD;
+            }
+        }
+        let invSW = 1.0 / sumW;
+        let starVal = minV - log(sumW) / kappa;
+        sGp = sGp * invSW;
+        sDD = sDD * invSW;
+        let hTop = qp.y - aspectH * off;
+        let hBot = -qp.y - aspectH * off;
+        let mCap = max(starVal, max(hTop, hBot));
+        let ws = exp(kappa * (starVal - mCap));
+        let wt = exp(kappa * (hTop - mCap));
+        let wb = exp(kappa * (hBot - mCap));
+        let invCap = 1.0 / (ws + wt + wb);
+        let lgux = ws * sGp.x * invCap;
+        let lgy = (wt - wb) * invCap;
+        let lguz = ws * sGp.z * invCap;
+        outSt.val = mCap + log(ws + wt + wb) / kappa;
+        outSt.gp = vec4<f32>(
+            lgux * cTw + lguz * sTw,
+            lgy + twist * (-uz * lgux + ux * lguz),
+            -lgux * sTw + lguz * cTw,
+            (ws * sGp.w + (wt + wb) * aspectH * dEff) * invCap
+        );
+        outSt.dD = (ws * sDD - (wt + wb) * aspectH * omw) * invCap;
+        return outSt;
+    }
+
+    // Mode 12: Faceted Polygonal Manifold Torus (N-gon ring x M-gon tube)
+    let rawT = abs(c1.w);
+    let sides: u32 = select(6u, u32(clamp(round(rawT), 3.0, 12.0)), rawT > 0.5);
+    let rawM = abs(c6.z);
+    let tubeSides: u32 = select(4u, u32(clamp(round(rawM), 3.0, 8.0)), rawM > 0.5);
+    let majorR = select(0.92, clamp(c8.z, 0.40, 1.45), c8.z > 0.0);
+    let ring = eval_ngon2d_field(qp.x, qp.z, sides, kappa);
+    let uRing = ring.val - majorR * omw;
+    let vTube = qp.y;
+    let kMob = round(c1.z);
+    var uPol = uRing;
+    var vPol = vTube;
+    var cM: f32 = 1.0;
+    var sM: f32 = 0.0;
+    var dAlphaDx: f32 = 0.0;
+    var dAlphaDz: f32 = 0.0;
+    if (kMob != 0.0) {
+        let r1SqLoc = qp.x * qp.x + qp.z * qp.z + 1e-12;
+        let thLoc = safe_atan2(qp.z, qp.x);
+        let mobRate = kMob / f32(tubeSides);
+        let alphaMob = mobRate * thLoc;
+        cM = cos(alphaMob);
+        sM = sin(alphaMob);
+        uPol = uRing * cM - vTube * sM;
+        vPol = uRing * sM + vTube * cM;
+        dAlphaDx = -mobRate * (qp.z / r1SqLoc);
+        dAlphaDz = mobRate * (qp.x / r1SqLoc);
+    }
+    let tube = eval_ngon2d_field(uPol, vPol, tubeSides, kappa);
+    let gu = tube.g.x * cM + tube.g.y * sM;
+    let gv = -tube.g.x * sM + tube.g.y * cM;
+    let gAlpha = select(0.0, tube.g.x * (-vPol) + tube.g.y * uPol, kMob != 0.0);
+    outSt.val = tube.val - off;
+    outSt.gp = vec4<f32>(
+        gu * ring.g.x + gAlpha * dAlphaDx,
+        gv,
+        gu * ring.g.y + gAlpha * dAlphaDz,
+        gu * majorR + dEff
+    );
+    outSt.dD = -omw;
+    return outSt;
+}
+
+fn eval_poly_s3_val(qp: vec4<f32>, dEff: f32, polyKind: u32, c1: vec4<f32>, c6: vec4<f32>, c8: vec4<f32>) -> f32 {
+    if (polyKind <= 7u) {
+        return eval_plane_slice_val(qp, dEff, get_poly_kappa(c6.w), POLY_SLICE_START[polyKind], POLY_SLICE_COUNT[polyKind]);
+    }
+    return eval_poly_s3_field(qp, dEff, polyKind, c1, c6, c8).val;
+}
+
 fn eval_shell_val(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -> f32 {
     let c0 = channelsVec4[chBase + 0u];
     let c1 = channelsVec4[chBase + 1u];
@@ -213,14 +659,17 @@ fn eval_shell_val(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -> 
         );
     }
 
+    let isPoly = c6.y < -0.5;
+    let polyKind: u32 = select(0u, u32(clamp(round(-c6.y), 1.0, 12.0)), isPoly);
+
     // Azimuthal pinch + Golden-Bell cusp shaver
-    if (c6.x != 0.0) {
+    if (!isPoly && c6.x != 0.0) {
         let np = max(1.0, round(abs(c6.y)));
         let cp = cos(np * theta);
         baseRaw = baseRaw + 0.5 * c6.x * cp * v1;
         oscRaw = oscRaw + 0.5 * c6.x * cp * cos(psi);
     }
-    if (c6.z != 0.0) {
+    if (!isPoly && c6.z != 0.0) {
         let sharp = max(0.25, abs(c6.w));
         oscRaw = oscRaw + c6.z * exp(-0.5 * sharp * (1.0 - cos(psi + theta)));
     }
@@ -233,7 +682,7 @@ fn eval_shell_val(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -> 
     if (c8.x != 0.0) { oscRaw = oscRaw + c8.x * sin(13.0 * psi + 8.0 * theta + TWO_PI); }
 
     // Inter-shell braid
-    if (c1.z != 0.0) {
+    if (polyKind < 10u && c1.z != 0.0) {
         let turns = round(c1.w);
         let bph = turns * theta - psi + (f32(shellIdx) * TWO_PI) / f32(shellCount);
         oscRaw = oscRaw + c1.z * sin(bph);
@@ -243,7 +692,14 @@ fn eval_shell_val(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -> 
     let gain = select(1.0, c8.y, c8.y != 0.0);
     let delta = SUBDUCTION_CAP * safe_tanh((gain * raw) / SUBDUCTION_CAP);
     let bK = get_shell_base_b(chBase, shellIdx, shellCount);
-    return invLam * (r2 - (bK + delta));
+    let dEff = bK + delta;
+    let sTorus = r2 - dEff;
+    if (!isPoly) {
+        return invLam * sTorus;
+    }
+    let polyBlend = select(1.0, clamp(c6.x, 0.0, 1.0), c6.x > 0.0);
+    let sPoly = eval_poly_s3_val(qp, dEff, polyKind, c1, c6, c8);
+    return invLam * ((1.0 - polyBlend) * sTorus + polyBlend * sPoly);
 }
 
 fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -> ShellState {
@@ -373,8 +829,11 @@ fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -
         );
     }
 
+    let isPoly = c6.y < -0.5;
+    let polyKind: u32 = select(0u, u32(clamp(round(-c6.y), 1.0, 12.0)), isPoly);
+
     var pinchHalfCp: f32 = 0.0;
-    if (c6.x != 0.0) {
+    if (!isPoly && c6.x != 0.0) {
         let np = max(1.0, round(abs(c6.y)));
         let cp = cos(np * theta);
         let sp = sin(np * theta);
@@ -386,7 +845,7 @@ fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -
         dOscPsi = dOscPsi - pinchHalfCp * sin(psi);
     }
 
-    if (c6.z != 0.0) {
+    if (!isPoly && c6.z != 0.0) {
         let sharp = max(0.25, abs(c6.w));
         let uSum = psi + theta;
         let bell = exp(-0.5 * sharp * (1.0 - cos(uSum)));
@@ -432,7 +891,7 @@ fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -
         dOscPsi = dOscPsi + 13.0 * dc;
     }
 
-    if (c1.z != 0.0) {
+    if (polyKind < 10u && c1.z != 0.0) {
         let turns = round(c1.w);
         let bph = turns * theta - psi + (f32(shellIdx) * TWO_PI) / f32(shellCount);
         let db = c1.z * cos(bph);
@@ -457,26 +916,43 @@ fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -
     let dDR1Sq = dScale * (pinchHalfCp + v2 * oscRaw) * dv1;
     let dDR2Sq = dScale * (v1 * oscRaw) * dv2;
 
+    let bK = get_shell_base_b(chBase, shellIdx, shellCount);
+    let dEff = bK + delta;
+    let sTorus = dT - dEff;
     let dT_r1 = dr1 / (dT * r1);
+    var sVal = sTorus;
     var gp = vec4<f32>(
-        dT_r1 * qp.x - dDT * (-qp.z / r1Sq) - dDR1Sq * (2.0 * qp.x),
-        qp.y / dT - dDP * (-qp.w / r2Sq) - dDR2Sq * (2.0 * qp.y),
-        dT_r1 * qp.z - dDT * (qp.x / r1Sq) - dDR1Sq * (2.0 * qp.z),
-        dqw / dT - dDP * (qp.y / r2Sq) - dDR2Sq * (2.0 * qp.w)
+        dT_r1 * qp.x,
+        qp.y / dT,
+        dT_r1 * qp.z,
+        dqw / dT
     );
+    var cDelta: f32 = -1.0;
 
-    gp.x = gp.x - dScale * (k0 * (2.0 * w0 / hx) - k1 * (2.0 * w1 / hx));
-    gp.y = gp.y - dScale * (k2 * (2.0 * w2 / hy) - k3 * (2.0 * w3 / hy));
-    gp.z = gp.z - dScale * (k4 * (2.0 * w4 / hz) - k5 * (2.0 * w5 / hz));
-    gp.w = gp.w - dScale * (k6 * (2.0 * w6 / hw) - k7 * (2.0 * w7 / hw));
+    if (isPoly) {
+        let polyBlend = select(1.0, clamp(c6.x, 0.0, 1.0), c6.x > 0.0);
+        let invBlend = 1.0 - polyBlend;
+        let polySt = eval_poly_s3_field(qp, dEff, polyKind, c1, c6, c8);
+        sVal = invBlend * sTorus + polyBlend * polySt.val;
+        gp = invBlend * gp + polyBlend * polySt.gp;
+        cDelta = -invBlend + polyBlend * polySt.dD;
+    }
+
+    gp.x = gp.x + cDelta * (dDT * (-qp.z / r1Sq) + dDR1Sq * (2.0 * qp.x));
+    gp.y = gp.y + cDelta * (dDP * (-qp.w / r2Sq) + dDR2Sq * (2.0 * qp.y));
+    gp.z = gp.z + cDelta * (dDT * (qp.x / r1Sq) + dDR1Sq * (2.0 * qp.z));
+    gp.w = gp.w + cDelta * (dDP * (qp.y / r2Sq) + dDR2Sq * (2.0 * qp.w));
+
+    gp.x = gp.x + cDelta * dScale * (k0 * (2.0 * w0 / hx) - k1 * (2.0 * w1 / hx));
+    gp.y = gp.y + cDelta * dScale * (k2 * (2.0 * w2 / hy) - k3 * (2.0 * w3 / hy));
+    gp.z = gp.z + cDelta * dScale * (k4 * (2.0 * w4 / hz) - k5 * (2.0 * w5 / hz));
+    gp.w = gp.w + cDelta * dScale * (k6 * (2.0 * w6 / hw) - k7 * (2.0 * w7 / hw));
 
     let gq = apply_hurwitz_trn(rows, gp);
     let lam2 = lam * lam;
     let corr = lam2 * (gq.w - dot(p, gq.xyz));
     let gradS = lam * gq.xyz + corr * p;
 
-    let bK = get_shell_base_b(chBase, shellIdx, shellCount);
-    let sVal = dT - (bK + delta);
     var outState: ShellState;
     outState.val = invLam * sVal;
     outState.grad = p * sVal + invLam * gradS;
@@ -484,63 +960,67 @@ fn eval_shell_field(p: vec3<f32>, chBase: u32, shellIdx: u32, shellCount: u32) -
 }
 
 fn eval_neg_val(p: vec3<f32>, chBase: u32, shellCount: u32) -> f32 {
-    if (shellCount <= 1u) {
-        return eval_shell_val(p, chBase, 0u, 1u);
+    let nEval: u32 = select(select(2u, 4u, shellCount >= 4u), 1u, shellCount <= 1u);
+    var vals: array<f32, 4>;
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        if (k >= nEval) { break; }
+        vals[k] = eval_shell_val(p, chBase, k, shellCount);
+    }
+    if (nEval == 1u) {
+        return vals[0];
     }
     let rawK = channelsVec4[chBase + 1u].y;
     let eps = clamp(select(INTER_MANIFOLD_EPS, rawK * 0.25, rawK > 0.0), 0.004, 0.04);
     let epsSq = eps * eps;
 
-    let f0 = eval_shell_val(p, chBase, 0u, shellCount);
-    let f1 = eval_shell_val(p, chBase, 1u, shellCount);
-    let a0 = -f0;
-    let d0 = a0 - f1;
-    let p01 = 0.5 * (a0 + f1 + safe_sqrt(d0 * d0 + epsSq));
-    if (shellCount < 4u) {
+    let a0 = -vals[0];
+    let d0 = a0 - vals[1];
+    let p01 = 0.5 * (a0 + vals[1] + safe_sqrt(d0 * d0 + epsSq));
+    if (nEval < 4u) {
         return p01;
     }
-    let f2 = eval_shell_val(p, chBase, 2u, shellCount);
-    let f3 = eval_shell_val(p, chBase, 3u, shellCount);
-    let a2 = -f2;
-    let d2 = a2 - f3;
-    let p23 = 0.5 * (a2 + f3 + safe_sqrt(d2 * d2 + epsSq));
+    let a2 = -vals[2];
+    let d2 = a2 - vals[3];
+    let p23 = 0.5 * (a2 + vals[3] + safe_sqrt(d2 * d2 + epsSq));
     let dm = p01 - p23;
     return 0.5 * (p01 + p23 - safe_sqrt(dm * dm + epsSq));
 }
 
 fn eval_neg_field(p: vec3<f32>, chBase: u32, shellCount: u32) -> ShellState {
-    if (shellCount <= 1u) {
-        return eval_shell_field(p, chBase, 0u, 1u);
+    let nEval: u32 = select(select(2u, 4u, shellCount >= 4u), 1u, shellCount <= 1u);
+    var stArr: array<ShellState, 4>;
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        if (k >= nEval) { break; }
+        stArr[k] = eval_shell_field(p, chBase, k, shellCount);
+    }
+    if (nEval == 1u) {
+        return stArr[0];
     }
     let rawK = channelsVec4[chBase + 1u].y;
     let eps = clamp(select(INTER_MANIFOLD_EPS, rawK * 0.25, rawK > 0.0), 0.004, 0.04);
     let epsSq = eps * eps;
 
-    let s0 = eval_shell_field(p, chBase, 0u, shellCount);
-    let s1 = eval_shell_field(p, chBase, 1u, shellCount);
-    let a0 = -s0.val;
-    let d0 = a0 - s1.val;
+    let a0 = -stArr[0].val;
+    let d0 = a0 - stArr[1].val;
     let sq0 = max(safe_sqrt(d0 * d0 + epsSq), 1e-8);
-    let p01Val = 0.5 * (a0 + s1.val + sq0);
+    let p01Val = 0.5 * (a0 + stArr[1].val + sq0);
     let wa0 = 0.5 * (1.0 + d0 / sq0);
     let wb0 = 1.0 - wa0;
-    let p01Grad = (-wa0) * s0.grad + wb0 * s1.grad;
+    let p01Grad = (-wa0) * stArr[0].grad + wb0 * stArr[1].grad;
 
     var res: ShellState;
-    if (shellCount < 4u) {
+    if (nEval < 4u) {
         res.val = p01Val;
         res.grad = p01Grad;
         return res;
     }
-    let s2 = eval_shell_field(p, chBase, 2u, shellCount);
-    let s3 = eval_shell_field(p, chBase, 3u, shellCount);
-    let a2 = -s2.val;
-    let d2 = a2 - s3.val;
+    let a2 = -stArr[2].val;
+    let d2 = a2 - stArr[3].val;
     let sq2 = max(safe_sqrt(d2 * d2 + epsSq), 1e-8);
-    let p23Val = 0.5 * (a2 + s3.val + sq2);
+    let p23Val = 0.5 * (a2 + stArr[3].val + sq2);
     let wa2 = 0.5 * (1.0 + d2 / sq2);
     let wb2 = 1.0 - wa2;
-    let p23Grad = (-wa2) * s2.grad + wb2 * s3.grad;
+    let p23Grad = (-wa2) * stArr[2].grad + wb2 * stArr[3].grad;
 
     let dm = p01Val - p23Val;
     let sqm = max(safe_sqrt(dm * dm + epsSq), 1e-8);
@@ -555,16 +1035,18 @@ fn solve_halley_shell(ro: vec3<f32>, rd: vec3<f32>, tLoIn: f32, tHiIn: f32, chBa
     var lo = tLoIn;
     var hi = tHiIn;
     var t = 0.5 * (lo + hi);
-    let fLo0 = eval_shell_val(ro + lo * rd, chBase, shellIdx, shellCount);
-    var fLo = fLo0;
+    var fLo = eval_shell_val(ro + lo * rd, chBase, shellIdx, shellCount);
+    var lastGrad = vec3<f32>(0.0, 1.0, 0.0);
 
-    for (var s: u32 = 0u; s < 3u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
         let st = eval_shell_field(ro + t * rd, chBase, shellIdx, shellCount);
+        lastGrad = st.grad;
+        if (s == 3u) { break; }
         let fp = dot(st.grad, rd);
-        let h: f32 = 1e-3;
-        let fpP = dot(eval_shell_field(ro + (t + h) * rd, chBase, shellIdx, shellCount).grad, rd);
-        let fpM = dot(eval_shell_field(ro + (t - h) * rd, chBase, shellIdx, shellCount).grad, rd);
-        let fpp = (fpP - fpM) / (2.0 * h);
+        let h: f32 = 2e-3;
+        let fP = eval_shell_val(ro + (t + h) * rd, chBase, shellIdx, shellCount);
+        let fM = eval_shell_val(ro + (t - h) * rd, chBase, shellIdx, shellCount);
+        let fpp = (fP - 2.0 * st.val + fM) / (h * h);
         let denom = 2.0 * fp * fp - st.val * fpp;
         var dt: f32 = 0.0;
         if (abs(denom) > 1e-9) {
@@ -585,27 +1067,27 @@ fn solve_halley_shell(ro: vec3<f32>, rd: vec3<f32>, tLoIn: f32, tHiIn: f32, chBa
             t = 0.5 * (lo + hi);
         }
     }
-    let lastSt = eval_shell_field(ro + t * rd, chBase, shellIdx, shellCount);
-    let gLen = length(lastSt.grad);
-    let n = select(vec3<f32>(0.0, 1.0, 0.0), lastSt.grad / gLen, gLen > 1e-8);
+    let gLen = length(lastGrad);
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), lastGrad / gLen, gLen > 1e-8);
     return vec4<f32>(n, t);
 }
 
 fn solve_halley_neg(ro: vec3<f32>, rd: vec3<f32>, tLoIn: f32, tHiIn: f32, chBase: u32, shellCount: u32) -> vec4<f32> {
-    if (shellCount <= 1u) {
-        return solve_halley_shell(ro, rd, tLoIn, tHiIn, chBase, 0u, 1u);
-    }
     var lo = tLoIn;
     var hi = tHiIn;
     var t = 0.5 * (lo + hi);
     var fLo = eval_neg_val(ro + lo * rd, chBase, shellCount);
-    for (var s: u32 = 0u; s < 3u; s = s + 1u) {
+    var lastGrad = vec3<f32>(0.0, 1.0, 0.0);
+
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
         let st = eval_neg_field(ro + t * rd, chBase, shellCount);
+        lastGrad = st.grad;
+        if (s == 3u) { break; }
         let fp = dot(st.grad, rd);
-        let h: f32 = 1e-3;
-        let fpP = dot(eval_neg_field(ro + (t + h) * rd, chBase, shellCount).grad, rd);
-        let fpM = dot(eval_neg_field(ro + (t - h) * rd, chBase, shellCount).grad, rd);
-        let fpp = (fpP - fpM) / (2.0 * h);
+        let h: f32 = 2e-3;
+        let fP = eval_neg_val(ro + (t + h) * rd, chBase, shellCount);
+        let fM = eval_neg_val(ro + (t - h) * rd, chBase, shellCount);
+        let fpp = (fP - 2.0 * st.val + fM) / (h * h);
         let denom = 2.0 * fp * fp - st.val * fpp;
         var dt: f32 = 0.0;
         if (abs(denom) > 1e-9) {
@@ -626,9 +1108,8 @@ fn solve_halley_neg(ro: vec3<f32>, rd: vec3<f32>, tLoIn: f32, tHiIn: f32, chBase
             t = 0.5 * (lo + hi);
         }
     }
-    let lastSt = eval_neg_field(ro + t * rd, chBase, shellCount);
-    let gLen = length(lastSt.grad);
-    let n = select(vec3<f32>(0.0, 1.0, 0.0), lastSt.grad / gLen, gLen > 1e-8);
+    let gLen = length(lastGrad);
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), lastGrad / gLen, gLen > 1e-8);
     return vec4<f32>(n, t);
 }
 
@@ -804,11 +1285,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tStart = span.tEnter * invScale;
         let tEnd = min(span.tExit, bestT) * invScale;
         if (tEnd <= tStart) { continue; }
-        let dt = (tEnd - tStart) / 40.0;
+        let isPolySolid = channelsVec4[chBase + 6u].y < -0.5;
+        let solidSteps: u32 = select(40u, 72u, isPolySolid);
+        let dt = (tEnd - tStart) / f32(solidSteps);
         var tPrev = tStart;
         var fPrev = eval_neg_val(localRo + tPrev * rd, chBase, shellCount);
 
-        for (var stepIdx: u32 = 1u; stepIdx <= 40u; stepIdx = stepIdx + 1u) {
+        for (var stepIdx: u32 = 1u; stepIdx <= 72u; stepIdx = stepIdx + 1u) {
+            if (stepIdx > solidSteps) { break; }
             let tCurr = tStart + f32(stepIdx) * dt;
             let fCurr = eval_neg_val(localRo + tCurr * rd, chBase, shellCount);
             if (fPrev * fCurr <= 0.0 || fCurr <= 0.0) {
@@ -828,7 +1312,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var outRgb = solidRgb;
 
-    // 2. When diaphanousMode == 1, ALSO composite all active positive toroidal manifolds M_0..M_{N-1}
+    // 2. When diaphanousMode == 1, ALSO composite all positive toroidal/polyhedral manifolds M_0..M_{N-1}
     //    front-to-back up to bestT as translucent UProb8 Beer-Lambert membranes around the solid
     if (diaphanous) {
         var accumRgb = vec3<f32>(0.0, 0.0, 0.0);
@@ -849,7 +1333,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let tStart = span.tEnter * invScale;
             let tEnd = min(span.tExit, bestT - 1.5e-3) * invScale;
             if (tEnd <= tStart) { continue; }
-            let dt = (tEnd - tStart) / 36.0;
+            let isPolyMem = channelsVec4[chBase + 6u].y < -0.5;
+            let memSteps: u32 = select(36u, 56u, isPolyMem);
+            let dt = (tEnd - tStart) / f32(memSteps);
 
             var prevVals: array<f32, 5>;
             for (var s: u32 = 0u; s < MAX_SHELLS; s = s + 1u) {
@@ -858,8 +1344,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             var tPrev = tStart;
-            for (var stepIdx: u32 = 1u; stepIdx <= 36u; stepIdx = stepIdx + 1u) {
-                if (trans < 0.02) { break; }
+            for (var stepIdx: u32 = 1u; stepIdx <= 56u; stepIdx = stepIdx + 1u) {
+                if (stepIdx > memSteps || trans < 0.02) { break; }
                 let tCurr = tStart + f32(stepIdx) * dt;
                 for (var s: u32 = 0u; s < MAX_SHELLS; s = s + 1u) {
                     if (s >= shellCount) { break; }

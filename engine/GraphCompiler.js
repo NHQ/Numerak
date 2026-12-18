@@ -74,7 +74,7 @@ export class GraphCompiler {
         
         // Ensure opcode map is built
         if (!this.opcodeMap) {
-            this.generateMegakernel(); // Initialize opcode map if not done
+            this.buildOpcodeMap();
         }
         
         const INSTRUCTION_STRIDE = 8;
@@ -405,6 +405,30 @@ export class GraphCompiler {
             }
         }
         return { heap_map, uniforms, workgroup_vars, resource_map, required_libs, heap_gen_id };
+    }
+
+    buildOpcodeMap(graph = null) {
+        let processClasses = Array.from(new Set(processRegistry.registry.values()));
+        if (graph) {
+            const usedProcesses = new Set();
+            const nodes = Array.isArray(graph) ? graph : (graph.nodes || []);
+            for (const node of nodes) {
+                if (isControlFlowNode(node)) continue;
+                if (typeof node.process === 'string') {
+                    const processClass = processRegistry.get(node.process);
+                    if (processClass) usedProcesses.add(processClass.name);
+                } else if (node.process) {
+                    usedProcesses.add(node.process.constructor.name);
+                }
+            }
+            processClasses = processClasses.filter(ProcessClass => usedProcesses.has(ProcessClass.name));
+        }
+        let opcodeCounter = 1;
+        this.opcodeMap = new Map();
+        for (const ProcessClass of processClasses) {
+            this.opcodeMap.set(ProcessClass.name, opcodeCounter++);
+        }
+        return this.opcodeMap;
     }
 
     generateMegakernel(graph = null) {

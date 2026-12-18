@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 .DS_Store
 data/*-ubyte
 visualizer/docs/.vitepress/cache/
@@ -10,3 +10,4 @@ tests/toroidal_engine/output_v2/
 tests/manifold_torus/output_engine_cli/
 tests/manifold_torus/output_qcsp_bridge/
 residuallayers.pdf
+data/wmt14_fr_en/checkpoints/

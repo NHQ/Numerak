@@ -8,7 +8,7 @@
  * `CONFIRMED` (`UNSAT`) proofs.
  */
 
-import { createHash } from 'node:crypto';
+import { sha256Hex } from '../codec/GoldenGolay24.js';
 import { KLEENE3 } from './GoldenCapabilities.js';
 import {
     createSolverIR,
@@ -19,7 +19,7 @@ import {
     goldenSpongeHash,
     goldenSpongeXof,
     computeGoldenLucasMac
-} from '../crypto/GoldenTransportChannel.js';
+} from '../crypto/GoldenRandom.js';
 
 export const COMPOSITIONAL_SMT_CERT_FORMAT = 'numerak-compositional-smt-cert-v1';
 export const VCD_VERSION_STRING = 'Numerak Compositional Tiled SMT Verifier';
@@ -613,9 +613,7 @@ export function buildKleene3HardwareCertificate({
     };
 
     const canonicalCertJson = JSON.stringify(certBody, stableCertReplacer);
-    const certDigestSha256 = createHash('sha256')
-        .update(canonicalCertJson)
-        .digest('hex');
+    const certDigestSha256 = sha256Hex(canonicalCertJson);
 
     // Pure-Golden Cryptographic Seal (0 AES, 0 SHAKE — Golden-Sponge-512 + 218-bit F_{L_313} Lucas-Prime Poly-MAC):
     const spongeDigest32 = goldenSpongeHash(canonicalCertJson, 32);

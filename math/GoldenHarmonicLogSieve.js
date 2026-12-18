@@ -24,8 +24,6 @@
  *       Gloat threshold slack, L1 straggler prime skipping, and 1LP birthday horizon live.
  */
 
-import os from 'node:os';
-import { Worker } from 'node:worker_threads';
 import { LOG_PHI, CONSTANT_C } from '../codec/GoldenLogBridge.js';
 import { gcdBigInt } from './GAdicHenselDixonSolver.js';
 import { isqrtBigInt, modInverseBigInt } from './GoldenDerivativeHoleSieve.js';
@@ -393,10 +391,10 @@ export function lnDickmanRho(u) {
 }
 
 function defaultWorkerCount() {
-  const cores = typeof os.availableParallelism === 'function'
-    ? os.availableParallelism()
-    : (os.cpus()?.length || 4);
-  return Math.max(2, Math.min(10, cores - 1));
+  const navCores = typeof globalThis.navigator !== 'undefined' && typeof globalThis.navigator.hardwareConcurrency === 'number'
+    ? globalThis.navigator.hardwareConcurrency
+    : 8;
+  return Math.max(2, Math.min(10, navCores - 1));
 }
 
 export class GoldenHarmonicScalingMemory {
@@ -1163,8 +1161,9 @@ class WorkerVerificationFleet {
     this.rrCursor = 0;
   }
 
-  _ensureSpawned() {
+  async _ensureSpawned() {
     if (this.workers.length > 0) return;
+    const { Worker } = await import('node:worker_threads');
     const workerUrl = new URL('./GoldenHarmonicVerifyWorker.js', import.meta.url);
     for (let w = 0; w < this.numWorkers; w++) {
       const worker = new Worker(workerUrl);
@@ -1209,14 +1208,14 @@ class WorkerVerificationFleet {
   }
 
   async initSieveContext(initPayload) {
-    this._ensureSpawned();
+    await this._ensureSpawned();
     await Promise.all(
       this.workers.map((_, idx) => this._send(idx, { type: 'init_sieve', ...initPayload }))
     );
   }
 
   async prepWaveParallel(slotIdx, holeTuples) {
-    this._ensureSpawned();
+    await this._ensureSpawned();
     const H = holeTuples.length;
     const tasks = new Array(H);
     for (let hIdx = 0; hIdx < H; hIdx++) {
@@ -1244,7 +1243,7 @@ class WorkerVerificationFleet {
     if (numHits <= 0) {
       return { phaseAPassed: 0, directFactor: null, relations: [] };
     }
-    this._ensureSpawned();
+    await this._ensureSpawned();
 
     const serialHoles = holesMeta.map((h) => ({
       AStr: h.AStr,

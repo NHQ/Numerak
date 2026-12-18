@@ -1,8 +1,8 @@
 {
   "format": "numerak-golden-go-qcsp-v1",
   "version": 2,
-  "createdAt": "2026-12-10T04:03:48.032Z",
-  "checksum": "b6d2c3ba",
+  "createdAt": "2026-12-10T06:06:59.823Z",
+  "checksum": "af8b7720",
   "architecture": {
     "kind": "tiled_9x9_adversarial_qcsp",
     "tileSize": 9,
@@ -20,36 +20,36 @@
   },
   "weightStats": {
     "totalWeights": 1048576,
-    "nonZeroWeights": 81784,
-    "sparsityPct": 92.2,
-    "base3x3Active": 8364,
-    "phase3x3Active": 18465,
-    "diamond12Active": 48161,
-    "outerRing9Active": 6794,
+    "nonZeroWeights": 94532,
+    "sparsityPct": 91,
+    "base3x3Active": 8404,
+    "phase3x3Active": 18727,
+    "diamond12Active": 48598,
+    "outerRing9Active": 18803,
     "outerRingCapacity": 262144,
     "diamondCapacity": 524288
   },
   "config": {
-    "swingWeight": 18,
+    "swingWeight": 14,
     "shapeWeight": 4,
-    "posWeight": 3,
-    "chainWeight": 20,
-    "cornerWeight": 12,
+    "posWeight": 4,
+    "chainWeight": 14,
+    "cornerWeight": 20,
     "overplayWeight": 22,
     "valKneeScale": 16,
     "imprintEndgames": 600,
     "imprintBoardSize": 9,
     "imprintSeed": 1597,
-    "diamondWeight": 12,
-    "phaseWeight": 8,
+    "diamondWeight": 16,
+    "phaseWeight": 16,
     "tileSize": 9,
     "ladderWeight": 16,
-    "outerRingWeight": 4
+    "outerRingWeight": 0
   },
   "meta": {
     "modelId": "numerak-golden-go-qcsp9-v1",
-    "displayName": "Numerak GPU Tiled 9x9 Adversarial Golden QCSP9 v2 (Gen 2)",
-    "generation": 2,
+    "displayName": "Numerak GPU Tiled 9x9 Adversarial Golden QCSP9 v2 (Gen 3)",
+    "generation": 3,
     "supportedBoardSizes": [
       5,
       7,
@@ -62,7 +62,7 @@
       "batchLeaves": 4,
       "tacticalPriorBlend": 1,
       "gnnPriorWeight": 3,
-      "gnnValueWeight": 3,
+      "gnnValueWeight": 2,
       "adaptiveHalt": true,
       "reuseTree": true,
       "seed": 1597
@@ -127,22 +127,42 @@
     "lastTrainHyperparams": {
       "blendNum": 2,
       "winWeight": 2,
-      "priorStrength": 20,
-      "eliteBase": 0
+      "priorStrength": 14,
+      "eliteBase": 2
     },
     "cumulativeQcspGames": {
-      "9x9": 96,
-      "19x19": 64
+      "9x9": 172,
+      "19x19": 108
     },
     "lastArenaResult": {
-      "generation": 2,
-      "score": "12-8",
-      "avgMarginPts": 8.8,
+      "generation": 3,
+      "score": "16-8",
+      "avgMarginPts": 10,
       "byBoard": {
-        "9x9": "5-1 (+10.3 pts) | confirm 3-3 (-6 pts)",
-        "19x19": "2-2 (+24.8 pts) | confirm 2-2 (+12.8 pts)"
+        "9x9": "4-4 (+0.8 pts) | confirm 3-3 (+4 pts)",
+        "19x19": "5-1 (+17 pts) | confirm 4-0 (+27.3 pts)"
       },
-      "titleHolderGauntlet": null
+      "titleHolderGauntlet": {
+        "passed": true,
+        "score": "4-2",
+        "avgMarginPts": 2.3,
+        "holders": [
+          {
+            "gen": 1,
+            "checksum": "55e7f78d",
+            "inLineage": true,
+            "score": "4-2",
+            "wins": 4,
+            "losses": 2,
+            "avgMarginPts": 2.3,
+            "toughnessPressure": 1.822,
+            "byBoard": {
+              "9x9": "3-1 (+7.3 pts)",
+              "19x19": "1-1 (-7.5 pts)"
+            }
+          }
+        ]
+      }
     },
     "promotionHistory": [
       {
@@ -170,6 +190,33 @@
           "tileSize": 9,
           "ladderWeight": 16,
           "outerRingWeight": 4
+        }
+      },
+      {
+        "generation": 3,
+        "era": 2,
+        "strategy": "switch_net",
+        "repairedFromRegression": false,
+        "promotedAt": "2026-12-10T06:06:59.797Z",
+        "prevChecksum": "b6d2c3ba",
+        "arenaScore": "16-8",
+        "avgArenaMarginPts": 10,
+        "titleHolderGauntlet": "4-2 (66.7%, +2.3 pts vs 1 past champions: G1:4-2)",
+        "activePatterns": 94532,
+        "newPatterns": 12455,
+        "config": {
+          "swingWeight": 14,
+          "shapeWeight": 4,
+          "posWeight": 4,
+          "chainWeight": 14,
+          "cornerWeight": 20,
+          "overplayWeight": 22,
+          "valKneeScale": 16,
+          "diamondWeight": 16,
+          "phaseWeight": 16,
+          "tileSize": 9,
+          "ladderWeight": 16,
+          "outerRingWeight": 0
         }
       }
     ]

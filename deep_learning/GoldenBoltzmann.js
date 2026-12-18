@@ -1,73 +1,18 @@
 import { GoldenAST } from '../engine/CalculusParser.js';
 import { GoldenDorf } from '../engine/GoldenDorf.js';
+import {
+  FIB_I32,
+  GoldenIntRNG,
+  goldenSigmoidFraction,
+  goldenSigmoidSample
+} from '../codec/GoldenGolay24.js';
 
-/**
- * Exact 32-bit signed Fibonacci table F_0 .. F_45 (F_45 = 1,134,903,170 < 2^31 - 1).
- */
-export const FIB_I32 = (() => {
-  const f = new Int32Array(46);
-  f[0] = 0;
-  f[1] = 1;
-  for (let i = 2; i < 46; i++) f[i] = (f[i - 1] + f[i - 2]) | 0;
-  return f;
-})();
-
-/**
- * Pure 32-bit Integer Golden Weyl PRNG.
- * Uses 0x9E3779B9 = floor(2^32 / phi) for maximal equidistribution on Z / 2^32 Z.
- * Zero floating-point operations.
- */
-export class GoldenIntRNG {
-  constructor(seed = 1) {
-    this.state = (seed | 0) || 1;
-  }
-
-  nextU32() {
-    this.state = (this.state + 0x9E3779B9) | 0;
-    let z = this.state;
-    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
-    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
-    return (z ^ (z >>> 16)) >>> 0;
-  }
-
-  nextMod(modulus) {
-    return this.nextU32() % (modulus >>> 0);
-  }
-}
-
-/**
- * Pure-integer Golden Sigmoid rational fraction:
- *   sigma_phi(k) = F_{M + k} / (F_M + F_{M + k}),  with anchor M = 20 (F_20 = 6765).
- *
- * Replaces `tf.sigmoid(x) = 1 / (1 + exp(-x))` using base-phi discrete integers:
- *   k = 0  => 6765 / (6765 + 6765) = 1 / 2
- *   k = +1 => F_21 / F_22          = 10946 / 17711 ≈ phi^-1 (0.618034)
- *   k = -1 => F_19 / F_21          = 4181 / 10946  ≈ phi^-2 (0.381966)
- *
- * @param {number} actInt - Integer pre-activation
- * @param {number} [scaleDiv=233] - Integer temperature divisor (default F_13 = 233)
- * @returns {{ numer: number, denom: number, stepK: number }}
- */
-export function goldenSigmoidFraction(actInt, scaleDiv = FIB_I32[13]) {
-  const M = 20;
-  const div = scaleDiv > 0 ? (scaleDiv | 0) : 1;
-  let k = (actInt / div) | 0;
-  if (k > 20) k = 20;
-  if (k < -19) k = -19;
-  const numer = FIB_I32[M + k];
-  const denom = (FIB_I32[M] + numer) | 0;
-  return { numer, denom, stepK: k };
-}
-
-/**
- * Stochastic binary draw from the pure-integer Golden Sigmoid using GoldenIntRNG.
- */
-export function goldenSigmoidSample(actInt, scaleDiv, rng) {
-  const { numer, denom } = goldenSigmoidFraction(actInt, scaleDiv);
-  if (numer <= 0) return 0;
-  if (numer >= denom) return 1;
-  return rng.nextMod(denom) < (numer >>> 0) ? 1 : 0;
-}
+export {
+  FIB_I32,
+  GoldenIntRNG,
+  goldenSigmoidFraction,
+  goldenSigmoidSample
+};
 
 /**
  * Pure-Integer Golden Boltzmann Machine (`GoldenBoltzmann`).
