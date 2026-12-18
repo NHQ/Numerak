@@ -51,4 +51,8 @@ npx vite build react-apps/go-viz --base=/examples/go-viz-app/ --outDir ../../doc
 echo "-> Building numerak-site"
 npx vite build react-apps/numerak-site --base=/examples/numerak-site-app/ --outDir ../../docs/public/examples/numerak-site-app --emptyOutDir
 
+# Build polyhedra-viz
+echo "-> Building polyhedra-viz"
+npx vite build react-apps/polyhedra-viz --base=/examples/polyhedra-viz-app/ --outDir ../../docs/public/examples/polyhedra-viz-app --emptyOutDir
+
 echo "Done."
