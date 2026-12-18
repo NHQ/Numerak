@@ -287,6 +287,17 @@ export {
     mapRealSecpPointToGoldenCliffordTorus,
     mapSecpPointToGoldenConic
 } from './math/GoldenSecpCurveMorphismAnalyzer.js';
+export {
+    crackSecpViaAlgebraicGoldenTorusSubgroup,
+    detectAlgebraicSubgroupTorusDimension,
+    eval40DIsoclinicTorusBasis,
+    findGoldenFieldCubeRootOfUnity,
+    makeAlgebraicSubgroupSecpCurve,
+    mapSecpSubgroupPointViaGoldenTatePairing,
+    optimizeHurwitzIsoclinicBasinUniformity,
+    run40DIsoclinicTorusHomomorphismExperiment,
+    train40DIsoclinicTorusCharacterWarp
+} from './math/Golden40DIsoclinicTorusSubgroupRegressor.js';
 export * from './codec/GoldenLogBridge.js';
 export * from './codec/GoldenGloat.js';
 export * from './codec/SoftIEEEFloat.js';

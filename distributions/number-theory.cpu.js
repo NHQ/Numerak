@@ -106,6 +106,7 @@ export {
   traceCurveSemaevPinholeCascade
 } from '../math/GoldenSemaevCurveSmoothingCracker.js';
 export * from '../math/GoldenSecpCurveMorphismAnalyzer.js';
+export * from '../math/Golden40DIsoclinicTorusSubgroupRegressor.js';
 
 export const DISTRIBUTION_META = Object.freeze({
   tier: 'number-theory',
