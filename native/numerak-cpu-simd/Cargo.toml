@@ -1,0 +1,28 @@
+[package]
+name = "numerak-cpu-simd"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency #![no_std] core::simd pure-integer CPU, Multi-Core, and WASM simd128 accelerator for Numerak RNS-NTT FHE, ARX/Lucas AEAD, Gloat ALU, and MWN arithmetic"
+
+[lib]
+name = "numerak_cpu_simd"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "numerak-simd-bench"
+path = "src/bin/numerak_simd_bench.rs"
+required-features = ["std"]
+
+[features]
+default = ["std"]
+std = []
+napi = ["std"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

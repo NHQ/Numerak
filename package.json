@@ -32,6 +32,7 @@
     "./smt/webgpu": "./distributions/smt.webgpu.js",
     "./ghil": "./distributions/ghil.js",
     "./ast-bridges": "./distributions/ast-bridges.js",
+    "./cpu-simd": "./distributions/cpu-simd.js",
     "./*": "./*"
   },
   "dependencies": {
