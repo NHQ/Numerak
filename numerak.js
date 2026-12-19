@@ -464,4 +464,5 @@ export * from './deep_learning/GoldenHardwareIntentDSL.js';
 export * from './deep_learning/GoldenCryptoMetaScaledSmtFoldIn.js';
 export * from './deep_learning/GoldenTiledEnergyManifoldStack.js';
 export * from './deep_learning/GoldenEnergyBasedTiledTransformerWebGPU.js';
+export * from './deep_learning/GoldenSyntaxNeuralIRAndDiffusedGrammarSMT.js';
 export * from './deep_learning/GoldenGeneralSeq2SeqEnergyPipelineWebGPU.js';
