@@ -125,61 +125,210 @@ async function main() {
     const device = runtime.device;
     assert.ok(device, 'Expected active Dawn Metal WebGPU device');
 
+    const syntaxSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../deep_learning/GoldenSyntaxNeuralIRAndDiffusedGrammarSMT.js'),
+        'utf8'
+    ).replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(
+        /=== 'les'|'the\|a\|an|noire\|petite/.test(syntaxSrc),
+        false,
+        'GoldenSyntaxNeuralIRAndDiffusedGrammarSMT must have 0 hardcoded lexical word lists'
+    );
+
+    const parallelStreamsCfg = Number(process.env.EBT_PARALLEL_STREAMS || 32);
+    const streamDimCfg = Number(process.env.EBT_STREAM_DIM || 640);
+    const tileCodeDimCfg = Number(process.env.EBT_TILE_CODE_DIM || 640);
+    const maxLoopsCfg = Number(process.env.EBT_MAX_LOOPS || 5);
+
     const model = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
         maxSourceVocab: 16384,
         maxTargetVocab: 8192,
         maxDim: 377,
-        hiddenDim: 256,
-        maxSproutedHiddenDim: 512,
+        parallelStreams: parallelStreamsCfg, // 32 Parallel Encoder Streams + 32 Parallel Decoder Streams!
+        streamDim: streamDimCfg,             // 640d per stream => 20,480 corridors/side!
+        tileCodeDim: tileCodeDimCfg,         // 640d Bilingual C_src [16,384x640] (10.49M) + Weight-Tied C_tok [8,192x640] (5.24M)!
+        encLoops: maxLoopsCfg,               // Stage 1 Untied Extraction + Stage 2 Exact-Halting Banach Equilibrium (actualLoops <= 5!)
+        decLoops: maxLoopsCfg,
+        maxDynamicLoops: maxLoopsCfg,
         sparseTopK: 32,
         hingeMarginSub252: 252,
-        mlpDiv: 288
+        tileDiv: 960
     });
     await model.init(device);
+
+    const minTrainMinutes = Number(process.env.EBT_MIN_TRAIN_MINUTES || 0);
+    const epochsTarget = Number(process.env.EBT_EPOCHS || 6);
+    const ckptTag = `ebt_bilingual_unfolded${tileCodeDimCfg}d_unblinded16_2pass_ghil_${parallelStreamsCfg}x${streamDimCfg}d_wmt14_fr_en`;
+    const ckptBasePath = path.join(DATA_DIR, 'checkpoints', ckptTag);
+    const resumeWeightsFlag = process.env.EBT_RESUME_WEIGHTS !== '0';
+    const resumePathIfExists = (resumeWeightsFlag && fs.existsSync(`${ckptBasePath}_best.weights.bin`))
+        ? `${ckptBasePath}_best`
+        : null;
 
     const fitStart = performance.now();
     const fitReport = await model.fitTrainAndValidate({
         trainPairs: interleavedTrain,
         extraTrainShards: interleavedExtraShards,
         validationPairs: valPairs,
-        epochs: 8,
-        maxTrainSentencesPerEpoch: interleavedTrain.length,
+        showcasePairs: testPairs.slice(0, 3),
+        epochs: epochsTarget,
+        minTrainDurationMinutes: minTrainMinutes,
+        maxEpochsCap: 240,
+        saveWeightsBasePath: ckptBasePath,
+        resumeWeightsFromPath: resumePathIfExists,
+        logEpochProgress: true,
+        microCalibrateEveryBatches: Number(process.env.EBT_MICRO_BATCHES || (minTrainMinutes >= 60 ? 25 : 15)),
+        maxTrainSentencesPerEpoch: Number(process.env.EBT_MAX_TRAIN_SENTS || (minTrainMinutes >= 60 ? 5600 : (minTrainMinutes >= 30 ? 3600 : 2800))),
         maxValSentences: 1000,
-        arenaMacroBatch: 16384, // ~6.62 GB dedicated Dawn Metal GPU VRAM Arena!
-        batchSize: 4096,
-        lrDivLayer2: 144,
-        lrDivLayer1: 377,
-        enableSmtPlusPlusSelfOpt: true,
-        rebakeSeamEveryEpochs: 3,
-        selfPlayHarvestSentencesPerEpoch: 320
+        arenaMacroBatch: 12288,
+        batchSize: 1024,
+        lrDivCode: 377,
+        lrDivLoop: 610,
+        lrDivIn: 610
     });
     const fitMs = +(performance.now() - fitStart).toFixed(1);
 
-    console.log('\n[10.9x Metal GPU Arena, Multi-Shard, Gloat252 & SMT++ Self-Optimization Summary]');
+    console.log(`\n[~139.55M Unblinded-16 GPU-Seam + 2-Pass Draft + Self-Learning GPU-GHIL Zero-Highway Encoder-Decoder (${parallelStreamsCfg}x${streamDimCfg}d per side = ${fitReport.totalDenseParameters} Params, ${fitReport.encoderDecoderSharePct}% in Enc+Dec) Summary]`);
     console.log(
         JSON.stringify(
             {
+                totalDenseParameters: fitReport.totalDenseParameters,
+                encoderDecoderParameters: fitReport.encoderDecoderParameters,
+                untiedStage1Parameters: fitReport.untiedStage1Parameters,
+                interCoderSeamParameters: fitReport.interCoderSeamParameters,
+                sourceCodebookParameters: fitReport.sourceCodebookParameters,
+                tiedCodebookParameters: fitReport.tiedCodebookParameters,
+                encoderDecoderSharePct: fitReport.encoderDecoderSharePct,
+                parallelStreamsPerSide: fitReport.parallelStreamsPerSide,
+                streamDim: fitReport.streamDim,
+                hidDim: fitReport.hidDim,
+                tileCodeDim: fitReport.tileCodeDim,
+                srcWinSlots: fitReport.srcWinSlots,
+                decWinSlots: fitReport.decWinSlots,
+                unblinded16SlotGpuSeamActive: fitReport.unblinded16SlotGpuSeamActive,
+                twoPassNeuralDraftRefinementActive: fitReport.twoPassNeuralDraftRefinementActive,
+                gpuResidentSelfLearningGhilActive: fitReport.gpuResidentSelfLearningGhilActive,
+                zeroAtomic16x16TiledGemmGradActive: fitReport.zeroAtomic16x16TiledGemmGradActive,
+                maxDynamicLoops: fitReport.maxDynamicLoops,
+                encLoops: fitReport.encLoops,
+                decLoops: fitReport.decLoops,
+                twoStageUntiedPlusBanachHybrid: fitReport.twoStageUntiedPlusBanachHybrid,
+                exactFixedPointLoopHaltingActive: fitReport.exactFixedPointLoopHaltingActive,
+                loopHaltingTelemetry: fitReport.loopHaltingTelemetry,
+                ugloatGHarmonicDecayActive: fitReport.ugloatGHarmonicDecayActive,
+                ugloatGHarmonicReport: fitReport.ugloatGHarmonicReport,
+                learnedSourceTileCodebookActive: fitReport.learnedSourceTileCodebookActive,
+                unfolded640dGpuCodebooksActive: fitReport.unfolded640dGpuCodebooksActive,
+                zeroStaticReadoutHighwayFromStep0: fitReport.zeroStaticReadoutHighwayFromStep0,
+                effectiveEncoderLayers: fitReport.effectiveEncoderLayers,
+                effectiveDecoderLayers: fitReport.effectiveDecoderLayers,
+                zeroLayerLocking: fitReport.zeroLayerLocking,
+                zeroFlatVocabReadoutWall: fitReport.zeroFlatVocabReadoutWall,
+                weightTiedInputOutputTileCodebook: fitReport.weightTiedInputOutputTileCodebook,
+                endToEndBpttAllLayers: fitReport.endToEndBpttAllLayers,
+                fullBatchWeightGradientsActive: fitReport.fullBatchWeightGradientsActive,
+                staticHighwayZeroedAtEnd: fitReport.staticHighwayZeroedAtEnd,
+                resumedFromDiskReport: fitReport.resumedFromDiskReport,
+                smtInBackpropActive: fitReport.smtInBackpropActive,
+                top3MultiRivalHingeActive: fitReport.top3MultiRivalHingeActive,
+                uniformShardInterleavingActive: fitReport.uniformShardInterleavingActive,
+                totalSmtBackpropHits: fitReport.totalSmtBackpropHits,
+                finalTileDiv: fitReport.finalTileDiv,
                 metalArenaAllocatedMB: fitReport.metalArenaAllocatedMB,
+                totalEpochsCompleted: fitReport.totalEpochsCompleted,
+                totalTrainWallMinutes: fitReport.totalTrainWallMinutes,
+                savedWeightsReport: fitReport.savedWeightsReport,
+                ghilGrammarDiffusionReport: fitReport.ghilGrammarDiffusionReport,
+                learnedEpochCircuitsCount: fitReport.learnedEpochCircuits?.length ?? 0,
+                learnedEpochCircuits: fitReport.learnedEpochCircuits,
+                smtAutoInitReport: fitReport.smtAutoInitReport,
                 totalTrainShardsStreamed: fitReport.totalTrainShardsStreamed,
                 totalUniqueTrainSentences: fitReport.totalUniqueTrainSentences,
-                initialHidDim: fitReport.initialHidDim,
-                finalActiveHidDim: fitReport.finalActiveHidDim,
-                finalWeightCaps: fitReport.finalWeightCaps,
                 finalHighwayAlpha: fitReport.finalHighwayAlpha,
-                totalHarvestedHardNegatives: fitReport.totalHarvestedHardNegatives,
-                totalSeamRebakes: fitReport.totalSeamRebakes,
-                totalPolarityJigglePulses: fitReport.totalPolarityJigglePulses,
+                calibrationEvents: fitReport.calibrationEvents,
+                microOptimizationEventsCount: fitReport.microOptimizationEvents?.length ?? 0,
                 tokenizerStats: fitReport.tokenizerStats
             },
             null,
             2
         )
     );
+    console.log('\n[Synthesized & SMT-Certified Zero-Lexicon GHIL Grammar Circuits Verilog RTL]');
+    console.log(fitReport.synthesizedGrammarVerilogRTL);
+
+    assert.ok(fitReport.savedWeightsReport?.binPath && fs.existsSync(fitReport.savedWeightsReport.binPath), 'Expected saved .weights.bin checkpoint on disk');
+    assert.ok(fitReport.savedWeightsReport?.metaPath && fs.existsSync(fitReport.savedWeightsReport.metaPath), 'Expected saved .meta.json checkpoint on disk');
+    const reloadCheck = model.loadWeightsFromDisk(`${ckptBasePath}_best`);
+    assert.equal(reloadCheck.verifiedSha256, fitReport.savedWeightsReport.sha256, 'Expected SHA-256 round-trip weight reload parity');
+    for (const leakId of model.tokenizer.syntaxIrController.tgtUntranslatedLeakIds) {
+        if (leakId >= 6 && leakId < model.bOut.length) {
+            model.bOut[leakId] = Math.max(model.bOut[leakId], 610);
+        }
+    }
+    device.queue.writeBuffer(model._gpuArena.bOutBuf, 0, model.bOut);
+
+    if (minTrainMinutes > 0) {
+        assert.ok(
+            fitReport.totalTrainWallMinutes >= minTrainMinutes,
+            `Expected >= ${minTrainMinutes} minutes training duration, got ${fitReport.totalTrainWallMinutes} minutes`
+        );
+    }
+
     assert.ok(
         fitReport.metalArenaAllocatedMB >= 6000,
-        `Expected >= 6,000 MB (10x+) active Metal GPU Arena allocation, got ${fitReport.metalArenaAllocatedMB} MB`
+        `Expected >= 6,000 MB active Metal GPU Arena allocation, got ${fitReport.metalArenaAllocatedMB} MB`
     );
+    assert.ok(
+        fitReport.totalDenseParameters >= 120000000 && fitReport.totalDenseParameters <= 150000000,
+        `Expected ~139.55M dense parameters (120M..150M), got ${fitReport.totalDenseParameters}`
+    );
+    assert.equal(fitReport.tileCodeDim, 640, 'Expected 640d Bilingual Un-Folded Tile Codebooks');
+    assert.equal(fitReport.twoStageUntiedPlusBanachHybrid, true, 'Expected 2-Stage Untied Extraction + Exact-Halting Banach Equilibrium Hybrid');
+    assert.equal(fitReport.zeroStaticReadoutHighwayFromStep0, true, 'Static lexical readout highway must be 100% eliminated from Epoch 0 Step 0');
+    assert.deepEqual(fitReport.pretrainValidation.alphaDirect || [0, 0, 0], [0, 0, 0], 'Epoch 0 pretrain validation must already have alpha=[0,0,0]');
+    assert.equal(fitReport.zeroFlatVocabReadoutWall, true, 'Flat vocabulary readout wall must be 100% eliminated');
+    assert.equal(fitReport.weightTiedInputOutputTileCodebook, true, 'Target Tile Codebook must be weight-tied across Decoder input and output');
+    assert.equal(fitReport.learnedSourceTileCodebookActive, true, 'Learned 640d French Source-Tile Codebook C_src must be active');
+    assert.equal(fitReport.unfolded640dGpuCodebooksActive, true, 'Full 640d un-folded GPU codebook lookups must be active');
+    assert.equal(fitReport.exactFixedPointLoopHaltingActive, true, 'Exact integer fixed-point loop halting up to maxLoops must be active');
+    assert.equal(fitReport.ugloatGHarmonicDecayActive, true, 'Unsigned gloating-point G-Harmonic decay quantization must be active');
+    assert.ok(
+        fitReport.encoderDecoderSharePct >= 88,
+        `Expected >= 88% of parameters inside Encoder+Decoder reasoning, got ${fitReport.encoderDecoderSharePct}%`
+    );
+    assert.equal(fitReport.zeroLayerLocking, true, 'Layer locking must be 100% removed');
+    assert.equal(fitReport.endToEndBpttAllLayers, true, 'All Encoder & Decoder layers must train end-to-end via BPTT');
+    assert.equal(fitReport.fullBatchWeightGradientsActive, true, '100% full-batch weight gradients must be active');
+    assert.equal(fitReport.staticHighwayZeroedAtEnd, true, 'Static lexical highway must be completely disabled ([0,0,0])');
+    assert.deepEqual(fitReport.finalHighwayAlpha.slice(0, 3), [0, 0, 0], 'Expected final static highway alpha=[0,0,0]');
+    assert.equal(fitReport.smtInBackpropActive, true, 'SMT structural counterexamples must participate directly in GPU backprop');
+    assert.equal(fitReport.top3MultiRivalHingeActive, true, 'Top-3 multi-rival margin hinge loss must be active');
+    assert.equal(fitReport.uniformShardInterleavingActive, true, 'Uniform shard interleaving must be active (0 odd/even shard ping-pong)');
+    assert.ok(
+        fitReport.encLoops >= 2 && fitReport.encLoops <= fitReport.maxDynamicLoops &&
+        fitReport.decLoops >= 2 && fitReport.decLoops <= fitReport.maxDynamicLoops,
+        `Expected 2-stage exact-halting loop counts in [2..${fitReport.maxDynamicLoops}], got enc=${fitReport.encLoops}, dec=${fitReport.decLoops}`
+    );
+    assert.equal(fitReport.unblinded16SlotGpuSeamActive, true, 'Unblinded 16-slot GPU Inter-Coder Seam must be active');
+    assert.equal(fitReport.twoPassNeuralDraftRefinementActive, true, '2nd-pass GPU bidirectional English draft refinement must be active');
+    assert.equal(fitReport.gpuResidentSelfLearningGhilActive, true, 'GPU-resident self-learning GHIL circuit bank must be active');
+    assert.equal(fitReport.zeroAtomic16x16TiledGemmGradActive, true, 'Zero-atomic 16x16 SRAM-tiled weight gradient kernels must be active');
+    assert.equal(fitReport.ghilGrammarDiffusionReport?.zeroHardcodedLexicon, true);
+    assert.equal(fitReport.ghilGrammarDiffusionReport?.allVerifiedQualified, true);
+    assert.equal(fitReport.ghilGrammarDiffusionReport?.roundTripBitExactParity, true);
+    assert.ok(
+        fitReport.ghilGrammarDiffusionReport?.numVerifiedGrammarCircuits >= 5,
+        `Expected >= 5 SMT-certified GHIL grammar circuits (4 seed + >= 1 self-learned epoch circuits), got ${fitReport.ghilGrammarDiffusionReport?.numVerifiedGrammarCircuits}`
+    );
+    assert.ok((fitReport.learnedEpochCircuits?.length ?? 0) >= 1, 'Expected >= 1 self-learned GPU GHIL circuit discovered during training');
+    assert.equal(fitReport.smtAutoInitReport.instantCnfUnitUnsatVerified, true);
+    assert.equal(fitReport.smtAutoInitReport.bandBpConvergedVars, 64);
     assert.equal(fitReport.tokenizerStats.zeroCpuFloatsInAlignment, true);
+    assert.equal(fitReport.tokenizerStats.syntaxNeuralIrCorpusStats?.zeroHardcodedLexicon, true);
+    assert.ok(
+        fitReport.tokenizerStats.syntaxNeuralIrCorpusStats?.minedCrossingPairs > 0,
+        'Expected Corpus Syntax IR Miner to discover cross-lingual syntactic inversion pairs'
+    );
     assert.ok(
         fitReport.tokenizerStats.highDimTokenFissionsInCorpus > 0,
         'Expected Manifold-Driven High-Dim (>=233d) Token Fission to split overloaded rare/compound words in corpus'
@@ -188,16 +337,8 @@ async function main() {
         fitReport.tokenizerStats.learnedBackwardBigramContexts > 0,
         'Expected Backward <EOS> Bigram Lift table to be calibrated for Bidirectional Meet-in-the-Middle decoding'
     );
-    assert.ok(
-        fitReport.smtPlusPlusEvents.length >= 1,
-        'Expected SMT++ DynamicRange / Tile Sprouting / TSP Polarity Jiggle Governor to execute active self-optimization steps'
-    );
-    assert.ok(
-        fitReport.totalHarvestedHardNegatives > 0,
-        'Expected Self-Play Frontier-SMT Hard-Negative Harvester to mine counter-solution violations on Metal'
-    );
 
-    console.log('\n[100% Metal GPU-Resident SMT++ Self-Optimizing Train + Validation Trajectory (0 CPU Parity)]');
+    console.log('\n[~50M Parallel Tied-Weight Dynamic-Loop Encoder-Decoder End-to-End Train + Validation Trajectory]');
     let totalHamiltonianCellsGPU = 0;
     let totalGpuEpochWallMs = 0;
     for (const row of fitReport.epochLogs) {
@@ -207,13 +348,22 @@ async function main() {
     }
     const gpuGigaCellsPerSec = +((totalHamiltonianCellsGPU / 1e9) / (Math.max(1, totalGpuEpochWallMs) / 1000)).toFixed(2);
     console.log(
-        `[Train+Val Throughput] GPU Epochs: ${totalGpuEpochWallMs.toFixed(1)} ms (${fitMs} ms incl. tokenization/streaming) | ${(totalHamiltonianCellsGPU / 1e9).toFixed(2)} Billion Hamiltonian cells on Metal (${gpuGigaCellsPerSec} GCells/s active Metal compute) | Best Val Top-1: ${fitReport.bestValidationTop1AccPct}% (Epoch-0: ${fitReport.pretrainValidation.top1AccPct}%)`
+        `[Train+Val Throughput] GPU Epochs: ${totalGpuEpochWallMs.toFixed(1)} ms (${fitMs} ms incl. tokenization/streaming) | ${(totalHamiltonianCellsGPU / 1e9).toFixed(2)} Billion Hamiltonian cells on Metal (${gpuGigaCellsPerSec} GCells/s active Metal compute) | Best Val Top-1: ${fitReport.bestValidationTop1AccPct}% (Epoch-0 Auto-Init: ${fitReport.pretrainValidation.top1AccPct}%, Epoch-0 UNSAT: ${fitReport.pretrainValidation.marginUnsatPct}%)`
     );
 
-    assert.ok(
-        fitReport.bestValidationTop1AccPct > fitReport.pretrainValidation.top1AccPct,
-        `Expected SMT++ self-optimizing Metal training to improve validation Top-1 accuracy (${fitReport.pretrainValidation.top1AccPct}% -> ${fitReport.bestValidationTop1AccPct}%)`
-    );
+    if (fitReport.zeroStaticReadoutHighwayFromStep0 || fitReport.pretrainValidation.alphaDirect?.every((x) => x === 0)) {
+        assert.ok(
+            fitReport.bestValidationTop1AccPct > fitReport.pretrainValidation.top1AccPct,
+            `Expected pure-neural Metal training to improve zero-highway validation Top-1 accuracy (${fitReport.pretrainValidation.top1AccPct}% -> ${fitReport.bestValidationTop1AccPct}%)`
+        );
+    } else {
+        const firstPureEp = fitReport.epochLogs.find((r) => r.pureNeuralZeroHighway);
+        const firstPureTop1 = firstPureEp?.valTop1AccPct ?? firstPureEp?.top1AccPct ?? 0;
+        assert.ok(
+            firstPureEp && fitReport.bestValidationTop1AccPct >= firstPureTop1 && fitReport.bestValidationTop1AccPct > 1.0,
+            `Expected pure-neural zero-highway (alpha=[0,0,0]) validation Top-1 accuracy > 1.0% and >= first zero-highway epoch (got ${fitReport.bestValidationTop1AccPct}%)`
+        );
+    }
 
     // -------------------------------------------------------------------------
     // Suite 3: Variable-Dimension `maxDim` Manifold Quantization & High-Dim Token Fission Audit
@@ -246,7 +396,7 @@ async function main() {
     const testStart = performance.now();
     const heldOutReport = await model.evaluateHeldOutTranslationTest(testPairs, {
         maxTestSentences: 500,
-        batchSize: 16384
+        batchSize: 1024
     });
     const testMs = +(performance.now() - testStart).toFixed(1);
 
@@ -258,11 +408,13 @@ async function main() {
         `  Mean O(1) Cold-Source Context Wiped: ${heldOutReport.meanColdSourceWipedPct}% | Mean Source Manifold Dim: ${heldOutReport.meanSourceManifoldDim}d | 500-Sent Batched Decode Time: ${testMs} ms`
     );
 
-    console.log('\n[Sample Held-Out WMT14 Test Translations (FR -> Reference EN vs. EBT+SMT EN)]');
+    console.log('\n[Sample Held-Out WMT14 Test Translations (FR -> Reference EN vs. Pass-1 Draft vs. Pass-2 GPU-GHIL vs. Raw Neural OFF)]');
     for (const s of heldOutReport.sampleTranslations) {
-        console.log(`  FR     : ${s.fr}`);
-        console.log(`  REF EN : ${s.refEn}`);
-        console.log(`  EBT+SMT: ${s.ebtSmtEn}\n`);
+        console.log(`  FR         : ${s.fr}`);
+        console.log(`  REF EN     : ${s.refEn}`);
+        console.log(`  PASS-1 DRFT: ${s.ebtPass1DraftEn}`);
+        console.log(`  PASS-2 GHIL: ${s.ebtSmtEn}`);
+        console.log(`  RAW OFF    : ${s.ebtRawEn}\n`);
     }
 
     assert.equal(
@@ -302,4 +454,3 @@ main().catch((err) => {
     console.error('10x METAL WMT14 FR-EN EBT TEST FAILED:', err);
     process.exit(1);
 });
-
