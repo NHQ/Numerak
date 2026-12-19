@@ -432,6 +432,7 @@ export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/processes/GoldenGloatProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenCoreRns7.js';
+export * from './engine/NumerakCpuSimd.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRandom.js';
 export * from './crypto/GoldenFHEMinimal.js';
