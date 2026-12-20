@@ -432,6 +432,7 @@ export * from './engine/processes/SRSZKoggeStoneProcess.js';
 export * from './engine/processes/GoldenGloatProcess.js';
 export * from './engine/LucasDyadicTowerAndSRM.js';
 export * from './engine/GoldenCoreRns7.js';
+export * from './engine/NumerakCpuSimd.js';
 export * from './engine/GoldenSubductiveDiffusionAndPlanner.js';
 export * from './crypto/GoldenRandom.js';
 export * from './crypto/GoldenFHEMinimal.js';
@@ -444,6 +445,29 @@ export * from './crypto/GoldenSymbolicShiftHE.js';
 export * from './crypto/GoldenHE128.js';
 export * from './crypto/GoldenCryptoWorkerPool.js';
 export * from './crypto/GoldenFHEPipeline.js';
+export {
+  FHE_NOISE_STATUS,
+  FheExpr,
+  FheProgramContext,
+  defineFheProgram
+} from './crypto/sdk/FheCompiler.js';
+export { createFheClient } from './crypto/sdk/FheClient.js';
+export { createFheHost } from './crypto/sdk/FheHost.js';
+export {
+  FheType,
+  serializeEvalKeyBundle,
+  deserializeEvalKeyBundle,
+  serializeInputPackage,
+  deserializeInputPackage,
+  serializeResultPackage,
+  deserializeResultPackage,
+  serializeChunkFrame,
+  deserializeChunkFrame,
+  serializeProgramBundle,
+  deserializeProgramBundle
+} from './crypto/sdk/FheSchemaAndCodec.js';
+export * from './crypto/sdk/FheThresholdPrimitives.js';
+export * from './crypto/sdk/FheBlindTapePrimitives.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';
