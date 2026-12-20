@@ -33,6 +33,10 @@
     "./ghil": "./distributions/ghil.js",
     "./ast-bridges": "./distributions/ast-bridges.js",
     "./cpu-simd": "./distributions/cpu-simd.js",
+    "./fhe-sdk": "./distributions/fhe-sdk.js",
+    "./fhe-sdk/compiler": "./distributions/fhe-sdk.compiler.js",
+    "./fhe-sdk/client": "./distributions/fhe-sdk.client.js",
+    "./fhe-sdk/host": "./distributions/fhe-sdk.host.js",
     "./*": "./*"
   },
   "dependencies": {
