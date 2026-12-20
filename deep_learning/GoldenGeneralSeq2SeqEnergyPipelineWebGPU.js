@@ -4444,7 +4444,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         weightFormat = 'gloat16',
         gloat8Profile = 'gloat8_q2_phys',
         tieBilingualCodebook = false,
-        preprojectCrossEnc = false
+        preprojectCrossEnc = false,
+        numUntiedLoopStages = 1
     } = {}) {
         this.device = device;
         this.outputMacroSlots = (outputMacroSlots | 0) >= 4 ? 4 : 1;
@@ -4456,6 +4457,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.tieBilingualCodebook = Boolean(tieBilingualCodebook);
         this.effectiveTieCodebook = false;
         this.preprojectCrossEnc = Boolean(preprojectCrossEnc);
+        this.numUntiedLoopStages = Math.max(1, Math.min(4, numUntiedLoopStages | 0));
         this.tokenizer = new GoldenGeneralSubwordTileTokenizer({
             maxSourceVocab,
             maxTargetVocab,
@@ -4508,6 +4510,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.bEncStage1 = null;
         this.wEncLoopPacked = null;
         this.bEncLoop = null;
+        this.wEncLoopStages = [];
+        this.bEncLoopStages = [];
 
         this.wDecInPacked = null;
         this.bDecIn = null;
@@ -4517,6 +4521,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.wDecLoopPacked = null;
         this.wCrossLoopPacked = null;
         this.bDecLoop = null;
+        this.wDecLoopStages = [];
+        this.wCrossLoopStages = [];
+        this.bDecLoopStages = [];
         this.wTileProjPacked = null;
         this.bTileProj = null;
 
@@ -4591,12 +4598,15 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const V = this.numVocab;
 
         this.effectiveTieCodebook = Boolean(this.tieBilingualCodebook && VSrc === V);
+        const KLoop = this.numUntiedLoopStages;
 
         const encStage1Params = (P * Ds * Ds) + H;
         const decStage1Params = (this.preprojectCrossEnc ? (P * Ds * Ds) : (P * Ds * Ds) * 2) + H;
+        const encLoopTotalParams = KLoop * ((P * Ds * Ds) + H);
+        const decLoopTotalParams = KLoop * ((P * Ds * Ds) + H) + (this.preprojectCrossEnc ? (P * Ds * Ds) : KLoop * (P * Ds * Ds));
         const seamParams = M + 64;
-        const encParams = (H * DEnc) + H + encStage1Params + (P * Ds * Ds) + H + seamParams;
-        const decParams = (H * DDec) + H + decStage1Params + (P * Ds * Ds) + (P * Ds * Ds) + H + (M * H) + M;
+        const encParams = (H * DEnc) + H + encStage1Params + encLoopTotalParams + seamParams;
+        const decParams = (H * DDec) + H + decStage1Params + decLoopTotalParams + (M * H) + M;
         const srcCodeParams = this.effectiveTieCodebook ? 0 : (VSrc * M);
         const tgtCodeParams = (V * M) + V;
         this.untiedStage1Parameters = encStage1Params + decStage1Params;
@@ -4858,9 +4868,15 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.wEncStage1Packed = encStage1.packed;
         this.bEncStage1 = encStage1.bI32;
 
-        const encLoop = buildStreamBlockWeights(3, 11, 5);
-        this.wEncLoopPacked = encLoop.packed;
-        this.bEncLoop = encLoop.bI32;
+        this.wEncLoopStages = [];
+        this.bEncLoopStages = [];
+        for (let k = 0; k < KLoop; k++) {
+            const st = buildStreamBlockWeights(k === 0 ? 3 : (3 + k * 17), k === 0 ? 11 : 10, 5);
+            this.wEncLoopStages.push(st.packed);
+            this.bEncLoopStages.push(st.bI32);
+        }
+        this.wEncLoopPacked = this.wEncLoopStages[0];
+        this.bEncLoop = this.bEncLoopStages[0];
 
         const decIn = buildProjWeights(DDec, 4, true, 8);
         this.wDecInPacked = decIn.packed;
@@ -4877,12 +4893,21 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             this.wCrossStage1Packed = crossStage1.packed;
         }
 
-        const decLoop = buildStreamBlockWeights(7, 10, 5);
-        this.wDecLoopPacked = decLoop.packed;
-        this.bDecLoop = decLoop.bI32;
-
-        const crossLoop = buildStreamBlockWeights(8, 18, 5);
-        this.wCrossLoopPacked = crossLoop.packed;
+        this.wDecLoopStages = [];
+        this.bDecLoopStages = [];
+        this.wCrossLoopStages = [];
+        for (let k = 0; k < KLoop; k++) {
+            const dSt = buildStreamBlockWeights(k === 0 ? 7 : (7 + k * 19), 10, 5);
+            this.wDecLoopStages.push(dSt.packed);
+            this.bDecLoopStages.push(dSt.bI32);
+            if (k === 0 || !this.preprojectCrossEnc) {
+                const cSt = buildStreamBlockWeights(k === 0 ? 8 : (8 + k * 23), 18, 5);
+                this.wCrossLoopStages.push(cSt.packed);
+            }
+        }
+        this.wDecLoopPacked = this.wDecLoopStages[0];
+        this.bDecLoop = this.bDecLoopStages[0];
+        this.wCrossLoopPacked = this.wCrossLoopStages[0];
 
         const tileProjI16 = new Int16Array(M * H);
         this.bTileProj = new Int32Array(M);
@@ -4948,6 +4973,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             tiedCodebookSharePct: +((this.tiedCodebookParameters / this.totalDenseParameters) * 100).toFixed(2),
             tieBilingualCodebook: this.effectiveTieCodebook,
             preprojectCrossEnc: this.preprojectCrossEnc,
+            numUntiedLoopStages: this.numUntiedLoopStages,
             tileCodeDim: M,
             sphericalCodebookL1Target: targetL1,
             unblinded16SlotGpuSeamActive: true,
@@ -5042,7 +5068,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             this._gpuArena.numVocab === V &&
             this._gpuArena.hidDim === H &&
             this._gpuArena.tieBilingualCodebook === this.effectiveTieCodebook &&
-            this._gpuArena.preprojectCrossEnc === this.preprojectCrossEnc
+            this._gpuArena.preprojectCrossEnc === this.preprojectCrossEnc &&
+            this._gpuArena.numUntiedLoopStages === this.numUntiedLoopStages
         ) {
             return this._gpuArena;
         }
@@ -5187,12 +5214,27 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const gradWEncStage1Buf = mk(loopElemCount * 4, S_RW);
         const gradBEncStage1Buf = mk(H * 4, S_RW);
 
-        const wEncLoopBuf = mk(loopPackedBytes, S_RW);
-        const bEncLoopBuf = mk(H * 4, S_RW);
-        const remWEncLoopBuf = mk(loopElemCount * 4, S_RW);
-        const remBEncLoopBuf = mk(H * 4, S_RW);
-        const gradWEncLoopBuf = mk(loopElemCount * 4, S_RW);
-        const gradBEncLoopBuf = mk(H * 4, S_RW);
+        const KLoop = this.numUntiedLoopStages;
+        const wEncLoopBufs = [];
+        const bEncLoopBufs = [];
+        const remWEncLoopBufs = [];
+        const remBEncLoopBufs = [];
+        const gradWEncLoopBufs = [];
+        const gradBEncLoopBufs = [];
+        for (let k = 0; k < KLoop; k++) {
+            wEncLoopBufs.push(mk(loopPackedBytes, S_RW));
+            bEncLoopBufs.push(mk(H * 4, S_RW));
+            remWEncLoopBufs.push(mk(loopElemCount * 4, S_RW));
+            remBEncLoopBufs.push(mk(H * 4, S_RW));
+            gradWEncLoopBufs.push(mk(loopElemCount * 4, S_RW));
+            gradBEncLoopBufs.push(mk(H * 4, S_RW));
+        }
+        const wEncLoopBuf = wEncLoopBufs[0];
+        const bEncLoopBuf = bEncLoopBufs[0];
+        const remWEncLoopBuf = remWEncLoopBufs[0];
+        const remBEncLoopBuf = remBEncLoopBufs[0];
+        const gradWEncLoopBuf = gradWEncLoopBufs[0];
+        const gradBEncLoopBuf = gradBEncLoopBufs[0];
 
         const wDecInBuf = mk(decInPackedBytes, S_RW);
         const bDecInBuf = mk(H * 4, S_RW);
@@ -5211,15 +5253,37 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const gradWCrossStage1Buf = this.preprojectCrossEnc ? null : mk(loopElemCount * 4, S_RW);
         const gradBDecStage1Buf = mk(H * 4, S_RW);
 
-        const wDecLoopBuf = mk(loopPackedBytes, S_RW);
-        const wCrossLoopBuf = mk(loopPackedBytes, S_RW);
-        const bDecLoopBuf = mk(H * 4, S_RW);
-        const remWDecLoopBuf = mk(loopElemCount * 4, S_RW);
-        const remWCrossLoopBuf = mk(loopElemCount * 4, S_RW);
-        const remBDecLoopBuf = mk(H * 4, S_RW);
-        const gradWDecLoopBuf = mk(loopElemCount * 4, S_RW);
-        const gradWCrossLoopBuf = mk(loopElemCount * 4, S_RW);
-        const gradBDecLoopBuf = mk(H * 4, S_RW);
+        const wDecLoopBufs = [];
+        const wCrossLoopBufs = [];
+        const bDecLoopBufs = [];
+        const remWDecLoopBufs = [];
+        const remWCrossLoopBufs = [];
+        const remBDecLoopBufs = [];
+        const gradWDecLoopBufs = [];
+        const gradWCrossLoopBufs = [];
+        const gradBDecLoopBufs = [];
+        for (let k = 0; k < KLoop; k++) {
+            wDecLoopBufs.push(mk(loopPackedBytes, S_RW));
+            bDecLoopBufs.push(mk(H * 4, S_RW));
+            remWDecLoopBufs.push(mk(loopElemCount * 4, S_RW));
+            remBDecLoopBufs.push(mk(H * 4, S_RW));
+            gradWDecLoopBufs.push(mk(loopElemCount * 4, S_RW));
+            gradBDecLoopBufs.push(mk(H * 4, S_RW));
+            if (k === 0 || !this.preprojectCrossEnc) {
+                wCrossLoopBufs.push(mk(loopPackedBytes, S_RW));
+                remWCrossLoopBufs.push(mk(loopElemCount * 4, S_RW));
+                gradWCrossLoopBufs.push(mk(loopElemCount * 4, S_RW));
+            }
+        }
+        const wDecLoopBuf = wDecLoopBufs[0];
+        const wCrossLoopBuf = wCrossLoopBufs[0];
+        const bDecLoopBuf = bDecLoopBufs[0];
+        const remWDecLoopBuf = remWDecLoopBufs[0];
+        const remWCrossLoopBuf = remWCrossLoopBufs[0];
+        const remBDecLoopBuf = remBDecLoopBufs[0];
+        const gradWDecLoopBuf = gradWDecLoopBufs[0];
+        const gradWCrossLoopBuf = gradWCrossLoopBufs[0];
+        const gradBDecLoopBuf = gradBDecLoopBufs[0];
 
         const wTileProjBuf = mk(tileProjPackedBytes, S_RW);
         const bTileProjBuf = mk(M * 4, S_RW);
@@ -5249,6 +5313,22 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const remCSrcBuf = this.effectiveTieCodebook ? remCTokBuf : mk(srcCodeElemCount * 4, S_RW);
         const gradCSrcBuf = this.effectiveTieCodebook ? gradCTokBuf : mk(srcCodeElemCount * 4, S_RW);
 
+        const extraLoopParamSections = [];
+        for (let k = 1; k < KLoop; k++) {
+            const sNum = k + 1;
+            extraLoopParamSections.push(
+                { name: `wEncLoopStage${sNum}Packed`, dtype: 'uint32', length: loopPackedBytes >> 2, byteLength: loopPackedBytes, buf: wEncLoopBufs[k] },
+                { name: `bEncLoopStage${sNum}`, dtype: 'int32', length: H, byteLength: H * 4, buf: bEncLoopBufs[k] },
+                { name: `wDecLoopStage${sNum}Packed`, dtype: 'uint32', length: loopPackedBytes >> 2, byteLength: loopPackedBytes, buf: wDecLoopBufs[k] },
+                { name: `bDecLoopStage${sNum}`, dtype: 'int32', length: H, byteLength: H * 4, buf: bDecLoopBufs[k] }
+            );
+            if (!this.preprojectCrossEnc) {
+                extraLoopParamSections.push(
+                    { name: `wCrossLoopStage${sNum}Packed`, dtype: 'uint32', length: loopPackedBytes >> 2, byteLength: loopPackedBytes, buf: wCrossLoopBufs[k] }
+                );
+            }
+        }
+
         const paramSections = [
             { name: 'wEncInPacked', dtype: 'uint32', length: encInPackedBytes >> 2, byteLength: encInPackedBytes, buf: wEncInBuf },
             { name: 'bEncIn', dtype: 'int32', length: H, byteLength: H * 4, buf: bEncInBuf },
@@ -5266,6 +5346,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             { name: 'wDecLoopPacked', dtype: 'uint32', length: loopPackedBytes >> 2, byteLength: loopPackedBytes, buf: wDecLoopBuf },
             { name: 'wCrossLoopPacked', dtype: 'uint32', length: loopPackedBytes >> 2, byteLength: loopPackedBytes, buf: wCrossLoopBuf },
             { name: 'bDecLoop', dtype: 'int32', length: H, byteLength: H * 4, buf: bDecLoopBuf },
+            ...extraLoopParamSections,
             { name: 'wTileProjPacked', dtype: 'uint32', length: tileProjPackedBytes >> 2, byteLength: tileProjPackedBytes, buf: wTileProjBuf },
             { name: 'bTileProj', dtype: 'int32', length: M, byteLength: M * 4, buf: bTileProjBuf },
             { name: 'wSeamPacked', dtype: 'uint32', length: seamWPackedBytes >> 2, byteLength: seamWPackedBytes, buf: wSeamBuf },
@@ -5294,8 +5375,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         dev.queue.writeBuffer(bEncInBuf, 0, this.bEncIn);
         dev.queue.writeBuffer(wEncStage1Buf, 0, this.wEncStage1Packed);
         dev.queue.writeBuffer(bEncStage1Buf, 0, this.bEncStage1);
-        dev.queue.writeBuffer(wEncLoopBuf, 0, this.wEncLoopPacked);
-        dev.queue.writeBuffer(bEncLoopBuf, 0, this.bEncLoop);
+        for (let k = 0; k < KLoop; k++) {
+            dev.queue.writeBuffer(wEncLoopBufs[k], 0, this.wEncLoopStages[k]);
+            dev.queue.writeBuffer(bEncLoopBufs[k], 0, this.bEncLoopStages[k]);
+        }
 
         dev.queue.writeBuffer(wDecInBuf, 0, this.wDecInPacked);
         dev.queue.writeBuffer(bDecInBuf, 0, this.bDecIn);
@@ -5304,9 +5387,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(wCrossStage1Buf, 0, this.wCrossStage1Packed);
         }
         dev.queue.writeBuffer(bDecStage1Buf, 0, this.bDecStage1);
-        dev.queue.writeBuffer(wDecLoopBuf, 0, this.wDecLoopPacked);
-        dev.queue.writeBuffer(wCrossLoopBuf, 0, this.wCrossLoopPacked);
-        dev.queue.writeBuffer(bDecLoopBuf, 0, this.bDecLoop);
+        for (let k = 0; k < KLoop; k++) {
+            dev.queue.writeBuffer(wDecLoopBufs[k], 0, this.wDecLoopStages[k]);
+            dev.queue.writeBuffer(bDecLoopBufs[k], 0, this.bDecLoopStages[k]);
+            if (k === 0 || !this.preprojectCrossEnc) {
+                dev.queue.writeBuffer(wCrossLoopBufs[k], 0, this.wCrossLoopStages[k]);
+            }
+        }
 
         dev.queue.writeBuffer(wTileProjBuf, 0, this.wTileProjPacked);
         dev.queue.writeBuffer(bTileProjBuf, 0, this.bTileProj);
@@ -5379,16 +5466,20 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 21, resource: { buffer: loopConvBuf } }
             ]
         });
-        const bgEncLoop = dev.createBindGroup({
-            layout: pipeEncLoop.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: uniBuf } },
-                { binding: 4, resource: { buffer: encStatesBuf } },
-                { binding: 5, resource: { buffer: wEncLoopBuf } },
-                { binding: 6, resource: { buffer: bEncLoopBuf } },
-                { binding: 21, resource: { buffer: loopConvBuf } }
-            ]
-        });
+        const bgEncLoops = [];
+        for (let k = 0; k < KLoop; k++) {
+            bgEncLoops.push(dev.createBindGroup({
+                layout: pipeEncLoop.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: { buffer: uniBuf } },
+                    { binding: 4, resource: { buffer: encStatesBuf } },
+                    { binding: 5, resource: { buffer: wEncLoopBufs[k] } },
+                    { binding: 6, resource: { buffer: bEncLoopBufs[k] } },
+                    { binding: 21, resource: { buffer: loopConvBuf } }
+                ]
+            }));
+        }
+        const bgEncLoop = bgEncLoops[0];
         const bgDecAssemble = dev.createBindGroup({
             layout: pipeAssembleCtx.getBindGroupLayout(0),
             entries: [
@@ -5422,18 +5513,19 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 21, resource: { buffer: loopConvBuf } }
             ]
         });
-        const bgDecLoop = this.preprojectCrossEnc ? null : dev.createBindGroup({
+        const bgDecLoops = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => dev.createBindGroup({
             layout: pipeDecLoop.getBindGroupLayout(0),
             entries: [
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 4, resource: { buffer: decStatesBuf } },
-                { binding: 5, resource: { buffer: wDecLoopBuf } },
-                { binding: 6, resource: { buffer: bDecLoopBuf } },
-                { binding: 7, resource: { buffer: wCrossLoopBuf } },
+                { binding: 5, resource: { buffer: wDecLoopBufs[k] } },
+                { binding: 6, resource: { buffer: bDecLoopBufs[k] } },
+                { binding: 7, resource: { buffer: wCrossLoopBufs[k] } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
                 { binding: 21, resource: { buffer: loopConvBuf } }
             ]
-        });
+        }));
+        const bgDecLoop = bgDecLoops ? bgDecLoops[0] : null;
         const bgPreprojCross = this.preprojectCrossEnc ? dev.createBindGroup({
             layout: pipePreprojCross.getBindGroupLayout(0),
             entries: [
@@ -5455,18 +5547,19 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 30, resource: { buffer: crossProjBuf } }
             ]
         }) : null;
-        const bgDecLoopPreproj = this.preprojectCrossEnc ? dev.createBindGroup({
+        const bgDecLoopPreprojs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => dev.createBindGroup({
             layout: pipeDecLoopPreproj.getBindGroupLayout(0),
             entries: [
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 4, resource: { buffer: decStatesBuf } },
-                { binding: 5, resource: { buffer: wDecLoopBuf } },
-                { binding: 6, resource: { buffer: bDecLoopBuf } },
+                { binding: 5, resource: { buffer: wDecLoopBufs[k] } },
+                { binding: 6, resource: { buffer: bDecLoopBufs[k] } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
                 { binding: 21, resource: { buffer: loopConvBuf } },
                 { binding: 30, resource: { buffer: crossProjBuf } }
             ]
-        }) : null;
+        })) : null;
+        const bgDecLoopPreproj = bgDecLoopPreprojs ? bgDecLoopPreprojs[0] : null;
         const bgTileProj = dev.createBindGroup({
             layout: pipeTileProj.getBindGroupLayout(0),
             entries: [
@@ -5574,8 +5667,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 13, resource: { buffer: dIn } }
             ]
         });
-        const bgBwdDecLoopPrepA = this.preprojectCrossEnc ? null : mkBwdLoopPrepBG(dDecBufA, decStatesBuf, gradBDecLoopBuf);
-        const bgBwdDecLoopPrepB = this.preprojectCrossEnc ? null : mkBwdLoopPrepBG(dDecBufB, decStatesBuf, gradBDecLoopBuf);
+        const bgBwdDecLoopPrepAs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdLoopPrepBG(dDecBufA, decStatesBuf, gradBDecLoopBufs[k]));
+        const bgBwdDecLoopPrepBs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdLoopPrepBG(dDecBufB, decStatesBuf, gradBDecLoopBufs[k]));
+        const bgBwdDecLoopPrepA = bgBwdDecLoopPrepAs ? bgBwdDecLoopPrepAs[0] : null;
+        const bgBwdDecLoopPrepB = bgBwdDecLoopPrepBs ? bgBwdDecLoopPrepBs[0] : null;
         const bgBwdDecStage1PrepA = this.preprojectCrossEnc ? null : mkBwdLoopPrepBG(dDecBufA, decStatesBuf, gradBDecStage1Buf);
         const bgBwdDecStage1PrepB = this.preprojectCrossEnc ? null : mkBwdLoopPrepBG(dDecBufB, decStatesBuf, gradBDecStage1Buf);
         const mkBwdDecLoopPrepPreprojBG = (dIn, gradB) => dev.createBindGroup({
@@ -5589,12 +5684,16 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 48, resource: { buffer: dCrossSumBuf } }
             ]
         });
-        const bgBwdDecLoopPrepPreprojA = this.preprojectCrossEnc ? mkBwdDecLoopPrepPreprojBG(dDecBufA, gradBDecLoopBuf) : null;
-        const bgBwdDecLoopPrepPreprojB = this.preprojectCrossEnc ? mkBwdDecLoopPrepPreprojBG(dDecBufB, gradBDecLoopBuf) : null;
+        const bgBwdDecLoopPrepPreprojAs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecLoopPrepPreprojBG(dDecBufA, gradBDecLoopBufs[k])) : null;
+        const bgBwdDecLoopPrepPreprojBs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecLoopPrepPreprojBG(dDecBufB, gradBDecLoopBufs[k])) : null;
+        const bgBwdDecLoopPrepPreprojA = bgBwdDecLoopPrepPreprojAs ? bgBwdDecLoopPrepPreprojAs[0] : null;
+        const bgBwdDecLoopPrepPreprojB = bgBwdDecLoopPrepPreprojBs ? bgBwdDecLoopPrepPreprojBs[0] : null;
         const bgBwdDecStage1PrepPreprojA = this.preprojectCrossEnc ? mkBwdDecLoopPrepPreprojBG(dDecBufA, gradBDecStage1Buf) : null;
         const bgBwdDecStage1PrepPreprojB = this.preprojectCrossEnc ? mkBwdDecLoopPrepPreprojBG(dDecBufB, gradBDecStage1Buf) : null;
-        const bgBwdEncLoopPrepA = mkBwdLoopPrepBG(dEncBufA, encStatesBuf, gradBEncLoopBuf);
-        const bgBwdEncLoopPrepB = mkBwdLoopPrepBG(dEncBufB, encStatesBuf, gradBEncLoopBuf);
+        const bgBwdEncLoopPrepAs = Array.from({ length: KLoop }, (_, k) => mkBwdLoopPrepBG(dEncBufA, encStatesBuf, gradBEncLoopBufs[k]));
+        const bgBwdEncLoopPrepBs = Array.from({ length: KLoop }, (_, k) => mkBwdLoopPrepBG(dEncBufB, encStatesBuf, gradBEncLoopBufs[k]));
+        const bgBwdEncLoopPrepA = bgBwdEncLoopPrepAs[0];
+        const bgBwdEncLoopPrepB = bgBwdEncLoopPrepBs[0];
         const bgBwdEncStage1PrepA = mkBwdLoopPrepBG(dEncBufA, encStatesBuf, gradBEncStage1Buf);
         const bgBwdEncStage1PrepB = mkBwdLoopPrepBG(dEncBufB, encStatesBuf, gradBEncStage1Buf);
 
@@ -5610,8 +5709,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 17, resource: { buffer: dOut } }
             ]
         });
-        const bgBwdDecLoopDxAtoB = this.preprojectCrossEnc ? null : mkBwdDecDxBG(dDecBufA, dDecBufB, wDecLoopBuf, wCrossLoopBuf);
-        const bgBwdDecLoopDxBtoA = this.preprojectCrossEnc ? null : mkBwdDecDxBG(dDecBufB, dDecBufA, wDecLoopBuf, wCrossLoopBuf);
+        const bgBwdDecLoopDxAtoBs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdDecDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k], wCrossLoopBufs[k]));
+        const bgBwdDecLoopDxBtoAs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdDecDxBG(dDecBufB, dDecBufA, wDecLoopBufs[k], wCrossLoopBufs[k]));
+        const bgBwdDecLoopDxAtoB = bgBwdDecLoopDxAtoBs ? bgBwdDecLoopDxAtoBs[0] : null;
+        const bgBwdDecLoopDxBtoA = bgBwdDecLoopDxBtoAs ? bgBwdDecLoopDxBtoAs[0] : null;
         const bgBwdDecStage1DxAtoB = this.preprojectCrossEnc ? null : mkBwdDecDxBG(dDecBufA, dDecBufB, wDecStage1Buf, wCrossStage1Buf);
         const bgBwdDecStage1DxBtoA = this.preprojectCrossEnc ? null : mkBwdDecDxBG(dDecBufB, dDecBufA, wDecStage1Buf, wCrossStage1Buf);
 
@@ -5626,8 +5727,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 17, resource: { buffer: dOut } }
             ]
         });
-        const bgBwdDecLoopSelfDxAtoB = this.preprojectCrossEnc ? mkBwdDecSelfDxBG(dDecBufA, dDecBufB, wDecLoopBuf) : null;
-        const bgBwdDecLoopSelfDxBtoA = this.preprojectCrossEnc ? mkBwdDecSelfDxBG(dDecBufB, dDecBufA, wDecLoopBuf) : null;
+        const bgBwdDecLoopSelfDxAtoBs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecSelfDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k])) : null;
+        const bgBwdDecLoopSelfDxBtoAs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecSelfDxBG(dDecBufB, dDecBufA, wDecLoopBufs[k])) : null;
+        const bgBwdDecLoopSelfDxAtoB = bgBwdDecLoopSelfDxAtoBs ? bgBwdDecLoopSelfDxAtoBs[0] : null;
+        const bgBwdDecLoopSelfDxBtoA = bgBwdDecLoopSelfDxBtoAs ? bgBwdDecLoopSelfDxBtoAs[0] : null;
         const bgBwdDecStage1SelfDxAtoB = this.preprojectCrossEnc ? mkBwdDecSelfDxBG(dDecBufA, dDecBufB, wDecStage1Buf) : null;
         const bgBwdDecStage1SelfDxBtoA = this.preprojectCrossEnc ? mkBwdDecSelfDxBG(dDecBufB, dDecBufA, wDecStage1Buf) : null;
         const bgBwdCrossOnceDx = this.preprojectCrossEnc ? dev.createBindGroup({
@@ -5650,8 +5753,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 17, resource: { buffer: dOut } }
             ]
         });
-        const bgBwdEncLoopDxAtoB = mkBwdEncDxBG(dEncBufA, dEncBufB, wEncLoopBuf);
-        const bgBwdEncLoopDxBtoA = mkBwdEncDxBG(dEncBufB, dEncBufA, wEncLoopBuf);
+        const bgBwdEncLoopDxAtoBs = Array.from({ length: KLoop }, (_, k) => mkBwdEncDxBG(dEncBufA, dEncBufB, wEncLoopBufs[k]));
+        const bgBwdEncLoopDxBtoAs = Array.from({ length: KLoop }, (_, k) => mkBwdEncDxBG(dEncBufB, dEncBufA, wEncLoopBufs[k]));
+        const bgBwdEncLoopDxAtoB = bgBwdEncLoopDxAtoBs[0];
+        const bgBwdEncLoopDxBtoA = bgBwdEncLoopDxBtoAs[0];
         const bgBwdEncStage1DxAtoB = mkBwdEncDxBG(dEncBufA, dEncBufB, wEncStage1Buf);
         const bgBwdEncStage1DxBtoA = mkBwdEncDxBG(dEncBufB, dEncBufA, wEncStage1Buf);
 
@@ -5666,12 +5771,14 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 42, resource: { buffer: gradW2 } }
             ]
         });
-        const bgBwdDecLoopDw = mkStreamDwBG(decStatesBuf, encStatesBuf, gradWDecLoopBuf, this.preprojectCrossEnc ? dummyStreamRwBuf : gradWCrossLoopBuf);
+        const bgBwdDecLoopDws = Array.from({ length: KLoop }, (_, k) => mkStreamDwBG(decStatesBuf, encStatesBuf, gradWDecLoopBufs[k], this.preprojectCrossEnc ? dummyStreamRwBuf : gradWCrossLoopBufs[k]));
+        const bgBwdDecLoopDw = bgBwdDecLoopDws[0];
         const bgBwdDecStage1Dw = mkStreamDwBG(decStatesBuf, encStatesBuf, gradWDecStage1Buf, this.preprojectCrossEnc ? dummyStreamRwBuf : gradWCrossStage1Buf);
         const bgBwdCrossOnceDw = this.preprojectCrossEnc
             ? mkStreamDwBG(encStatesBuf, decStatesBuf, gradWCrossLoopBuf, dummyStreamRwBuf, dCrossSumBuf)
             : null;
-        const bgBwdEncLoopDw = mkStreamDwBG(encStatesBuf, decStatesBuf, gradWEncLoopBuf, dummyStreamRwBuf);
+        const bgBwdEncLoopDws = Array.from({ length: KLoop }, (_, k) => mkStreamDwBG(encStatesBuf, decStatesBuf, gradWEncLoopBufs[k], dummyStreamRwBuf));
+        const bgBwdEncLoopDw = bgBwdEncLoopDws[0];
         const bgBwdEncStage1Dw = mkStreamDwBG(encStatesBuf, decStatesBuf, gradWEncStage1Buf, dummyStreamRwBuf);
 
         const mkBwdProjInPrepBG = (dZeroBuf, stateZeroBuf, gradBBuf) => dev.createBindGroup({
@@ -5755,6 +5862,49 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             ]
         });
 
+        const loopStageWeightJobs = [];
+        const loopStageBiasJobs = [];
+        for (let k = 0; k < KLoop; k++) {
+            const isTail = (k === KLoop - 1);
+            loopStageWeightJobs.push({
+                mode: 1,
+                loopSide: isTail ? 'dec_loop' : 'untied_stage',
+                decStageIdx: k,
+                pairs: loopPackedBytes >> 2,
+                bg: mkStepWBG(wDecLoopBufs[k], remWDecLoopBufs[k], gradWDecLoopBufs[k])
+            });
+            loopStageBiasJobs.push({
+                mode: 1,
+                loopSide: isTail ? 'dec_loop' : 'untied_stage',
+                decStageIdx: k,
+                len: H,
+                bg: mkStepBBG(bDecLoopBufs[k], remBDecLoopBufs[k], gradBDecLoopBufs[k])
+            });
+            if (k === 0 || !this.preprojectCrossEnc) {
+                loopStageWeightJobs.push({
+                    mode: 1,
+                    loopSide: this.preprojectCrossEnc ? 'dec_cross_all' : (isTail ? 'dec_loop' : 'untied_stage'),
+                    decStageIdx: this.preprojectCrossEnc ? -1 : k,
+                    pairs: loopPackedBytes >> 2,
+                    bg: mkStepWBG(wCrossLoopBufs[k], remWCrossLoopBufs[k], gradWCrossLoopBufs[k])
+                });
+            }
+            loopStageWeightJobs.push({
+                mode: 1,
+                loopSide: isTail ? 'enc_loop' : 'untied_stage',
+                encStageIdx: k,
+                pairs: loopPackedBytes >> 2,
+                bg: mkStepWBG(wEncLoopBufs[k], remWEncLoopBufs[k], gradWEncLoopBufs[k])
+            });
+            loopStageBiasJobs.push({
+                mode: 1,
+                loopSide: isTail ? 'enc_loop' : 'untied_stage',
+                encStageIdx: k,
+                len: H,
+                bg: mkStepBBG(bEncLoopBufs[k], remBEncLoopBufs[k], gradBEncLoopBufs[k])
+            });
+        }
+
         const stepWeightJobs = [
             { mode: 0, loopSide: 'none', pairs: codePackedBytes >> 2, bg: mkStepWBG(cTokBuf, remCTokBuf, gradCTokBuf) },
             ...(!this.effectiveTieCodebook
@@ -5767,9 +5917,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 ? [{ mode: 1, loopSide: 'stage1', pairs: loopPackedBytes >> 2, bg: mkStepWBG(wCrossStage1Buf, remWCrossStage1Buf, gradWCrossStage1Buf) }]
                 : []),
             { mode: 1, loopSide: 'stage1', pairs: loopPackedBytes >> 2, bg: mkStepWBG(wEncStage1Buf, remWEncStage1Buf, gradWEncStage1Buf) },
-            { mode: 1, loopSide: 'dec_loop', pairs: loopPackedBytes >> 2, bg: mkStepWBG(wDecLoopBuf, remWDecLoopBuf, gradWDecLoopBuf) },
-            { mode: 1, loopSide: this.preprojectCrossEnc ? 'dec_cross_all' : 'dec_loop', pairs: loopPackedBytes >> 2, bg: mkStepWBG(wCrossLoopBuf, remWCrossLoopBuf, gradWCrossLoopBuf) },
-            { mode: 1, loopSide: 'enc_loop', pairs: loopPackedBytes >> 2, bg: mkStepWBG(wEncLoopBuf, remWEncLoopBuf, gradWEncLoopBuf) },
+            ...loopStageWeightJobs,
             { mode: 2, loopSide: 'none', pairs: decInPackedBytes >> 2, bg: mkStepWBG(wDecInBuf, remWDecInBuf, gradWDecInBuf) },
             { mode: 2, loopSide: 'none', pairs: encInPackedBytes >> 2, bg: mkStepWBG(wEncInBuf, remWEncInBuf, gradWEncInBuf) }
         ];
@@ -5779,8 +5927,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             { mode: 1, loopSide: 'tile_proj', len: M, bg: mkStepBBG(bTileProjBuf, remBTileProjBuf, gradBTileProjBuf) },
             { mode: 1, loopSide: 'stage1', len: H, bg: mkStepBBG(bDecStage1Buf, remBDecStage1Buf, gradBDecStage1Buf) },
             { mode: 1, loopSide: 'stage1', len: H, bg: mkStepBBG(bEncStage1Buf, remBEncStage1Buf, gradBEncStage1Buf) },
-            { mode: 1, loopSide: 'dec_loop', len: H, bg: mkStepBBG(bDecLoopBuf, remBDecLoopBuf, gradBDecLoopBuf) },
-            { mode: 1, loopSide: 'enc_loop', len: H, bg: mkStepBBG(bEncLoopBuf, remBEncLoopBuf, gradBEncLoopBuf) },
+            ...loopStageBiasJobs,
             { mode: 2, loopSide: 'none', len: H, bg: mkStepBBG(bDecInBuf, remBDecInBuf, gradBDecInBuf) },
             { mode: 2, loopSide: 'none', len: H, bg: mkStepBBG(bEncInBuf, remBEncInBuf, gradBEncInBuf) }
         ];
@@ -5796,6 +5943,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             tileCodeDim: M,
             tieBilingualCodebook: this.effectiveTieCodebook,
             preprojectCrossEnc: this.preprojectCrossEnc,
+            numUntiedLoopStages: this.numUntiedLoopStages,
             srcCodePackedBytes,
             codePackedBytes,
             totalCkptBytes,
@@ -5812,20 +5960,20 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pipeBwdEncLoopDx, pipeBwdProjInPrep, pipeBwdProjInDx,
             pipeBwdRectDw, pipeBwdStreamDw, pipeBwdInputCodebook, pipeBwdSeam,
             pipeStepWeights, pipeStepBiases,
-            bgSeamRoute, bgEncAssemble, bgEncProjGemm, bgEncStage1, bgEncLoop,
-            bgDecAssemble, bgDecProjGemm, bgDecStage1, bgDecLoop,
-            bgPreprojCross, bgDecStage1Preproj, bgDecLoopPreproj,
+            bgSeamRoute, bgEncAssemble, bgEncProjGemm, bgEncStage1, bgEncLoop, bgEncLoops,
+            bgDecAssemble, bgDecProjGemm, bgDecStage1, bgDecLoop, bgDecLoops,
+            bgPreprojCross, bgDecStage1Preproj, bgDecLoopPreproj, bgDecLoopPreprojs,
             bgTileProj, bgTileNorm, bgReadout,
             bgRivals, bgSelectTopkDecode, bgBwdCodebook, bgBwdTileProjDx,
             bgBwdTileProjDw, bgBwdDecInDw, bgBwdEncInDw,
-            bgBwdDecLoopPrepA, bgBwdDecLoopPrepB, bgBwdDecStage1PrepA, bgBwdDecStage1PrepB,
-            bgBwdDecLoopPrepPreprojA, bgBwdDecLoopPrepPreprojB, bgBwdDecStage1PrepPreprojA, bgBwdDecStage1PrepPreprojB,
-            bgBwdEncLoopPrepA, bgBwdEncLoopPrepB, bgBwdEncStage1PrepA, bgBwdEncStage1PrepB,
-            bgBwdDecLoopDxAtoB, bgBwdDecLoopDxBtoA, bgBwdDecStage1DxAtoB, bgBwdDecStage1DxBtoA,
-            bgBwdDecLoopSelfDxAtoB, bgBwdDecLoopSelfDxBtoA, bgBwdDecStage1SelfDxAtoB, bgBwdDecStage1SelfDxBtoA,
+            bgBwdDecLoopPrepA, bgBwdDecLoopPrepB, bgBwdDecLoopPrepAs, bgBwdDecLoopPrepBs, bgBwdDecStage1PrepA, bgBwdDecStage1PrepB,
+            bgBwdDecLoopPrepPreprojA, bgBwdDecLoopPrepPreprojB, bgBwdDecLoopPrepPreprojAs, bgBwdDecLoopPrepPreprojBs, bgBwdDecStage1PrepPreprojA, bgBwdDecStage1PrepPreprojB,
+            bgBwdEncLoopPrepA, bgBwdEncLoopPrepB, bgBwdEncLoopPrepAs, bgBwdEncLoopPrepBs, bgBwdEncStage1PrepA, bgBwdEncStage1PrepB,
+            bgBwdDecLoopDxAtoB, bgBwdDecLoopDxBtoA, bgBwdDecLoopDxAtoBs, bgBwdDecLoopDxBtoAs, bgBwdDecStage1DxAtoB, bgBwdDecStage1DxBtoA,
+            bgBwdDecLoopSelfDxAtoB, bgBwdDecLoopSelfDxBtoA, bgBwdDecLoopSelfDxAtoBs, bgBwdDecLoopSelfDxBtoAs, bgBwdDecStage1SelfDxAtoB, bgBwdDecStage1SelfDxBtoA,
             bgBwdCrossOnceDx, bgBwdCrossOnceDw,
-            bgBwdEncLoopDxAtoB, bgBwdEncLoopDxBtoA, bgBwdEncStage1DxAtoB, bgBwdEncStage1DxBtoA,
-            bgBwdDecLoopDw, bgBwdDecStage1Dw, bgBwdEncLoopDw, bgBwdEncStage1Dw,
+            bgBwdEncLoopDxAtoB, bgBwdEncLoopDxBtoA, bgBwdEncLoopDxAtoBs, bgBwdEncLoopDxBtoAs, bgBwdEncStage1DxAtoB, bgBwdEncStage1DxBtoA,
+            bgBwdDecLoopDw, bgBwdDecLoopDws, bgBwdDecStage1Dw, bgBwdEncLoopDw, bgBwdEncLoopDws, bgBwdEncStage1Dw,
             bgBwdDecInPrepA, bgBwdDecInPrepB, bgBwdDecInDxGemm, bgBwdDecInputCodebook,
             bgBwdEncInPrepA, bgBwdEncInPrepB, bgBwdEncInDxGemm, bgBwdEncInputCodebook,
             bgBwdSeam,
@@ -5841,8 +5989,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             energiesBuf,
             residentSrcWinSlab, residentEncMetaSlab, residentDecWinSlab, residentDecMetaSlab,
             residentTgtSlab, residentSmtRivalSlab, residentStepSyntaxSlab, residentGoldSeamSlab,
-            wEncInBuf, bEncInBuf, wEncStage1Buf, bEncStage1Buf, wEncLoopBuf, bEncLoopBuf,
-            wDecInBuf, bDecInBuf, wDecStage1Buf, wCrossStage1Buf, bDecStage1Buf, wDecLoopBuf, wCrossLoopBuf, bDecLoopBuf,
+            wEncInBuf, bEncInBuf, wEncStage1Buf, bEncStage1Buf, wEncLoopBuf, bEncLoopBuf, wEncLoopBufs, bEncLoopBufs,
+            wDecInBuf, bDecInBuf, wDecStage1Buf, wCrossStage1Buf, bDecStage1Buf, wDecLoopBuf, wCrossLoopBuf, bDecLoopBuf, wDecLoopBufs, wCrossLoopBufs, bDecLoopBufs,
             wTileProjBuf, bTileProjBuf, wSeamBuf, bSeamStructBuf,
             cSrcBuf, cSrcSyncReadBuf, cTokBuf, cTokSyncReadBuf, bOutBuf,
             ckptBestSlab, ckptReadBuf, alphaBuf, statsBuf, statsReadBuf,
@@ -5853,11 +6001,14 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.wEncInPacked = null;
         this.wEncStage1Packed = null;
         this.wEncLoopPacked = null;
+        this.wEncLoopStages = [];
         this.wDecInPacked = null;
         this.wDecStage1Packed = null;
         this.wCrossStage1Packed = null;
         this.wDecLoopPacked = null;
         this.wCrossLoopPacked = null;
+        this.wDecLoopStages = [];
+        this.wCrossLoopStages = [];
         this.wTileProjPacked = null;
         this.wSeamPacked = null;
         this.cSrcPacked = null;
@@ -6212,7 +6363,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 weightFormat: this.weightFormat,
                 gloat8Profile: this.gloat8Profile,
                 tieBilingualCodebook: this.effectiveTieCodebook,
-                preprojectCrossEnc: this.preprojectCrossEnc
+                preprojectCrossEnc: this.preprojectCrossEnc,
+                numUntiedLoopStages: this.numUntiedLoopStages
             },
             ghilDiffusedGenomes: {
                 precedenceGenome: syn.precedenceGenome,
@@ -6258,7 +6410,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 a.tileCodeDim === this.tileCodeDim &&
                 (a.weightFormat || 'i16') === this.weightFormat &&
                 Boolean(a.tieBilingualCodebook) === this.effectiveTieCodebook &&
-                Boolean(a.preprojectCrossEnc) === this.preprojectCrossEnc
+                Boolean(a.preprojectCrossEnc) === this.preprojectCrossEnc &&
+                (a.numUntiedLoopStages || 1) === this.numUntiedLoopStages
             );
         } catch {
             return false;
@@ -6458,6 +6611,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.submit([enc.finish()]);
         }
 
+        const KLoop = this.numUntiedLoopStages;
         let actualEncLoops = maxEncL;
         const encActiveTrace = [];
         for (let l = 0; l < maxEncL; l++) {
@@ -6466,7 +6620,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
             pass.setPipeline(arena.pipeEncLoop);
-            pass.setBindGroup(0, l === 0 ? arena.bgEncStage1 : arena.bgEncLoop);
+            pass.setBindGroup(0, l === 0 ? arena.bgEncStage1 : arena.bgEncLoops[Math.min(l - 1, KLoop - 1)]);
             pass.dispatchWorkgroups(tilesDs, tilesB, P);
             pass.end();
             const checkEncHalt = useExactHalting && l >= 2 && l + 1 < maxEncL;
@@ -6518,12 +6672,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(arena.uniBuf, 0, uniL);
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
+            const decStageIdx = Math.min(Math.max(0, l - 1), KLoop - 1);
             if (this.preprojectCrossEnc) {
                 pass.setPipeline(arena.pipeDecLoopPreproj);
-                pass.setBindGroup(0, l === 0 ? arena.bgDecStage1Preproj : arena.bgDecLoopPreproj);
+                pass.setBindGroup(0, l === 0 ? arena.bgDecStage1Preproj : arena.bgDecLoopPreprojs[decStageIdx]);
             } else {
                 pass.setPipeline(arena.pipeDecLoop);
-                pass.setBindGroup(0, l === 0 ? arena.bgDecStage1 : arena.bgDecLoop);
+                pass.setBindGroup(0, l === 0 ? arena.bgDecStage1 : arena.bgDecLoops[decStageIdx]);
             }
             pass.dispatchWorkgroups(tilesDs, tilesB, P);
             pass.end();
@@ -6732,8 +6887,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
 
         // 2. Unroll 32-Stream Decoder Backward (1-Matrix Self-Only + 1-Shot Cross BPTT when preprojectCrossEnc is enabled!)
+        const KLoop = this.numUntiedLoopStages;
         let decErrInA = true;
         for (let l = decLoops - 1; l >= 0; l--) {
+            const decStageIdx = Math.min(Math.max(0, l - 1), KLoop - 1);
             const uniL = this._buildUniformWords(B, {
                 curLoop: l,
                 encLoops,
@@ -6752,34 +6909,34 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 pass.setPipeline(arena.pipeBwdDecLoopPrepPreproj);
                 const bgDecPrep = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1PrepPreprojA : arena.bgBwdDecStage1PrepPreprojB)
-                    : (decErrInA ? arena.bgBwdDecLoopPrepPreprojA : arena.bgBwdDecLoopPrepPreprojB);
+                    : (decErrInA ? arena.bgBwdDecLoopPrepPreprojAs[decStageIdx] : arena.bgBwdDecLoopPrepPreprojBs[decStageIdx]);
                 pass.setBindGroup(0, bgDecPrep);
                 pass.dispatchWorkgroups(groupsH256, 1, 1);
 
                 pass.setPipeline(arena.pipeBwdDecSelfDx);
                 const bgDecDx = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1SelfDxAtoB : arena.bgBwdDecStage1SelfDxBtoA)
-                    : (decErrInA ? arena.bgBwdDecLoopSelfDxAtoB : arena.bgBwdDecLoopSelfDxBtoA);
+                    : (decErrInA ? arena.bgBwdDecLoopSelfDxAtoBs[decStageIdx] : arena.bgBwdDecLoopSelfDxBtoAs[decStageIdx]);
                 pass.setBindGroup(0, bgDecDx);
                 pass.dispatchWorkgroups(tilesDs, tilesB, P);
             } else {
                 pass.setPipeline(arena.pipeBwdLoopPrep);
                 const bgDecPrep = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1PrepA : arena.bgBwdDecStage1PrepB)
-                    : (decErrInA ? arena.bgBwdDecLoopPrepA : arena.bgBwdDecLoopPrepB);
+                    : (decErrInA ? arena.bgBwdDecLoopPrepAs[decStageIdx] : arena.bgBwdDecLoopPrepBs[decStageIdx]);
                 pass.setBindGroup(0, bgDecPrep);
                 pass.dispatchWorkgroups(groupsH256, 1, 1);
 
                 pass.setPipeline(arena.pipeBwdDecLoopDx);
                 const bgDecDx = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1DxAtoB : arena.bgBwdDecStage1DxBtoA)
-                    : (decErrInA ? arena.bgBwdDecLoopDxAtoB : arena.bgBwdDecLoopDxBtoA);
+                    : (decErrInA ? arena.bgBwdDecLoopDxAtoBs[decStageIdx] : arena.bgBwdDecLoopDxBtoAs[decStageIdx]);
                 pass.setBindGroup(0, bgDecDx);
                 pass.dispatchWorkgroups(tilesDs, tilesB, P);
             }
 
             pass.setPipeline(arena.pipeBwdStreamDw);
-            pass.setBindGroup(0, l === 0 ? arena.bgBwdDecStage1Dw : arena.bgBwdDecLoopDw);
+            pass.setBindGroup(0, l === 0 ? arena.bgBwdDecStage1Dw : arena.bgBwdDecLoopDws[decStageIdx]);
             pass.dispatchWorkgroups(tilesDs32, tilesDs32, P);
             pass.end();
             dev.queue.submit([enc.finish()]);
@@ -6846,6 +7003,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         // 4. Unroll 32-Stream Encoder Backward (Zero-Contention Prep + 16x16 DX GEMM + 32x32 2x2-Blocked Stream DW!)
         let encErrInA = true;
         for (let l = encLoops - 1; l >= 0; l--) {
+            const encStageIdx = Math.min(Math.max(0, l - 1), KLoop - 1);
             const uniL = this._buildUniformWords(B, {
                 curLoop: l,
                 encLoops,
@@ -6862,19 +7020,19 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pass.setPipeline(arena.pipeBwdLoopPrep);
             const bgEncPrep = l === 0
                 ? (encErrInA ? arena.bgBwdEncStage1PrepA : arena.bgBwdEncStage1PrepB)
-                : (encErrInA ? arena.bgBwdEncLoopPrepA : arena.bgBwdEncLoopPrepB);
+                : (encErrInA ? arena.bgBwdEncLoopPrepAs[encStageIdx] : arena.bgBwdEncLoopPrepBs[encStageIdx]);
             pass.setBindGroup(0, bgEncPrep);
             pass.dispatchWorkgroups(groupsH256, 1, 1);
 
             pass.setPipeline(arena.pipeBwdEncLoopDx);
             const bgEncDx = l === 0
                 ? (encErrInA ? arena.bgBwdEncStage1DxAtoB : arena.bgBwdEncStage1DxBtoA)
-                : (encErrInA ? arena.bgBwdEncLoopDxAtoB : arena.bgBwdEncLoopDxBtoA);
+                : (encErrInA ? arena.bgBwdEncLoopDxAtoBs[encStageIdx] : arena.bgBwdEncLoopDxBtoAs[encStageIdx]);
             pass.setBindGroup(0, bgEncDx);
             pass.dispatchWorkgroups(tilesDs, tilesB, P);
 
             pass.setPipeline(arena.pipeBwdStreamDw);
-            pass.setBindGroup(0, l === 0 ? arena.bgBwdEncStage1Dw : arena.bgBwdEncLoopDw);
+            pass.setBindGroup(0, l === 0 ? arena.bgBwdEncStage1Dw : arena.bgBwdEncLoopDws[encStageIdx]);
             pass.dispatchWorkgroups(tilesDs32, tilesDs32, P);
             pass.end();
             dev.queue.submit([enc.finish()]);
@@ -6919,19 +7077,21 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         // 6. Apply Zero-Drift Euclidean Remainder + UGloat16 G-Harmonic Decay Updates Across ALL Weight Tensors & Bias Vectors!
         // Decoupled Step Quantum Invariant: linear Boltzmann readout W_tile_proj (mode 3) & codebooks (mode 0) use boltzmannStepQuantum (e.g. +-3),
         // while recurrent Banach loops (mode 1) and recurrent inputs W_in (mode 2) remain strictly clamped to +-1!
-        const stage2DecLoops = Math.max(1, decLoops - 1);
-        const stage2EncLoops = Math.max(1, encLoops - 1);
+        const stageTailDecLoops = Math.max(1, decLoops - KLoop);
+        const stageTailEncLoops = Math.max(1, encLoops - KLoop);
         const bStepQ = Math.max(1, Math.min(8, boltzmannStepQuantum | 0));
         const resolveLoopMult = (side, mode) => {
-            if (side === 'seam' || side === 'tile_proj') return 1;
+            if (side === 'seam' || side === 'tile_proj' || side === 'untied_stage') return 1;
             if (mode === 0) return side === 'src_code' ? 2 : 1;
             if (mode === 2) return 2;
             if (side === 'dec_cross_all') return Math.max(1, decLoops);
-            if (side === 'dec_loop') return stage2DecLoops;
-            if (side === 'enc_loop') return stage2EncLoops;
+            if (side === 'dec_loop') return stageTailDecLoops;
+            if (side === 'enc_loop') return stageTailEncLoops;
             return 1;
         };
         for (const job of arena.stepWeightJobs) {
+            if (job.encStageIdx >= 0 && encLoops < job.encStageIdx + 2) continue;
+            if (job.decStageIdx >= 0 && decLoops < job.decStageIdx + 2) continue;
             const loopMult = resolveLoopMult(job.loopSide, job.mode);
             const qBits = (job.mode === 0 || job.mode === 3) ? bStepQ : 1;
             const modeBits = ((qBits & 15) << 8) | ((Math.max(1, loopMult) & 15) << 4) | (job.mode & 3);
@@ -6946,6 +7106,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.submit([enc.finish()]);
         }
         for (const job of arena.stepBiasJobs) {
+            if (job.encStageIdx >= 0 && encLoops < job.encStageIdx + 2) continue;
+            if (job.decStageIdx >= 0 && decLoops < job.decStageIdx + 2) continue;
             const loopMult = resolveLoopMult(job.loopSide, job.mode);
             const qBits = job.mode === 0 ? bStepQ : 1;
             const modeBits = ((qBits & 15) << 8) | ((Math.max(1, loopMult) & 15) << 4) | (job.mode & 3);
