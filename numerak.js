@@ -445,6 +445,27 @@ export * from './crypto/GoldenSymbolicShiftHE.js';
 export * from './crypto/GoldenHE128.js';
 export * from './crypto/GoldenCryptoWorkerPool.js';
 export * from './crypto/GoldenFHEPipeline.js';
+export {
+  FHE_NOISE_STATUS,
+  FheExpr,
+  FheProgramContext,
+  defineFheProgram
+} from './crypto/sdk/FheCompiler.js';
+export { createFheClient } from './crypto/sdk/FheClient.js';
+export { createFheHost } from './crypto/sdk/FheHost.js';
+export {
+  FheType,
+  serializeEvalKeyBundle,
+  deserializeEvalKeyBundle,
+  serializeInputPackage,
+  deserializeInputPackage,
+  serializeResultPackage,
+  deserializeResultPackage,
+  serializeChunkFrame,
+  deserializeChunkFrame,
+  serializeProgramBundle,
+  deserializeProgramBundle
+} from './crypto/sdk/FheSchemaAndCodec.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';
