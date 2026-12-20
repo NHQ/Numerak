@@ -9,7 +9,7 @@ use core::ptr;
 use crate::{
     arx, arx1024_xor_stream_dispatch, arx512_xor_stream_dispatch, cached_phi_mod_l313, fhe_full,
     gloat, gloat16_mul_dispatch, he_ntt_forward_batch, he_ntt_inverse_batch, mwn,
-    mwn_mont_mul_cios_dispatch, pool, rns_ntt, DEFAULT_U32_LANES,
+    mwn_mont_mul_cios_dispatch, pool, rns_ntt, threshold, DEFAULT_U32_LANES,
 };
 
 pub type NapiEnv = *mut c_void;
@@ -475,6 +475,163 @@ unsafe extern "C" fn js_mwn_mont_mul_cios_batch(env: NapiEnv, info: NapiCallback
     undef(env)
 }
 
+unsafe extern "C" fn js_he_rns3_lagrange_scale_share(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([share_v, lam0_v, lam1_v, lam2_v, out_v, n_v]) = get_args::<6>(env, info) {
+        if let (Ok(share), Ok(l0), Ok(l1), Ok(l2), Ok(out), Ok(n)) = (
+            get_ta_slice::<u32>(env, share_v),
+            get_u32(env, lam0_v),
+            get_u32(env, lam1_v),
+            get_u32(env, lam2_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+            get_u32(env, n_v),
+        ) {
+            threshold::he_rns3_lagrange_scale_share_simd(share, [l0, l1, l2], out, n as usize);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_he_rns3_poly_mul_acc(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([a_v, bh_v, add_v, has_add_v, neg_v, out_v, n_v]) = get_args::<7>(env, info) {
+        if let (Ok(a), Ok(bh), Ok(has_add), Ok(neg), Ok(out), Ok(n)) = (
+            get_ta_slice::<u32>(env, a_v),
+            get_ta_slice::<u32>(env, bh_v),
+            get_u32(env, has_add_v),
+            get_u32(env, neg_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+            get_u32(env, n_v),
+        ) {
+            let add_opt = if has_add != 0 {
+                match get_ta_slice::<u32>(env, add_v) {
+                    Ok(s) => Some(s),
+                    Err(_) => return undef(env),
+                }
+            } else {
+                None
+            };
+            threshold::he_rns3_poly_mul_acc_simd(a, bh, add_opt, neg != 0, out, n as usize);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_he_threshold_refresh_share(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([ct_a_v, s_hat_v, slo_v, shi_v, rm_v, out_h_v, n_v, t_v]) = get_args::<8>(env, info) {
+        if let (Ok(ct_a), Ok(s_hat), Ok(slo), Ok(shi), Ok(rm), Ok(out_h), Ok(n), Ok(t_mod)) = (
+            get_ta_slice::<u32>(env, ct_a_v),
+            get_ta_slice::<u32>(env, s_hat_v),
+            get_ta_slice::<u32>(env, slo_v),
+            get_ta_slice::<i32>(env, shi_v),
+            get_ta_slice::<i32>(env, rm_v),
+            get_ta_slice_mut::<u32>(env, out_h_v),
+            get_u32(env, n_v),
+            get_u32(env, t_v),
+        ) {
+            threshold::he_threshold_refresh_share_simd(
+                ct_a,
+                s_hat,
+                slo,
+                shi,
+                rm,
+                out_h,
+                n as usize,
+                t_mod,
+            );
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_he_threshold_aggregate_blinded_decode(
+    env: NapiEnv,
+    info: NapiCallbackInfo,
+) -> NapiValue {
+    if let Ok([ct_b_v, shares_v, cnt_v, out_m_v, n_v, t_v]) = get_args::<6>(env, info) {
+        if let (Ok(ct_b), Ok(shares), Ok(cnt), Ok(out_m), Ok(n), Ok(t_mod)) = (
+            get_ta_slice::<u32>(env, ct_b_v),
+            get_ta_slice::<u32>(env, shares_v),
+            get_u32(env, cnt_v),
+            get_ta_slice_mut::<u32>(env, out_m_v),
+            get_u32(env, n_v),
+            get_u32(env, t_v),
+        ) {
+            threshold::he_threshold_aggregate_blinded_decode(
+                ct_b,
+                shares,
+                cnt as usize,
+                out_m,
+                n as usize,
+                t_mod,
+            );
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_wrap_relay_hop_arx512(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([band_lo_v, band_hi_v, tag_v, flags_v, inner_v, key_v, nonce_v, out_v]) =
+        get_args::<8>(env, info)
+    {
+        if let (Ok(blo), Ok(bhi), Ok(tag), Ok(flags), Ok(inner), Ok(key), Ok(nonce), Ok(out)) = (
+            get_u32(env, band_lo_v),
+            get_u32(env, band_hi_v),
+            get_ta_slice::<u8>(env, tag_v),
+            get_u32(env, flags_v),
+            get_ta_slice::<u8>(env, inner_v),
+            get_ta_slice::<u8>(env, key_v),
+            get_ta_slice::<u8>(env, nonce_v),
+            get_ta_slice_mut::<u8>(env, out_v),
+        ) {
+            if tag.len() >= 8 && key.len() >= 32 && nonce.len() >= 12 {
+                let next_band = (blo as u64) | ((bhi as u64) << 32);
+                let tag8: [u8; 8] = tag[..8].try_into().unwrap();
+                let key32: [u8; 32] = key[..32].try_into().unwrap();
+                let nonce12: [u8; 12] = nonce[..12].try_into().unwrap();
+                let written = threshold::wrap_relay_hop_arx512(
+                    next_band, &tag8, flags, inner, &key32, &nonce12, out,
+                )
+                .unwrap_or(0) as u32;
+                let mut res = ptr::null_mut();
+                napi_create_uint32(env, written, &mut res);
+                return res;
+            }
+        }
+    }
+    let mut zero = ptr::null_mut();
+    napi_create_uint32(env, 0, &mut zero);
+    zero
+}
+
+unsafe extern "C" fn js_peel_relay_hop_arx512(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([env_v, key_v, meta_v, out_inner_v]) = get_args::<4>(env, info) {
+        if let (Ok(env_bytes), Ok(key), Ok(meta20), Ok(out_inner)) = (
+            get_ta_slice::<u8>(env, env_v),
+            get_ta_slice::<u8>(env, key_v),
+            get_ta_slice_mut::<u8>(env, meta_v),
+            get_ta_slice_mut::<u8>(env, out_inner_v),
+        ) {
+            if key.len() >= 32 && meta20.len() >= 20 {
+                let key32: [u8; 32] = key[..32].try_into().unwrap();
+                let code = match threshold::peel_relay_hop_arx512(env_bytes, &key32, out_inner) {
+                    Ok(p) => {
+                        meta20[0..8].copy_from_slice(&p.next_band_id.to_le_bytes());
+                        meta20[8..16].copy_from_slice(&p.next_lattice_route_tag);
+                        meta20[16..20].copy_from_slice(&p.inner_flags.to_le_bytes());
+                        (p.inner_len as u32) | 0x8000_0000
+                    }
+                    Err(_) => 0,
+                };
+                let mut res = ptr::null_mut();
+                napi_create_uint32(env, code, &mut res);
+                return res;
+            }
+        }
+    }
+    let mut zero = ptr::null_mut();
+    napi_create_uint32(env, 0, &mut zero);
+    zero
+}
+
 unsafe fn export_fn(env: NapiEnv, exports: NapiValue, name_nul: &'static [u8], cb: NapiCallback) {
     let mut f = ptr::null_mut();
     let cname = name_nul.as_ptr().cast::<c_char>();
@@ -507,5 +664,16 @@ pub unsafe extern "C" fn napi_register_module_v1(env: NapiEnv, exports: NapiValu
     export_fn(env, exports, b"mwnAddBatch\0", js_mwn_add_batch);
     export_fn(env, exports, b"mwnMulBatch\0", js_mwn_mul_batch);
     export_fn(env, exports, b"mwnMontMulCiosBatch\0", js_mwn_mont_mul_cios_batch);
+    export_fn(env, exports, b"heRns3LagrangeScaleShare\0", js_he_rns3_lagrange_scale_share);
+    export_fn(env, exports, b"heRns3PolyMulAcc\0", js_he_rns3_poly_mul_acc);
+    export_fn(env, exports, b"heThresholdRefreshShare\0", js_he_threshold_refresh_share);
+    export_fn(
+        env,
+        exports,
+        b"heThresholdAggregateBlindedDecode\0",
+        js_he_threshold_aggregate_blinded_decode,
+    );
+    export_fn(env, exports, b"wrapRelayHopArx512\0", js_wrap_relay_hop_arx512);
+    export_fn(env, exports, b"peelRelayHopArx512\0", js_peel_relay_hop_arx512);
     exports
 }

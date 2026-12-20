@@ -466,6 +466,8 @@ export {
   serializeProgramBundle,
   deserializeProgramBundle
 } from './crypto/sdk/FheSchemaAndCodec.js';
+export * from './crypto/sdk/FheThresholdPrimitives.js';
+export * from './crypto/sdk/FheBlindTapePrimitives.js';
 export * from './math/GAdicHenselDixonSolver.js';
 export * from './math/GoldenSmoothnessAndDiscreteLog.js';
 export * from './math/GoldenGTowerCurveDLP.js';

@@ -16,6 +16,7 @@ pub mod fhe_full;
 pub mod gloat;
 pub mod mwn;
 pub mod rns_ntt;
+pub mod threshold;
 
 #[cfg(feature = "std")]
 pub mod pool;
@@ -569,6 +570,130 @@ pub extern "C" fn numerak_mwn_mont_mul_cios_batch(
     mwn_mont_mul_cios_dispatch(a, b, m, out, l, cnt);
 }
 
+#[no_mangle]
+pub extern "C" fn numerak_he_rns3_lagrange_scale_share(
+    share_ptr: *const u32,
+    lambda0: u32,
+    lambda1: u32,
+    lambda2: u32,
+    out_ptr: *mut u32,
+    n: u32,
+) {
+    let nu = n as usize;
+    let share = unsafe { core::slice::from_raw_parts(share_ptr, 3 * nu) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, 3 * nu) };
+    threshold::he_rns3_lagrange_scale_share_simd(share, [lambda0, lambda1, lambda2], out, nu);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_he_rns3_poly_mul_acc(
+    a_ptr: *const u32,
+    b_hat_ptr: *const u32,
+    add_ptr: *const u32,
+    has_add: u32,
+    negate_prod: u32,
+    out_ptr: *mut u32,
+    n: u32,
+) {
+    let nu = n as usize;
+    let a = unsafe { core::slice::from_raw_parts(a_ptr, 3 * nu) };
+    let bh = unsafe { core::slice::from_raw_parts(b_hat_ptr, 3 * nu) };
+    let add_opt = if has_add != 0 {
+        Some(unsafe { core::slice::from_raw_parts(add_ptr, 3 * nu) })
+    } else {
+        None
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, 3 * nu) };
+    threshold::he_rns3_poly_mul_acc_simd(a, bh, add_opt, negate_prod != 0, out, nu);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_he_threshold_refresh_share(
+    ct_a_ptr: *const u32,
+    s_tilde_hat_ptr: *const u32,
+    smudge_lo_ptr: *const u32,
+    smudge_hi_ptr: *const i32,
+    mask_r_ptr: *const i32,
+    out_h_ptr: *mut u32,
+    n: u32,
+    t_mod: u32,
+) {
+    let nu = n as usize;
+    let ct_a = unsafe { core::slice::from_raw_parts(ct_a_ptr, 3 * nu) };
+    let s_hat = unsafe { core::slice::from_raw_parts(s_tilde_hat_ptr, 3 * nu) };
+    let slo = unsafe { core::slice::from_raw_parts(smudge_lo_ptr, nu) };
+    let shi = unsafe { core::slice::from_raw_parts(smudge_hi_ptr, nu) };
+    let rm = unsafe { core::slice::from_raw_parts(mask_r_ptr, nu) };
+    let out_h = unsafe { core::slice::from_raw_parts_mut(out_h_ptr, 3 * nu) };
+    threshold::he_threshold_refresh_share_simd(ct_a, s_hat, slo, shi, rm, out_h, nu, t_mod);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_he_threshold_aggregate_blinded_decode(
+    ct_b_ptr: *const u32,
+    share_h_ptr: *const u32,
+    share_count: u32,
+    out_m_ptr: *mut u32,
+    n: u32,
+    t_mod: u32,
+) {
+    let nu = n as usize;
+    let sc = share_count as usize;
+    let ct_b = unsafe { core::slice::from_raw_parts(ct_b_ptr, 3 * nu) };
+    let shares = unsafe { core::slice::from_raw_parts(share_h_ptr, sc * 3 * nu) };
+    let out_m = unsafe { core::slice::from_raw_parts_mut(out_m_ptr, nu) };
+    threshold::he_threshold_aggregate_blinded_decode(ct_b, shares, sc, out_m, nu, t_mod);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_wrap_relay_hop_arx512(
+    next_band_lo: u32,
+    next_band_hi: u32,
+    route_tag_ptr: *const u8,
+    inner_flags: u32,
+    inner_ptr: *const u8,
+    inner_len: u32,
+    hop_key_ptr: *const u8,
+    nonce12_ptr: *const u8,
+    out_ptr: *mut u8,
+    out_cap: u32,
+) -> u32 {
+    let next_band_id = (next_band_lo as u64) | ((next_band_hi as u64) << 32);
+    let route_tag = unsafe { &*(route_tag_ptr as *const [u8; 8]) };
+    let inner = unsafe { core::slice::from_raw_parts(inner_ptr, inner_len as usize) };
+    let key = unsafe { &*(hop_key_ptr as *const [u8; 32]) };
+    let nonce = unsafe { &*(nonce12_ptr as *const [u8; 12]) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_cap as usize) };
+    match threshold::wrap_relay_hop_arx512(next_band_id, route_tag, inner_flags, inner, key, nonce, out) {
+        Ok(written) => written as u32,
+        Err(_) => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_peel_relay_hop_arx512(
+    env_ptr: *const u8,
+    env_len: u32,
+    hop_key_ptr: *const u8,
+    out_meta20_ptr: *mut u8,
+    out_inner_ptr: *mut u8,
+    out_inner_cap: u32,
+) -> u32 {
+    let env = unsafe { core::slice::from_raw_parts(env_ptr, env_len as usize) };
+    let key = unsafe { &*(hop_key_ptr as *const [u8; 32]) };
+    let meta20 = unsafe { core::slice::from_raw_parts_mut(out_meta20_ptr, 20) };
+    let inner = unsafe { core::slice::from_raw_parts_mut(out_inner_ptr, out_inner_cap as usize) };
+    match threshold::peel_relay_hop_arx512(env, key, inner) {
+        Ok(peeled) => {
+            meta20[0..8].copy_from_slice(&peeled.next_band_id.to_le_bytes());
+            meta20[8..16].copy_from_slice(&peeled.next_lattice_route_tag);
+            meta20[16..20].copy_from_slice(&peeled.inner_flags.to_le_bytes());
+            (peeled.inner_len as u32) | 0x8000_0000
+        }
+        Err(_) => 0,
+    }
+}
+
 #[cfg(not(feature = "std"))]
 #[panic_handler]
 fn panic_handler(_info: &core::panic::PanicInfo) -> ! {
@@ -792,6 +917,183 @@ mod tests {
             // Periodically pause briefly so workers transition spin -> condvar sleep -> wake
             if round % 400 == 399 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
+    #[test]
+    fn threshold_band_frame_and_relay_hop_roundtrip() {
+        let header = threshold::BandFrameHeader {
+            version_flags: threshold::BAND_FLAG_OPAQUE_RELAY | threshold::BAND_FLAG_SEALED,
+            msg_kind: threshold::BAND_MSG_REFRESH_SHARE,
+            band_id: 0x0011_2233_4455_6677,
+            epoch_id: 42,
+            session_id: 0xDEAD_BEEF_CAFE_BABE,
+            frag_index: 3,
+            frag_count: 12,
+            payload_len: 0,
+            hop_ttl: 5,
+            role_hint: threshold::NODE_ROLE_COMMITTEE | threshold::NODE_ROLE_EPHEMERAL_ROUTER,
+            lattice_route_tag: [1, 2, 3, 5, 8, 13, 21, 34],
+        };
+        let payload = b"opaque-threshold-refresh-share-fragment";
+        let pad_seed = [0x5Au8; 32];
+        let mut frame = [0u8; threshold::NUMERAK_BAND_FRAME_BYTES];
+        threshold::encode_band_frame(&header, payload, &pad_seed, &mut frame).unwrap();
+        assert_eq!(frame.len(), 1200);
+        assert!(frame.len() <= threshold::NUMERAK_IPV6_UDP_SAFE_PAYLOAD);
+
+        let (dec_hdr, dec_pay) = threshold::decode_band_frame(&frame).unwrap();
+        assert_eq!(dec_hdr.band_id, header.band_id);
+        assert_eq!(dec_hdr.epoch_id, header.epoch_id);
+        assert_eq!(dec_hdr.session_id, header.session_id);
+        assert_eq!(dec_hdr.frag_index, 3);
+        assert_eq!(dec_hdr.frag_count, 12);
+        assert_eq!(dec_hdr.lattice_route_tag, header.lattice_route_tag);
+        assert_eq!(dec_pay, payload);
+
+        // Onion relay hop wrap + peel + tamper rejection
+        let hop_key = [0x33u8; 32];
+        let nonce = [0x77u8; 12];
+        let next_tag = [9, 8, 7, 6, 5, 4, 3, 2];
+        let mut env = vec![0u8; 512];
+        let written = threshold::wrap_relay_hop_arx512(
+            987654321,
+            &next_tag,
+            0xA5,
+            payload,
+            &hop_key,
+            &nonce,
+            &mut env,
+        )
+        .unwrap();
+        let mut peeled_inner = vec![0u8; 256];
+        let peeled =
+            threshold::peel_relay_hop_arx512(&env[..written], &hop_key, &mut peeled_inner).unwrap();
+        assert_eq!(peeled.next_band_id, 987654321);
+        assert_eq!(peeled.next_lattice_route_tag, next_tag);
+        assert_eq!(peeled.inner_flags, 0xA5);
+        assert_eq!(&peeled_inner[..peeled.inner_len], payload);
+
+        // Single bit flip in envelope ciphertext must fail constant-time MAC check
+        env[55] ^= 0x01;
+        assert_eq!(
+            threshold::peel_relay_hop_arx512(&env[..written], &hop_key, &mut peeled_inner),
+            Err(threshold::ERR_AUTH_FAILED)
+        );
+    }
+
+    #[test]
+    fn threshold_shamir_3of5_refresh_and_blinded_decode_exact() {
+        // Test exact 3-of-5 Shamir threshold refresh across both N = 4096 (128-bit) and N = 8192 (256-bit)
+        for &(n, t_mod) in &[(4096usize, 40961u32), (8192usize, 163841u32)] {
+            let delta = threshold::delta90_limbs_for_t(t_mod);
+            let q = threshold::Q90_LIMBS;
+
+            // Secret key S in {-1, 0, 1}
+            let mut s_limbs = vec![0u32; 3 * n];
+            for i in 0..n {
+                let sv: i32 = match i % 5 {
+                    0 => 1,
+                    1 => -1,
+                    _ => 0,
+                };
+                for l in 0..3 {
+                    s_limbs[l * n + i] = if sv < 0 { (q[l] as i32 + sv) as u32 } else { sv as u32 };
+                }
+            }
+            let mut s_hat = vec![0u32; 3 * n];
+            let pidxs = [0u32, 1u32, 2u32];
+            he_ntt_forward_batch(&s_limbs, &mut s_hat, n, &pidxs);
+
+            // Split S into 5 Shamir shares of threshold t = 3 (degree-2 polynomial per coeff & limb)
+            let mut shares = vec![vec![0u32; 3 * n]; 5];
+            for l in 0..3 {
+                let ql = q[l] as u64;
+                for i in 0..n {
+                    let c0 = s_limbs[l * n + i] as u64;
+                    let c1 = (((i as u64) * 2654435761 + (l as u64) * 97 + 11) % ql) as u64;
+                    let c2 = (((i as u64) * 1597334677 + (l as u64) * 53 + 29) % ql) as u64;
+                    for peer_idx in 0..5usize {
+                        let x = (peer_idx + 1) as u64;
+                        let val = (c0 + c1 * x + c2 * x * x) % ql;
+                        shares[peer_idx][l * n + i] = val as u32;
+                    }
+                }
+            }
+
+            // Build noisy ciphertext (a, b = a*S + e_old + Delta*m)
+            let mut ct_a = vec![0u32; 3 * n];
+            let mut msg = vec![0u32; n];
+            let mut noise_plus_dm = vec![0u32; 3 * n];
+            for i in 0..n {
+                msg[i] = ((i as u32 * 37 + 19) % t_mod) as u32;
+                let e_old: i64 = ((i as i64 % 2001) - 1000) * 1_000_000; // ~30-bit old circuit noise
+                for l in 0..3 {
+                    ct_a[l * n + i] = ((i as u32).wrapping_mul(1103515245).wrapping_add(12345 + l as u32 * 999)) % q[l];
+                    let dm = rns_ntt::mul_mod_u32(msg[i], delta[l], q[l]);
+                    let em = e_old.rem_euclid(q[l] as i64) as u32;
+                    let mut v = dm + em;
+                    if v >= q[l] { v -= q[l]; }
+                    noise_plus_dm[l * n + i] = v;
+                }
+            }
+            let mut ct_b = vec![0u32; 3 * n];
+            threshold::he_rns3_poly_mul_acc_simd(&ct_a, &s_hat, Some(&noise_plus_dm), false, &mut ct_b, n);
+
+            // Pick non-contiguous 3-of-5 active subset: peers {2, 4, 5}
+            let active_ids = [2u32, 4u32, 5u32];
+            let mut share_h_flat = vec![0u32; 3 * 3 * n];
+            let mut sum_masks = vec![0i64; n];
+            let half_t = (t_mod / 2) as i32;
+
+            for (slot, &pid) in active_ids.iter().enumerate() {
+                let lam = threshold::rns3_lagrange_coeffs(&active_ids, pid);
+                let mut s_tilde = vec![0u32; 3 * n];
+                threshold::he_rns3_lagrange_scale_share_simd(&shares[(pid - 1) as usize], lam, &mut s_tilde, n);
+                let mut s_tilde_hat = vec![0u32; 3 * n];
+                he_ntt_forward_batch(&s_tilde, &mut s_tilde_hat, n, &pidxs);
+
+                // Generate 54-bit smudging noise + random centered masks r_j
+                let mut smudge_lo = vec![0u32; n];
+                let mut smudge_hi = vec![0i32; n];
+                let mut mask_r = vec![0i32; n];
+                for i in 0..n {
+                    let raw = (((i as u64).wrapping_mul(6364136223846793005).wrapping_add(pid as u64 * 1442695040888963407)) >> 10) as i64;
+                    let signed_e = raw - (1i64 << 53); // 54-bit signed smudging noise
+                    smudge_lo[i] = (signed_e as u64 & 0xffff_ffff) as u32;
+                    smudge_hi[i] = (signed_e >> 32) as i32;
+                    let r_val = (((i as i32 * 131 + pid as i32 * 997) % (t_mod as i32)) - half_t) % half_t;
+                    mask_r[i] = r_val;
+                    sum_masks[i] += r_val as i64;
+                }
+
+                threshold::he_threshold_refresh_share_simd(
+                    &ct_a,
+                    &s_tilde_hat,
+                    &smudge_lo,
+                    &smudge_hi,
+                    &mask_r,
+                    &mut share_h_flat[slot * 3 * n..(slot + 1) * 3 * n],
+                    n,
+                    t_mod,
+                );
+            }
+
+            let mut m_tilde = vec![0u32; n];
+            threshold::he_threshold_aggregate_blinded_decode(
+                &ct_b,
+                &share_h_flat,
+                active_ids.len(),
+                &mut m_tilde,
+                n,
+                t_mod,
+            );
+
+            // Verify exact blinded recovery: (m_tilde + sum_j r_j) mod t == msg[i] for ALL N coefficients
+            for i in 0..n {
+                let recovered = (m_tilde[i] as i64 + sum_masks[i]).rem_euclid(t_mod as i64) as u32;
+                assert_eq!(recovered, msg[i], "3-of-5 threshold refresh mismatch at N={} idx={}", n, i);
             }
         }
     }
