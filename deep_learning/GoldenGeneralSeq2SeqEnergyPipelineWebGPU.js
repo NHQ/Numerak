@@ -1146,13 +1146,146 @@ export const SEQ_EBT_META_DIM = 64;
 export const SEQ_EBT_ENC_CTX_DIM = SEQ_EBT_TILE_CODE_DIM + SEQ_EBT_META_DIM; // 640d Un-Folded C_src + 64d Structural/Hot-Strata/Cosine = 704d!
 export const SEQ_EBT_DEC_CTX_DIM = SEQ_EBT_TILE_CODE_DIM + SEQ_EBT_META_DIM; // 640d Un-Folded C_tok + 64d Roles/Phi-Seam/GHIL-IR/Cosine = 704d!
 export const SEQ_EBT_CONTEXT_DIM = SEQ_EBT_ENC_CTX_DIM;
+
+const PHI_GLOAT = (1 + Math.sqrt(5)) / 2;
+
+export function buildGloat8SuperOctProfile(profile = 'gloat8_q2_phys') {
+    const mag = new Int32Array(128);
+    let qShift = 0;
+    let physScaleStep = 0;
+    if (profile === 'gloat8_super') {
+        const P_so = 63 / (Math.log(377 / 64) / Math.log(PHI_GLOAT));
+        for (let u = 0; u < 128; u++) {
+            mag[u] = u <= 64 ? u : Math.round(64 * Math.pow(PHI_GLOAT, (u - 64) / P_so));
+        }
+    } else if (profile === 'gloat8_log') {
+        mag[0] = 0;
+        for (let u = 1; u < 128; u++) {
+            const raw = Math.round(14 * (Math.pow(PHI_GLOAT, u / 18.38) - 1));
+            mag[u] = Math.max(mag[u - 1] + 1, raw);
+        }
+    } else if (profile === 'gloat8_q2' || profile === 'gloat8_q2_phys') {
+        qShift = 2;
+        physScaleStep = profile === 'gloat8_q2_phys' ? 1 : 0;
+        const P_q2 = 95 / (Math.log(1508 / 32) / Math.log(PHI_GLOAT));
+        for (let u = 0; u < 128; u++) {
+            mag[u] = u <= 32 ? u : Math.round(32 * Math.pow(PHI_GLOAT, (u - 32) / P_q2));
+        }
+    } else if (profile === 'linear_i8') {
+        for (let u = 0; u < 128; u++) mag[u] = u;
+    } else {
+        throw new Error('Unknown gloat8Profile: ' + profile);
+    }
+
+    const qScale = 1 << qShift;
+    const lut256 = new Int32Array(256);
+    lut256[0] = 0;
+    lut256[128] = 0;
+    for (let u = 1; u < 128; u++) {
+        lut256[u] = mag[u];
+        lut256[256 - u] = -mag[u];
+    }
+
+    const encodeQTarget = (targetQ) => {
+        const t = Math.round(targetQ);
+        if (t === 0) return 0;
+        const neg = t < 0;
+        const a = Math.abs(t);
+        let bestU = 1;
+        let bestDiff = Math.abs(mag[1] - a);
+        for (let u = 2; u < 128; u++) {
+            const d = Math.abs(mag[u] - a);
+            if (d <= bestDiff) { bestDiff = d; bestU = u; }
+            else break;
+        }
+        return neg ? ((256 - bestU) & 255) : (bestU & 255);
+    };
+
+    const encodeI32 = (valReal) => encodeQTarget(valReal * qScale);
+    const rungForCap = (capReal) => {
+        const target = capReal << qShift;
+        let bestU = 127;
+        for (let u = 1; u < 128; u++) {
+            if (mag[u] >= target) { bestU = u; break; }
+        }
+        return bestU;
+    };
+    const decodeToReal = (byteU) => Math.trunc(lut256[byteU & 255] / qScale);
+    const packQuadG8 = (v0, v1, v2, v3) => (
+        (encodeI32(v0) | (encodeI32(v1) << 8) | (encodeI32(v2) << 16) | (encodeI32(v3) << 24)) >>> 0
+    );
+    const packQuadG8Q = (q0, q1, q2, q3) => (
+        (encodeQTarget(q0) | (encodeQTarget(q1) << 8) | (encodeQTarget(q2) << 16) | (encodeQTarget(q3) << 24)) >>> 0
+    );
+
+    return { profile, qShift, qScale, physScaleStep, mag, lut256, encodeQTarget, encodeI32, decodeToReal, rungForCap, packQuadG8, packQuadG8Q };
+}
+
+export function buildGloat16SuperOctProfile() {
+    // Pure-integer Gloat16_SuperOct (Q6, 2 bytes/weight, 2 x i16 / u32):
+    // |s| <= 8192: exact 1/64 sub-integers [0..128.00] in 1 cycle with zero LUT;
+    // |s| >  8192: P = 256 Golden-log phi-octaves via 1 KB SRAM mantissa LUT + exact Fibonacci ratios (4181/2584, 6765/2584, 10946/2584).
+    const qShift = 6;
+    const qScale = 64;
+    const mant256 = new Int32Array(256);
+    for (let r = 0; r < 256; r++) {
+        mant256[r] = Math.round(8192 * Math.pow(PHI_GLOAT, r / 256));
+    }
+
+    const decodeQ6 = (s) => {
+        const a = Math.abs(s | 0);
+        if (a <= 8192) return s | 0;
+        const rem = a - 8192;
+        const oct = rem >>> 8;
+        const base = mant256[rem & 255];
+        let mag = base;
+        if (oct === 1) mag = Math.trunc((base * 4181) / 2584);
+        else if (oct === 2) mag = Math.trunc((base * 6765) / 2584);
+        else if (oct >= 3) mag = Math.trunc((base * 10946) / 2584);
+        return s < 0 ? -mag : mag;
+    };
+
+    const MAX_S = 9216;
+    const magTable = new Int32Array(MAX_S + 1);
+    for (let s = 0; s <= MAX_S; s++) magTable[s] = decodeQ6(s);
+
+    const encodeQTarget = (targetQ6) => {
+        const t = Math.round(targetQ6);
+        if (t === 0) return 0;
+        const neg = t < 0;
+        const a = Math.abs(t);
+        if (a <= 8192) return neg ? -a : a;
+        let lo = 8192, hi = MAX_S;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (magTable[mid] < a) lo = mid + 1;
+            else hi = mid;
+        }
+        let best = lo;
+        if (lo > 8192 && Math.abs(magTable[lo - 1] - a) <= Math.abs(magTable[lo] - a)) {
+            best = lo - 1;
+        }
+        return neg ? -best : best;
+    };
+
+    const encodeReal = (valReal) => encodeQTarget(valReal * qScale);
+    const decodeToReal = (s) => Math.trunc(decodeQ6(s) / qScale);
+    const rungForCap = (capReal) => Math.abs(encodeQTarget(capReal * qScale));
+    const packPairG16 = (v0, v1) => (((encodeReal(v0) & 0xffff) | ((encodeReal(v1) & 0xffff) << 16)) >>> 0);
+    const packPairG16Q = (q0, q1) => (((encodeQTarget(q0) & 0xffff) | ((encodeQTarget(q1) & 0xffff) << 16)) >>> 0);
+
+    return { qShift, qScale, mant256, decodeQ6, encodeQTarget, encodeReal, decodeToReal, rungForCap, packPairG16, packPairG16Q };
+}
+
 export const SEQ_EBT_PARALLEL_STREAMS = 32; // 32 Parallel Encoder Streams + 32 Parallel Decoder Streams!
 export const SEQ_EBT_STREAM_DIM = 640;      // 32 * 640 = 20,480 total hidden corridors per side => ~139.55M total parameters!
 export const SEQ_EBT_HIDDEN_DIM = SEQ_EBT_PARALLEL_STREAMS * SEQ_EBT_STREAM_DIM;
 export const SEQ_EBT_SPARSE_TOPK = 32;
 export const SEQ_EBT_MAX_LOOPS = 5;         // 1 Untied Stage-1 Extraction Layer + up to 4 Exact-Halting Banach Equilibrium Loops!
 
-export function buildMultiLayerSeq2SeqEnergyWGSL() {
+export function buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat = 'gloat16' } = {}) {
+    const isG8 = weightFormat === 'gloat8';
+    const isG16 = weightFormat === 'gloat16';
     return /* wgsl */ `
 struct EdUniforms {
   batch_size: u32,
@@ -1170,16 +1303,32 @@ struct EdUniforms {
   tile_div: i32,
   weight_cap_code: i32,
   weight_cap_loop: i32,
-  loop_ctrl: u32, // bits 0..3: cur_loop_idx, bits 4..7: enc_loops, bits 8..11: dec_loops, bit 18: is_dec_side, bits 20..27: g_harm_rung
+  loop_ctrl: u32, // bits 0..3: cur_loop_idx, bits 4..7: enc_loops, bits 8..11: dec_loops, bit 18: is_dec_side, bits 20..25: g_harm_rung, bits 26..27: g8_qshift, bit 28: g8_phys
+  gloat_lut: array<vec4<i32>, 64>,
 };
-
-fn unpack_lo_i16(word: u32) -> i32 {
-  return (i32(word) << 16u) >> 16u;
+${isG8 ? `
+var<workgroup> sh_g8_lut: array<i32, 256>;
+fn gloat8_qshift() -> u32 { return (uni.loop_ctrl >> 26u) & 3u; }
+` : isG16 ? `
+var<workgroup> sh_g16_mant: array<i32, 256>;
+fn unpack_lo_i16(word: u32) -> i32 { return (i32(word) << 16u) >> 16u; }
+fn unpack_hi_i16(word: u32) -> i32 { return i32(word) >> 16u; }
+fn decode_g16_sram(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 8192) { return s; }
+  let rem = u32(a - 8192);
+  let oct = rem >> 8u;
+  let base = sh_g16_mant[rem & 255u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 4181) / 2584; }
+  else if (oct == 2u) { mag = (base * 6765) / 2584; }
+  else if (oct >= 3u) { mag = (base * 10946) / 2584; }
+  return select(mag, -mag, s < 0);
 }
-
-fn unpack_hi_i16(word: u32) -> i32 {
-  return i32(word) >> 16u;
-}
+` : `
+fn unpack_lo_i16(word: u32) -> i32 { return (i32(word) << 16u) >> 16u; }
+fn unpack_hi_i16(word: u32) -> i32 { return i32(word) >> 16u; }
+`}
 
 fn golden_act_i32(x: i32) -> i32 {
   if (x >= 0) {
@@ -1236,6 +1385,122 @@ fn kernel_intercoder_seam_route(
   let lx = lid.x;
   let has_b = b < uni.batch_size;
   let tile_d = uni.tile_dim;
+${isG8 ? `
+  let c_stride = tile_d >> 2u;
+  let qs = gloat8_qshift();
+  sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  if (has_b) {
+    let tok_words = arrayLength(&seam_c_tok_packed);
+    let v_tgt_cap = i32(tok_words / c_stride);
+    let db = b * 6u;
+    let d0 = seam_dec_win_ids[db];
+    let d1 = seam_dec_win_ids[db + 1u];
+    let d2 = seam_dec_win_ids[db + 2u];
+    let d3 = seam_dec_win_ids[db + 3u];
+    let d4 = seam_dec_win_ids[db + 4u];
+    let d5 = seam_dec_win_ids[db + 5u];
+
+    var m: u32 = lx;
+    loop {
+      if (m >= tile_d) { break; }
+      let mq = m >> 2u;
+      let bsh = (m & 3u) << 3u;
+      var q_acc: i32 = 0;
+      if (d0 >= 0 && d0 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d0) * c_stride + mq] >> bsh) & 255u] * 8; }
+      if (d1 >= 0 && d1 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d1) * c_stride + mq] >> bsh) & 255u] * 4; }
+      if (d2 >= 0 && d2 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d2) * c_stride + mq] >> bsh) & 255u] * 2; }
+      if (d3 >= 0 && d3 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d3) * c_stride + mq] >> bsh) & 255u]; }
+      if (d4 >= 0 && d4 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d4) * c_stride + mq] >> bsh) & 255u] * 4; }
+      if (d5 >= 0 && d5 < v_tgt_cap) { q_acc = q_acc + sh_g8_lut[(seam_c_tok_packed[u32(d5) * c_stride + mq] >> bsh) & 255u] * 2; }
+      let ws_v = sh_g8_lut[(w_seam_packed[mq] >> bsh) & 255u];
+      sh_q_dec[m] = clamp((((q_acc >> qs) / 8) * (ws_v >> qs)) / 16, -233, 233);
+      m = m + 256u;
+    }
+  }
+  workgroupBarrier();
+  if (!has_b) { return; }
+
+  let src_words = arrayLength(&c_in_packed);
+  let v_src_cap = i32(src_words / c_stride);
+  let sb = b * 16u;
+
+  for (var s: u32 = 0u; s < 16u; s = s + 1u) {
+    let desc = win_ids_in[sb + s];
+    let src_id = select(-1, desc & 32767, desc >= 0);
+    let is_valid = src_id >= 0 && src_id < v_src_cap;
+    var part: i32 = 0;
+    if (is_valid) {
+      var mc: u32 = lx;
+      loop {
+        if (mc >= tile_d) { break; }
+        let mq = mc >> 2u;
+        let bsh = (mc & 3u) << 3u;
+        let cv = sh_g8_lut[(c_in_packed[u32(src_id) * c_stride + mq] >> bsh) & 255u] >> qs;
+        part = part + sh_q_dec[mc] * cv;
+        mc = mc + 256u;
+      }
+    }
+` : isG16 ? `
+  let c_stride = tile_d >> 1u;
+  sh_g16_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  if (has_b) {
+    let tok_words = arrayLength(&seam_c_tok_packed);
+    let v_tgt_cap = i32(tok_words / c_stride);
+    let db = b * 6u;
+    let d0 = seam_dec_win_ids[db];
+    let d1 = seam_dec_win_ids[db + 1u];
+    let d2 = seam_dec_win_ids[db + 2u];
+    let d3 = seam_dec_win_ids[db + 3u];
+    let d4 = seam_dec_win_ids[db + 4u];
+    let d5 = seam_dec_win_ids[db + 5u];
+
+    var m: u32 = lx;
+    loop {
+      if (m >= tile_d) { break; }
+      let mp = m >> 1u;
+      let is_hi = (m & 1u) == 1u;
+      var q_acc: i32 = 0;
+      if (d0 >= 0 && d0 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d0) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * 8; }
+      if (d1 >= 0 && d1 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d1) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * 4; }
+      if (d2 >= 0 && d2 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d2) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * 2; }
+      if (d3 >= 0 && d3 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d3) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)); }
+      if (d4 >= 0 && d4 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d4) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * 4; }
+      if (d5 >= 0 && d5 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d5) * c_stride + mp]; q_acc = q_acc + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * 2; }
+      let ws_pw = w_seam_packed[mp];
+      let ws_v = decode_g16_sram(select(unpack_lo_i16(ws_pw), unpack_hi_i16(ws_pw), is_hi)) / 64;
+      sh_q_dec[m] = clamp(((q_acc / 512) * ws_v) / 16, -233, 233);
+      m = m + 256u;
+    }
+  }
+  workgroupBarrier();
+  if (!has_b) { return; }
+
+  let src_words = arrayLength(&c_in_packed);
+  let v_src_cap = i32(src_words / c_stride);
+  let sb = b * 16u;
+
+  for (var s: u32 = 0u; s < 16u; s = s + 1u) {
+    let desc = win_ids_in[sb + s];
+    let src_id = select(-1, desc & 32767, desc >= 0);
+    let is_valid = src_id >= 0 && src_id < v_src_cap;
+    var part: i32 = 0;
+    if (is_valid) {
+      var mc: u32 = lx;
+      loop {
+        if (mc >= tile_d) { break; }
+        let mp = mc >> 1u;
+        let is_hi = (mc & 1u) == 1u;
+        let pw = c_in_packed[u32(src_id) * c_stride + mp];
+        let cv = decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) / 64;
+        part = part + sh_q_dec[mc] * cv;
+        mc = mc + 256u;
+      }
+    }
+` : `
   let c_stride = tile_d >> 1u;
 
   if (has_b) {
@@ -1255,30 +1520,12 @@ fn kernel_intercoder_seam_route(
       let mp = m >> 1u;
       let is_hi = (m & 1u) == 1u;
       var q_acc: i32 = 0;
-      if (d0 >= 0 && d0 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d0) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 8;
-      }
-      if (d1 >= 0 && d1 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d1) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 4;
-      }
-      if (d2 >= 0 && d2 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d2) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 2;
-      }
-      if (d3 >= 0 && d3 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d3) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi);
-      }
-      if (d4 >= 0 && d4 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d4) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 4;
-      }
-      if (d5 >= 0 && d5 < v_tgt_cap) {
-        let pw = seam_c_tok_packed[u32(d5) * c_stride + mp];
-        q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 2;
-      }
+      if (d0 >= 0 && d0 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d0) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 8; }
+      if (d1 >= 0 && d1 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d1) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 4; }
+      if (d2 >= 0 && d2 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d2) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 2; }
+      if (d3 >= 0 && d3 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d3) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi); }
+      if (d4 >= 0 && d4 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d4) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 4; }
+      if (d5 >= 0 && d5 < v_tgt_cap) { let pw = seam_c_tok_packed[u32(d5) * c_stride + mp]; q_acc = q_acc + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 2; }
       let ws_pw = w_seam_packed[mp];
       let ws_v = select(unpack_lo_i16(ws_pw), unpack_hi_i16(ws_pw), is_hi);
       sh_q_dec[m] = clamp(((q_acc / 8) * ws_v) / 16, -233, 233);
@@ -1309,6 +1556,7 @@ fn kernel_intercoder_seam_route(
         mc = mc + 256u;
       }
     }
+`}
     sh_seam_dot_part[lx] = part;
     workgroupBarrier();
 
@@ -1458,6 +1706,7 @@ fn kernel_assemble_ctx(
 ) {
   let b = wid.y * 256u + wid.x;
   let lx = lid.x;
+  ${isG8 ? 'sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : isG16 ? 'sh_g16_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : ''}
   if (b >= uni.batch_size) { return; }
 
   let is_dec = ((uni.loop_ctrl >> 18u) & 1u) == 1u;
@@ -1465,8 +1714,9 @@ fn kernel_assemble_ctx(
   let ctx_d = tile_d + 64u;
   let c_out_base = b * ctx_d;
   let c_words = arrayLength(&c_in_packed);
-  let c_stride = tile_d >> 1u;
+  let c_stride = tile_d >> ${isG8 ? '2u' : '1u'};
   let v_cap = i32(c_words / c_stride);
+  let q_mul = ${isG8 ? '(1 << gloat8_qshift())' : isG16 ? '64' : '1'};
 
   if (is_dec) {
     let wb = b * 6u;
@@ -1477,50 +1727,26 @@ fn kernel_assemble_ctx(
     let id4 = win_ids_in[wb + 4u];
     let id5 = win_ids_in[wb + 5u];
     let w_sum: i32 = 9 + 5 + 3 + 2 + select(2, 5, id4 >= 0 && id4 < v_cap) + select(1, 3, id5 >= 0 && id5 < v_cap);
-    let norm_div = max(12, (w_sum * 3) / 5);
+    let norm_div = max(12, (w_sum * 3) / 5) * q_mul;
 
     var m: u32 = lx;
     loop {
       if (m >= tile_d) { break; }
-      let mp = m >> 1u;
-      let is_hi = (m & 1u) == 1u;
+      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
       var acc_c: i32 = 0;
-      if (id0 >= 0 && id0 < v_cap) {
-        let pw = c_in_packed[u32(id0) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 9 * walsh_slot_sign(m, 0u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 0u) * 9;
-      }
-      if (id1 >= 0 && id1 < v_cap) {
-        let pw = c_in_packed[u32(id1) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 5 * walsh_slot_sign(m, 1u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 1u) * 5;
-      }
-      if (id2 >= 0 && id2 < v_cap) {
-        let pw = c_in_packed[u32(id2) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 3 * walsh_slot_sign(m, 2u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 2u) * 3;
-      }
-      if (id3 >= 0 && id3 < v_cap) {
-        let pw = c_in_packed[u32(id3) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 2 * walsh_slot_sign(m, 3u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 3u) * 2;
-      }
-      if (id4 >= 0 && id4 < v_cap) {
-        let pw = c_in_packed[u32(id4) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 5 * walsh_slot_sign(m, 4u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 4u) * 2;
-      }
-      if (id5 >= 0 && id5 < v_cap) {
-        let pw = c_in_packed[u32(id5) * c_stride + mp];
-        acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * 3 * walsh_slot_sign(m, 5u);
-      } else {
-        acc_c = acc_c + cold_stub_lane(m, 5u);
-      }
+      ${(() => {
+        const rd = (id) => isG8
+          ? `sh_g8_lut[(c_in_packed[u32(${id}) * c_stride + mq] >> bsh) & 255u]`
+          : isG16
+            ? `decode_g16_sram(select(unpack_lo_i16(c_in_packed[u32(${id}) * c_stride + mp]), unpack_hi_i16(c_in_packed[u32(${id}) * c_stride + mp]), is_hi))`
+            : `select(unpack_lo_i16(c_in_packed[u32(${id}) * c_stride + mp]), unpack_hi_i16(c_in_packed[u32(${id}) * c_stride + mp]), is_hi)`;
+        return [
+          ['id0', 9, 9, 0], ['id1', 5, 5, 1], ['id2', 3, 3, 2],
+          ['id3', 2, 2, 3], ['id4', 5, 2, 4], ['id5', 3, 1, 5]
+        ].map(([id, wt, cw, ph]) =>
+          `if (${id} >= 0 && ${id} < v_cap) { acc_c = acc_c + ${rd(id)} * ${wt} * walsh_slot_sign(m, ${ph}u); } else { acc_c = acc_c + (cold_stub_lane(m, ${ph}u) * q_mul) * ${cw}; }`
+        ).join('\n      ');
+      })()}
       ctx_assembled[c_out_base + m] = clamp(acc_c / norm_div, -180, 180);
       m = m + 256u;
     }
@@ -1530,19 +1756,14 @@ fn kernel_assemble_ctx(
     for (var s: u32 = 0u; s < 16u; s = s + 1u) {
       let desc = win_ids_in[sb + s];
       let sw = seam_weights_ro[sb + s];
-      if (desc >= 0 && sw > 0) {
-        w_sum = w_sum + sw;
-      } else {
-        w_sum = w_sum + 1;
-      }
+      if (desc >= 0 && sw > 0) { w_sum = w_sum + sw; } else { w_sum = w_sum + 1; }
     }
-    let norm_div = max(12, (w_sum * 3) / 5);
+    let norm_div = max(12, (w_sum * 3) / 5) * q_mul;
 
     var m: u32 = lx;
     loop {
       if (m >= tile_d) { break; }
-      let mp = m >> 1u;
-      let is_hi = (m & 1u) == 1u;
+      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
       var acc_c: i32 = 0;
       for (var s: u32 = 0u; s < 16u; s = s + 1u) {
         let sw = seam_weights_ro[sb + s];
@@ -1552,10 +1773,14 @@ fn kernel_assemble_ctx(
           let udesc = u32(desc);
           let is_open = (udesc >> 15u) & 1u;
           let rel_phase = ((udesc >> 19u) & 15u) | ((1u - is_open) << 4u);
-          let pw = c_in_packed[u32(sid) * c_stride + mp];
-          acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * sw * walsh_slot_sign(m, rel_phase);
+          ${isG8
+            ? 'acc_c = acc_c + sh_g8_lut[(c_in_packed[u32(sid) * c_stride + mq] >> bsh) & 255u] * sw * walsh_slot_sign(m, rel_phase);'
+            : isG16
+              ? 'let pw = c_in_packed[u32(sid) * c_stride + mp]; acc_c = acc_c + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * sw * walsh_slot_sign(m, rel_phase);'
+              : 'let pw = c_in_packed[u32(sid) * c_stride + mp]; acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * sw * walsh_slot_sign(m, rel_phase);'
+          }
         } else {
-          acc_c = acc_c + cold_stub_lane(m, 8u + s);
+          acc_c = acc_c + (cold_stub_lane(m, 8u + s) * q_mul);
         }
       }
       ctx_assembled[c_out_base + m] = clamp(acc_c / norm_div, -180, 180);
@@ -1578,15 +1803,17 @@ fn kernel_proj_in_gemm_16x16(
   let b = wid.y * 16u + ly;
   let h = wid.x * 16u + lx;
   let ctx_d = uni.tile_dim + 64u;
-  let half_d = ctx_d >> 1u;
+  let w_stride = ctx_d >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ctx_d + 31u) / 32u;
+  ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
-  var acc: i32 = select(0, b_in[h] << 6u, h < uni.hid_dim);
+  var acc: i32 = select(0, b_in[h] << ${isG8 ? '(6u + qs)' : isG16 ? '8u' : '6u'}, h < uni.hid_dim);
   let w_row = wid.x * 16u + ly;
   let has_w_row = w_row < uni.hid_dim;
   let has_b = b < uni.batch_size;
   let x_base = b * ctx_d;
-  let w_base = w_row * half_d;
+  let w_base = w_row * w_stride;
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -1597,27 +1824,34 @@ fn kernel_proj_in_gemm_16x16(
       sh_gemm_x[ly * 32u + (lx << 1u)] = 0;
       sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
     }
-    let kp = t * 16u + lx;
-    if (has_w_row && kp < half_d) {
-      let pw = w_in_packed[w_base + kp];
-      sh_gemm_w[ly * 33u + (lx << 1u)] = unpack_lo_i16(pw);
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pw);
+    ${isG8 ? `
+    let kq = t * 8u + (lx >> 1u);
+    if (has_w_row && kq < w_stride) {
+      let pw = w_in_packed[w_base + kq];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
-      sh_gemm_w[ly * 33u + (lx << 1u)] = 0;
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
-    }
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : `
+    let kp = t * 16u + lx;
+    if (has_w_row && kp < w_stride) {
+      let pw = w_in_packed[w_base + kp];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let xb = ly * 32u;
     let wb = lx * 33u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      acc = acc + sh_gemm_x[xb + k] * sh_gemm_w[wb + k];
-    }
+    ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } acc = acc + (dot_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { acc = acc + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
 
   if (has_b && h < uni.hid_dim) {
-    state_all[b * uni.hid_dim + h] = golden_act_i32(acc >> 7u);
+    state_all[b * uni.hid_dim + h] = golden_act_i32(acc >> ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'});
   }
 }
 
@@ -1635,12 +1869,11 @@ fn kernel_enc_loop_gemm_16x16(
   let b = wid.y * 16u + ly;
   let cur_l = uni.loop_ctrl & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let half_ds = ds >> 1u;
+  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
-
-  if (lx == 0u && ly == 0u) {
-    atomicStore(&sh_wg_moved, 0u);
-  }
+  ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; let bsh = (lx & 1u) << 4u;'
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
+  if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
   let has_b = b < uni.batch_size;
@@ -1649,10 +1882,10 @@ fn kernel_enc_loop_gemm_16x16(
   let w_row = wid.x * 16u + ly;
   let has_w_row = w_row < ds;
   let in_slot_base = cur_l * stride_bh + b * uni.hid_dim + p_off;
-  let p_w_off = p * ds * half_ds;
-  let w_base = p_w_off + w_row * half_ds;
+  let p_w_off = p * ds * w_stride;
+  let w_base = p_w_off + w_row * w_stride;
 
-  var dot: i32 = select(0, b_loop[p_off + i] << 7u, has_i);
+  var dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}, has_i);
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -1663,22 +1896,29 @@ fn kernel_enc_loop_gemm_16x16(
       sh_gemm_x[ly * 32u + (lx << 1u)] = 0;
       sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
     }
-    let kp = t * 16u + lx;
-    if (has_w_row && kp < half_ds) {
-      let pw = w_loop_packed[w_base + kp];
-      sh_gemm_w[ly * 33u + (lx << 1u)] = unpack_lo_i16(pw);
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pw);
+    ${isG8 ? `
+    let kq = t * 8u + (lx >> 1u);
+    if (has_w_row && kq < w_stride) {
+      let pw = w_loop_packed[w_base + kq];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
-      sh_gemm_w[ly * 33u + (lx << 1u)] = 0;
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
-    }
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : `
+    let kp = t * 16u + lx;
+    if (has_w_row && kp < w_stride) {
+      let pw = w_loop_packed[w_base + kp];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let xb = ly * 32u;
     let wb = lx * 33u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      dot = dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k];
-    }
+    ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } dot = dot + (dot_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot = dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
 
@@ -1695,7 +1935,7 @@ fn kernel_enc_loop_gemm_16x16(
     let self_v = state_all[in_slot_base + i];
     let anchor_v = state_all[anchor_slot_off + i];
     let peer_v = (state_all[peer_base1 + i] * 5 - state_all[peer_base2 + i] * 3) >> 5u;
-    let delta = golden_act_i32((dot >> 9u) + peer_v);
+    let delta = golden_act_i32((dot >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}) + peer_v);
     let next_v = select(
       clamp((anchor_v * 8 + self_v * 4 + delta * 4) >> 4u, -34, 233),
       clamp((self_v * 8 + delta * 8) >> 4u, -34, 233),
@@ -1727,12 +1967,11 @@ fn kernel_dec_loop_gemm_16x16(
   let cur_l = uni.loop_ctrl & 15u;
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let half_ds = ds >> 1u;
+  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
-
-  if (lx == 0u && ly == 0u) {
-    atomicStore(&sh_wg_moved, 0u);
-  }
+  ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; let bsh = (lx & 1u) << 4u;'
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
+  if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
   let has_b = b < uni.batch_size;
@@ -1742,10 +1981,10 @@ fn kernel_dec_loop_gemm_16x16(
   let has_w_row = w_row < ds;
   let dec_in_off = cur_l * stride_bh + b * uni.hid_dim + p_off;
   let enc_top_off = enc_loops * stride_bh + b * uni.hid_dim + p_off;
-  let p_w_off = p * ds * half_ds;
-  let w_base = p_w_off + w_row * half_ds;
+  let p_w_off = p * ds * w_stride;
+  let w_base = p_w_off + w_row * w_stride;
 
-  var self_dot: i32 = select(0, b_loop[p_off + i] << 7u, has_i);
+  var self_dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}, has_i);
   var cross_dot: i32 = 0;
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
@@ -1756,33 +1995,40 @@ fn kernel_dec_loop_gemm_16x16(
       sh_gemm_x2[ly * 32u + (lx << 1u)] = enc_state_all[enc_top_off + k_col];
       sh_gemm_x2[ly * 32u + (lx << 1u) + 1u] = enc_state_all[enc_top_off + k_col + 1u];
     } else {
-      sh_gemm_x[ly * 32u + (lx << 1u)] = 0;
-      sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
-      sh_gemm_x2[ly * 32u + (lx << 1u)] = 0;
-      sh_gemm_x2[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_gemm_x[ly * 32u + (lx << 1u)] = 0; sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_gemm_x2[ly * 32u + (lx << 1u)] = 0; sh_gemm_x2[ly * 32u + (lx << 1u) + 1u] = 0;
     }
+    ${isG8 ? `
+    let kq = t * 8u + (lx >> 1u);
+    if (has_w_row && kq < w_stride) {
+      let pw_s = w_loop_packed[w_base + kq];
+      let pw_c = w_cross_packed[w_base + kq];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw_c >> bsh) & 255u];
+      sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw_c >> (bsh + 8u)) & 255u];
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = 0; sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : `
     let kp = t * 16u + lx;
-    if (has_w_row && kp < half_ds) {
+    if (has_w_row && kp < w_stride) {
       let pw_s = w_loop_packed[w_base + kp];
       let pw_c = w_cross_packed[w_base + kp];
-      sh_gemm_w[ly * 33u + (lx << 1u)] = unpack_lo_i16(pw_s);
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pw_s);
-      sh_gemm_w2[ly * 33u + (lx << 1u)] = unpack_lo_i16(pw_c);
-      sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pw_c);
+      sh_gemm_w[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_s))' : 'unpack_hi_i16(pw_s)'};
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_c))' : 'unpack_lo_i16(pw_c)'};
+      sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_c))' : 'unpack_hi_i16(pw_c)'};
     } else {
-      sh_gemm_w[ly * 33u + (lx << 1u)] = 0;
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
-      sh_gemm_w2[ly * 33u + (lx << 1u)] = 0;
-      sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = 0;
-    }
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = 0; sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let xb = ly * 32u;
     let wb = lx * 33u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      self_dot = self_dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k];
-      cross_dot = cross_dot + sh_gemm_x2[xb + k] * sh_gemm_w2[wb + k];
-    }
+    ${isG16 ? `var s_t: i32 = 0; var c_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { s_t = s_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; c_t = c_t + sh_gemm_x2[xb + k] * sh_gemm_w2[wb + k]; } self_dot = self_dot + (s_t / 16); cross_dot = cross_dot + (c_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { self_dot = self_dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; cross_dot = cross_dot + sh_gemm_x2[xb + k] * sh_gemm_w2[wb + k]; }`}
     workgroupBarrier();
   }
 
@@ -1800,7 +2046,7 @@ fn kernel_dec_loop_gemm_16x16(
     let anchor_v = state_all[dec_anchor_off + i];
     let enc_top_v = enc_state_all[enc_top_off + i];
     let peer_v = (state_all[peer_off1 + i] * 5 - state_all[peer_off2 + i] * 3) >> 5u;
-    let delta = golden_act_i32(((self_dot + cross_dot) >> 9u) + peer_v);
+    let delta = golden_act_i32(((self_dot + cross_dot) >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}) + peer_v);
     let next_v = select(
       clamp((anchor_v * 6 + enc_top_v * 4 + self_v * 2 + delta * 4) >> 4u, -34, 233),
       clamp((self_v * 6 + enc_top_v * 4 + delta * 6) >> 4u, -34, 233),
@@ -1836,15 +2082,17 @@ fn kernel_tile_proj_gemm_16x16(
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let dec_loops = (uni.loop_ctrl >> 8u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let half_h = uni.hid_dim >> 1u;
+  let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (uni.hid_dim + 31u) / 32u;
+  ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   let has_b = b < uni.batch_size;
   let w_row = wid.x * 16u + ly;
   let has_w_row = w_row < tile_d;
   let enc_base = enc_loops * stride_bh + b * uni.hid_dim;
   let dec_base = dec_loops * stride_bh + b * uni.hid_dim;
-  let w_base = w_row * half_h;
+  let w_base = w_row * w_stride;
 
   var acc0: i32 = 0;
   var acc1: i32 = 0;
@@ -1860,15 +2108,23 @@ fn kernel_tile_proj_gemm_16x16(
       sh_gemm_x[ly * 32u + (lx << 1u)] = 0;
       sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
     }
-    let kp = t * 16u + lx;
-    if (has_w_row && kp < half_h) {
-      let pw = w_tile_proj_packed[w_base + kp];
-      sh_gemm_w[ly * 33u + (lx << 1u)] = unpack_lo_i16(pw);
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pw);
+    ${isG8 ? `
+    let kq = t * 8u + (lx >> 1u);
+    if (has_w_row && kq < w_stride) {
+      let pw = w_tile_proj_packed[w_base + kq];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
-      sh_gemm_w[ly * 33u + (lx << 1u)] = 0;
-      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
-    }
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : `
+    let kp = t * 16u + lx;
+    if (has_w_row && kp < w_stride) {
+      let pw = w_tile_proj_packed[w_base + kp];
+      sh_gemm_w[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let xb = ly * 32u;
@@ -1877,38 +2133,33 @@ fn kernel_tile_proj_gemm_16x16(
     for (var k: u32 = 0u; k < 32u; k = k + 1u) {
       dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k];
     }
+    let dt_add = ${isG16 ? 'dot_t / 16' : 'dot_t'};
     if (macro_slots == 1u) {
-      acc0 = acc0 + dot_t;
+      acc0 = acc0 + dt_add;
     } else {
-      // 32 divides stream_dim (256, 640), so every 32-col chunk lies strictly in ONE stream residue band q_band!
       let q_band = ((t * 32u) / uni.stream_dim) & 3u;
-      if (q_band == 0u) { acc0 = acc0 + dot_t; }
-      else if (q_band == 1u) { acc1 = acc1 + dot_t; }
-      else if (q_band == 2u) { acc2 = acc2 + dot_t; }
-      else { acc3 = acc3 + dot_t; }
+      if (q_band == 0u) { acc0 = acc0 + dt_add; }
+      else if (q_band == 1u) { acc1 = acc1 + dt_add; }
+      else if (q_band == 2u) { acc2 = acc2 + dt_add; }
+      else { acc3 = acc3 + dt_add; }
     }
     workgroupBarrier();
   }
 
   if (has_b && m < tile_d) {
-    let b_bias = b_tile_proj[m] << 8u;
+    let sh_out = ${isG8 ? '(8u + qs)' : isG16 ? '10u' : '8u'};
+    let b_bias = b_tile_proj[m] << sh_out;
     if (macro_slots == 1u) {
-      z_hat_tiles[b * tile_d + m] = clamp((b_bias + acc0) >> 8u, -1597, 1597);
+      z_hat_tiles[b * tile_d + m] = clamp((b_bias + acc0) >> sh_out, -1597, 1597);
     } else {
       let bs1 = select(1, -1, (m & 1u) == 1u);
       let bs2 = select(1, -1, (m & 2u) == 2u);
       let bs3 = bs1 * bs2;
       let ob0 = (b * macro_slots) * tile_d + m;
-      z_hat_tiles[ob0] = clamp((b_bias + (acc0 + acc1 + acc2 + acc3)) >> 8u, -1597, 1597);
-      if (macro_slots > 1u) {
-        z_hat_tiles[ob0 + tile_d] = clamp((b_bias * bs1 + (acc0 - acc1 + acc2 - acc3)) >> 8u, -1597, 1597);
-      }
-      if (macro_slots > 2u) {
-        z_hat_tiles[ob0 + tile_d * 2u] = clamp((b_bias * bs2 + (acc0 + acc1 - acc2 - acc3)) >> 8u, -1597, 1597);
-      }
-      if (macro_slots > 3u) {
-        z_hat_tiles[ob0 + tile_d * 3u] = clamp((b_bias * bs3 + (acc0 - acc1 - acc2 + acc3)) >> 8u, -1597, 1597);
-      }
+      z_hat_tiles[ob0] = clamp((b_bias + (acc0 + acc1 + acc2 + acc3)) >> sh_out, -1597, 1597);
+      if (macro_slots > 1u) { z_hat_tiles[ob0 + tile_d] = clamp((b_bias * bs1 + (acc0 - acc1 + acc2 - acc3)) >> sh_out, -1597, 1597); }
+      if (macro_slots > 2u) { z_hat_tiles[ob0 + tile_d * 2u] = clamp((b_bias * bs2 + (acc0 + acc1 - acc2 - acc3)) >> sh_out, -1597, 1597); }
+      if (macro_slots > 3u) { z_hat_tiles[ob0 + tile_d * 3u] = clamp((b_bias * bs3 + (acc0 - acc1 - acc2 + acc3)) >> sh_out, -1597, 1597); }
     }
   }
 }
@@ -2018,7 +2269,9 @@ fn kernel_layer2_energies(
   let b = gid.y;
   let lx = lid.x;
   let ly = lid.y;
-  let c_packed_stride = uni.tile_dim >> 1u;
+  let c_packed_stride = uni.tile_dim >> ${isG8 ? '2u' : '1u'};
+  ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   var tile_match_acc: i32 = 0;
   var gloat_stratum_acc: i32 = -32768;
@@ -2036,14 +2289,22 @@ fn kernel_layer2_energies(
     }
 
     let v_row = wid.x * 16u + ly;
+    ${isG8 ? `
+    let mq_col = t * 8u + (lx >> 1u);
+    if (v_row < uni.num_vocab && mq_col < c_packed_stride) {
+      let pc = c_tok_packed[v_row * c_packed_stride + mq_col];
+      tile_c[ly * 33u + (lx << 1u)] = sh_g8_lut[(pc >> bsh) & 255u];
+      tile_c[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pc >> (bsh + 8u)) & 255u];
+    } else {
+      tile_c[ly * 33u + (lx << 1u)] = 0; tile_c[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : `
     if (v_row < uni.num_vocab && (m0 + 1u) < uni.tile_dim) {
       let pc = c_tok_packed[v_row * c_packed_stride + mp_col];
-      tile_c[ly * 33u + (lx << 1u)] = unpack_lo_i16(pc);
-      tile_c[ly * 33u + (lx << 1u) + 1u] = unpack_hi_i16(pc);
+      tile_c[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pc))' : 'unpack_lo_i16(pc)'};
+      tile_c[ly * 33u + (lx << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pc))' : 'unpack_hi_i16(pc)'};
     } else {
-      tile_c[ly * 33u + (lx << 1u)] = 0;
-      tile_c[ly * 33u + (lx << 1u) + 1u] = 0;
-    }
+      tile_c[ly * 33u + (lx << 1u)] = 0; tile_c[ly * 33u + (lx << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     var stratum_dot: i32 = 0;
@@ -2052,8 +2313,8 @@ fn kernel_layer2_energies(
     for (var k: u32 = 0u; k < 32u; k = k + 1u) {
       stratum_dot = stratum_dot + tile_z[zb + k] * tile_c[cb + k];
     }
-    tile_match_acc = tile_match_acc + stratum_dot;
-    let stratum_sub252 = stratum_dot >> 7u;
+    tile_match_acc = tile_match_acc + ${isG8 ? '(stratum_dot >> qs)' : isG16 ? '(stratum_dot / 64)' : 'stratum_dot'};
+    let stratum_sub252 = stratum_dot >> ${isG8 ? '(7u + qs)' : isG16 ? '13u' : '7u'};
     if (gloat_stratum_acc <= -16384) {
       gloat_stratum_acc = stratum_sub252;
     } else {
@@ -2072,7 +2333,9 @@ fn kernel_layer2_energies(
 `;
 }
 
-export function buildGpuTrainBackwardAndStepWGSL() {
+export function buildGpuTrainBackwardAndStepWGSL({ weightFormat = 'gloat16' } = {}) {
+    const isG8 = weightFormat === 'gloat8';
+    const isG16 = weightFormat === 'gloat16';
     return /* wgsl */ `
 struct EdUniforms {
   batch_size: u32,
@@ -2091,19 +2354,48 @@ struct EdUniforms {
   weight_cap_code: i32,
   weight_cap_loop: i32,
   loop_ctrl: u32,
+  gloat_lut: array<vec4<i32>, 64>,
 };
-
-fn unpack_lo_i16(word: u32) -> i32 {
-  return (i32(word) << 16u) >> 16u;
+${isG8 ? `
+var<workgroup> sh_g8_lut: array<i32, 256>;
+fn decode_gloat8_uni(byte_u: u32) -> i32 { let u = byte_u & 255u; return uni.gloat_lut[u >> 2u][u & 3u]; }
+fn gloat8_qshift() -> u32 { return (uni.loop_ctrl >> 26u) & 3u; }
+fn gloat8_phys_scale_step() -> bool { return ((uni.loop_ctrl >> 28u) & 1u) == 1u; }
+` : isG16 ? `
+var<workgroup> sh_g16_mant: array<i32, 256>;
+fn unpack_lo_i16(word: u32) -> i32 { return (i32(word) << 16u) >> 16u; }
+fn unpack_hi_i16(word: u32) -> i32 { return i32(word) >> 16u; }
+fn pack_pair_i16(lo: i32, hi: i32) -> u32 { return (u32(lo) & 0xffffu) | ((u32(hi) & 0xffffu) << 16u); }
+fn decode_g16_sram(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 8192) { return s; }
+  let rem = u32(a - 8192);
+  let oct = rem >> 8u;
+  let base = sh_g16_mant[rem & 255u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 4181) / 2584; }
+  else if (oct == 2u) { mag = (base * 6765) / 2584; }
+  else if (oct >= 3u) { mag = (base * 10946) / 2584; }
+  return select(mag, -mag, s < 0);
 }
-
-fn unpack_hi_i16(word: u32) -> i32 {
-  return i32(word) >> 16u;
+fn decode_g16_uni(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 8192) { return s; }
+  let rem = u32(a - 8192);
+  let oct = rem >> 8u;
+  let r = rem & 255u;
+  let base = uni.gloat_lut[r >> 2u][r & 3u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 4181) / 2584; }
+  else if (oct == 2u) { mag = (base * 6765) / 2584; }
+  else if (oct >= 3u) { mag = (base * 10946) / 2584; }
+  return select(mag, -mag, s < 0);
 }
-
-fn pack_pair_i16(lo: i32, hi: i32) -> u32 {
-  return (u32(lo) & 0xffffu) | ((u32(hi) & 0xffffu) << 16u);
-}
+` : `
+fn unpack_lo_i16(word: u32) -> i32 { return (i32(word) << 16u) >> 16u; }
+fn unpack_hi_i16(word: u32) -> i32 { return i32(word) >> 16u; }
+fn pack_pair_i16(lo: i32, hi: i32) -> u32 { return (u32(lo) & 0xffffu) | ((u32(hi) & 0xffffu) << 16u); }
+`}
 
 fn golden_act_grad_q3(y: i32) -> i32 {
   if (y >= 233 || y <= -34) { return 0; }
@@ -2516,13 +2808,17 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let zv = z_hat_tiles[idx];
   let tgt = u32(target_ids[b]);
-  let c_stride = uni.tile_dim >> 1u;
-  let mp = m >> 1u;
-  let is_hi = (m & 1u) == 1u;
+  let c_stride = uni.tile_dim >> ${isG8 ? '2u' : '1u'};
+  ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u; let qs = gloat8_qshift();' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
 
-  let pc_pos = c_tok_packed[tgt * c_stride + mp];
-  let c_pos = select(unpack_lo_i16(pc_pos), unpack_hi_i16(pc_pos), is_hi);
-
+  ${(() => {
+    const rdTok = (row) => isG8
+      ? `(decode_gloat8_uni(c_tok_packed[${row} * c_stride + mq] >> bsh) >> qs)`
+      : isG16
+        ? `decode_g16_uni(select(unpack_lo_i16(c_tok_packed[${row} * c_stride + mp]), unpack_hi_i16(c_tok_packed[${row} * c_stride + mp]), is_hi))`
+        : `select(unpack_lo_i16(c_tok_packed[${row} * c_stride + mp]), unpack_hi_i16(c_tok_packed[${row} * c_stride + mp]), is_hi)`;
+    return `
+  let c_pos = ${rdTok('tgt')};
   var neg_c_acc: i32 = 0;
   var total_w: i32 = 0;
   var c_sub_sum: i32 = 0;
@@ -2530,33 +2826,24 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (viol0 > 0 && r0 >= 0) {
     let u0 = u32(r0);
-    let pc0 = c_tok_packed[u0 * c_stride + mp];
-    let c0 = select(unpack_lo_i16(pc0), unpack_hi_i16(pc0), is_hi);
-    neg_c_acc = neg_c_acc + c0 * 5;
+    neg_c_acc = neg_c_acc + ${rdTok('u0')} * 5;
     total_w = total_w + 5;
     let g0 = gc_unit * 2;
     if (g0 != 0 && (!freeze_stub0 || u0 != 0u)) { atomicSub(&grad_c_tok[u0 * uni.tile_dim + m], g0); c_sub_sum = c_sub_sum + g0; }
   }
   if (r1 >= 0) {
     let u1 = u32(r1);
-    let pc1 = c_tok_packed[u1 * c_stride + mp];
-    let c1 = select(unpack_lo_i16(pc1), unpack_hi_i16(pc1), is_hi);
-    neg_c_acc = neg_c_acc + c1 * 2;
+    neg_c_acc = neg_c_acc + ${rdTok('u1')} * 2;
     total_w = total_w + 2;
     if (gc_unit != 0 && (!freeze_stub0 || u1 != 0u)) { atomicSub(&grad_c_tok[u1 * uni.tile_dim + m], gc_unit); c_sub_sum = c_sub_sum + gc_unit; }
   }
   if (r2 >= 0) {
     let u2 = u32(r2);
-    let pc2 = c_tok_packed[u2 * c_stride + mp];
-    let c2 = select(unpack_lo_i16(pc2), unpack_hi_i16(pc2), is_hi);
-    neg_c_acc = neg_c_acc + c2;
+    neg_c_acc = neg_c_acc + ${rdTok('u2')};
     total_w = total_w + 1;
     let g2 = gc_unit / 2;
     if (g2 != 0 && (!freeze_stub0 || u2 != 0u)) { atomicSub(&grad_c_tok[u2 * uni.tile_dim + m], g2); c_sub_sum = c_sub_sum + g2; }
   }
-
-  // Gibbs Snow on Codebook Sphere ONLY: push secondary slush rivals (r3..r5) & Weyl snow_a away from z_hat in C_tok
-  // WITHOUT diluting dz_hat's crisp contrastive pointer (c_pos - c_r0)!
   for (var sk: u32 = 8u; sk <= 10u; sk = sk + 1u) {
     let rk = step_stats[st_base + sk];
     if (rk >= 0) {
@@ -2571,26 +2858,17 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gsa = gc_unit / 3;
     if (gsa != 0 && (!freeze_stub0 || usa != 0u)) { atomicSub(&grad_c_tok[usa * uni.tile_dim + m], gsa); c_sub_sum = c_sub_sum + gsa; }
   }
-
   if (smt_viol > 0 && smt_r >= 0) {
     let us = u32(smt_r);
-    let pcs = c_tok_packed[us * c_stride + mp];
-    let cs = select(unpack_lo_i16(pcs), unpack_hi_i16(pcs), is_hi);
-    neg_c_acc = neg_c_acc + cs * 3;
+    neg_c_acc = neg_c_acc + ${rdTok('us')} * 3;
     total_w = total_w + 3;
     if (gc_unit != 0 && (!freeze_stub0 || us != 0u)) { atomicSub(&grad_c_tok[us * uni.tile_dim + m], gc_unit); c_sub_sum = c_sub_sum + gc_unit; }
   }
-
-  if (total_w <= 0) {
-    d_z_hat[idx] = 0;
-    return;
-  }
-  if (c_sub_sum != 0 && (!freeze_stub0 || tgt != 0u)) {
-    atomicAdd(&grad_c_tok[tgt * uni.tile_dim + m], c_sub_sum);
-  }
-
+  if (total_w <= 0) { d_z_hat[idx] = 0; return; }
+  if (c_sub_sum != 0 && (!freeze_stub0 || tgt != 0u)) { atomicAdd(&grad_c_tok[tgt * uni.tile_dim + m], c_sub_sum); }
   let c_neg_mean = neg_c_acc / total_w;
-  let dz = clamp(c_pos - c_neg_mean, -180, 180);
+  let dz = clamp(${isG16 ? '(c_pos - c_neg_mean) / 64' : 'c_pos - c_neg_mean'}, -180, 180);`;
+  })()}
   d_z_hat[idx] = dz;
 }
 
@@ -2620,19 +2898,20 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
   let has_h = h < uni.hid_dim;
   let tile_d = uni.tile_dim;
   let macro_slots = max(1u, (uni.loop_ctrl >> 12u) & 15u);
-  let half_h = uni.hid_dim >> 1u;
+  let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (tile_d + 31u) / 32u;
+  let tid = ly * 16u + lx;
+  ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
 
-  // Every 16-col tile lies strictly inside one stream_dim multiple (16 | 256, 16 | 640), so q_band is uniform across wid.x!
   let q_band = ((wid.x * 16u) / uni.stream_dim) & 3u;
   let s1 = select(1, -1, (q_band & 1u) == 1u);
   let s2 = select(1, -1, (q_band & 2u) == 2u);
   let s3 = s1 * s2;
 
-  let tid = ly * 16u + lx;
   let km = tid >> 3u;
   let khp = tid & 7u;
-  let hp_col = (wid.x << 3u) + khp;
+  ${isG8 ? 'let hq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let hp_col = (wid.x << 3u) + khp;'}
 
   var sum_wt: i32 = 0;
 
@@ -2660,25 +2939,30 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
         sh_dx_a[ly * 32u + (lx << 1u) + 1u] = (d0_1 + d1_1 * s1 + d2_1 * s2 + d3_1 * s3) / 2;
       }
     } else {
-      sh_dx_a[ly * 32u + (lx << 1u)] = 0;
-      sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_dx_a[ly * 32u + (lx << 1u)] = 0; sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
     }
 
     let row_m = m_base + km;
-    if (row_m < tile_d && hp_col < half_h) {
-      let pw = w_tile_proj_packed[row_m * half_h + hp_col];
-      sh_dx_b[km * 16u + (khp << 1u)] = unpack_lo_i16(pw);
-      sh_dx_b[km * 16u + (khp << 1u) + 1u] = unpack_hi_i16(pw);
+    ${isG8 ? `
+    if (row_m < tile_d && hq_col < w_stride) {
+      let pw = w_tile_proj_packed[row_m * w_stride + hq_col];
+      sh_dx_b[km * 16u + (khp << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
+      sh_dx_b[km * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
-      sh_dx_b[km * 16u + (khp << 1u)] = 0;
-      sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
-    }
+      sh_dx_b[km * 16u + (khp << 1u)] = 0; sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
+    }` : `
+    if (row_m < tile_d && hp_col < w_stride) {
+      let pw = w_tile_proj_packed[row_m * w_stride + hp_col];
+      sh_dx_b[km * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
+      sh_dx_b[km * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
+    } else {
+      sh_dx_b[km * 16u + (khp << 1u)] = 0; sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let ab = ly * 32u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx];
-    }
+    ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_wt = sum_wt + (dot_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
@@ -2689,10 +2973,9 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
     let stride_bh = uni.batch_size * uni.hid_dim;
     let dec_v = dec_state_all[dec_loops * stride_bh + idx];
     let enc_v = enc_state_all[enc_loops * stride_bh + idx];
-    // Cache fused activation [B_macro * H] once for zero-atomic 16x16 tiled W_tile_proj outer-product!
     d_delta_buf[idx] = (dec_v * 13 + enc_v * 6) / 16;
 
-    let dh_fused = clamp(sum_wt / 128, -144, 144);
+    let dh_fused = clamp(sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}, -144, 144);
     d_dec_buf[idx] = (dh_fused * 13) / 16;
     d_enc_buf[idx] = (dh_fused * 6) / 16;
   }
@@ -2747,15 +3030,17 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
   let has_b = b < uni.batch_size;
   let has_k = k_col < ds;
   let cur_l = uni.loop_ctrl & 15u;
-  let half_ds = ds >> 1u;
+  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
-  let p_w_off = p * ds * half_ds;
+  let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
+  ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  let kp_col = (wid.x << 3u) + khp;
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_dec_t: i32 = 0;
   var sum_enc_t: i32 = 0;
@@ -2767,33 +3052,38 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
       sh_dx_a[ly * 32u + (lx << 1u)] = d_delta_buf[bh_off + i0];
       sh_dx_a[ly * 32u + (lx << 1u) + 1u] = d_delta_buf[bh_off + i0 + 1u];
     } else {
-      sh_dx_a[ly * 32u + (lx << 1u)] = 0;
-      sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_dx_a[ly * 32u + (lx << 1u)] = 0; sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
     }
 
     let row_i = i_base + ki;
-    if (row_i < ds && kp_col < half_ds) {
-      let w_off = p_w_off + row_i * half_ds + kp_col;
-      let pw_s = w_loop_packed[w_off];
-      let pw_c = w_cross_packed[w_off];
-      sh_dx_b[ki * 16u + (khp << 1u)] = unpack_lo_i16(pw_s);
-      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = unpack_hi_i16(pw_s);
-      sh_dx_c[ki * 16u + (khp << 1u)] = unpack_lo_i16(pw_c);
-      sh_dx_c[ki * 16u + (khp << 1u) + 1u] = unpack_hi_i16(pw_c);
+    ${isG8 ? `
+    if (row_i < ds && kq_col < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kq_col;
+      let pw_s = w_loop_packed[w_off]; let pw_c = w_cross_packed[w_off];
+      sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
+      sh_dx_c[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_c >> bsh) & 255u];
+      sh_dx_c[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_c >> (bsh + 8u)) & 255u];
     } else {
-      sh_dx_b[ki * 16u + (khp << 1u)] = 0;
-      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
-      sh_dx_c[ki * 16u + (khp << 1u)] = 0;
-      sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
-    }
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+      sh_dx_c[ki * 16u + (khp << 1u)] = 0; sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : `
+    if (row_i < ds && kp_col < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kp_col;
+      let pw_s = w_loop_packed[w_off]; let pw_c = w_cross_packed[w_off];
+      sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_s))' : 'unpack_hi_i16(pw_s)'};
+      sh_dx_c[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_c))' : 'unpack_lo_i16(pw_c)'};
+      sh_dx_c[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_c))' : 'unpack_hi_i16(pw_c)'};
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+      sh_dx_c[ki * 16u + (khp << 1u)] = 0; sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let ab = ly * 32u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      let dd = sh_dx_a[ab + k];
-      sum_dec_t = sum_dec_t + dd * sh_dx_b[k * 16u + lx];
-      sum_enc_t = sum_enc_t + dd * sh_dx_c[k * 16u + lx];
-    }
+    ${isG16 ? `var sd_t: i32 = 0; var se_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; sd_t = sd_t + dd * sh_dx_b[k * 16u + lx]; se_t = se_t + dd * sh_dx_c[k * 16u + lx]; } sum_dec_t = sum_dec_t + (sd_t / 16); sum_enc_t = sum_enc_t + (se_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; sum_dec_t = sum_dec_t + dd * sh_dx_b[k * 16u + lx]; sum_enc_t = sum_enc_t + dd * sh_dx_c[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
@@ -2801,9 +3091,10 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
     let d_cur = d_dec_buf[bh_off + k_col];
     let self_w = select(select(2, 8, cur_l == 1u), 6, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
-    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / 128), -110, 110);
+    let div_q = ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'};
+    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / div_q), -110, 110);
     let enc_skip = (d_cur * 4) / 16;
-    let enc_add = enc_skip + (sum_enc_t / 128);
+    let enc_add = enc_skip + (sum_enc_t / div_q);
     if (enc_add != 0) {
       d_enc_buf[bh_off + k_col] = clamp(d_enc_buf[bh_off + k_col] + enc_add, -110, 110);
     }
@@ -2825,15 +3116,17 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
   let has_b = b < uni.batch_size;
   let has_k = k_col < ds;
   let cur_l = uni.loop_ctrl & 15u;
-  let half_ds = ds >> 1u;
+  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
-  let p_w_off = p * ds * half_ds;
+  let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
+  ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  let kp_col = (wid.x << 3u) + khp;
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_enc_t: i32 = 0;
 
@@ -2844,25 +3137,30 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
       sh_dx_a[ly * 32u + (lx << 1u)] = d_delta_buf[bh_off + i0];
       sh_dx_a[ly * 32u + (lx << 1u) + 1u] = d_delta_buf[bh_off + i0 + 1u];
     } else {
-      sh_dx_a[ly * 32u + (lx << 1u)] = 0;
-      sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_dx_a[ly * 32u + (lx << 1u)] = 0; sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
     }
 
     let row_i = i_base + ki;
-    if (row_i < ds && kp_col < half_ds) {
-      let pw_s = w_loop_packed[p_w_off + row_i * half_ds + kp_col];
-      sh_dx_b[ki * 16u + (khp << 1u)] = unpack_lo_i16(pw_s);
-      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = unpack_hi_i16(pw_s);
+    ${isG8 ? `
+    if (row_i < ds && kq_col < w_stride) {
+      let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kq_col];
+      sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
-      sh_dx_b[ki * 16u + (khp << 1u)] = 0;
-      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
-    }
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : `
+    if (row_i < ds && kp_col < w_stride) {
+      let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kp_col];
+      sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_s))' : 'unpack_hi_i16(pw_s)'};
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let ab = ly * 32u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      sum_enc_t = sum_enc_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx];
-    }
+    ${isG16 ? `var se_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { se_t = se_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_enc_t = sum_enc_t + (se_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_enc_t = sum_enc_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
@@ -2870,7 +3168,7 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
     let d_cur = d_enc_buf[bh_off + k_col];
     let self_w = select(select(4, 12, cur_l == 1u), 8, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
-    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_enc_t / 128), -110, 110);
+    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_enc_t / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}), -110, 110);
   }
 }
 
@@ -2915,15 +3213,17 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
   let tile_d = uni.tile_dim;
   let has_m = m < tile_d;
   let d_in = tile_d + 64u;
-  let half_tile = tile_d >> 1u;
-  let half_d = d_in >> 1u;
+  let w_tile = tile_d >> ${isG8 ? '2u' : '1u'};
+  let w_d = d_in >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (uni.hid_dim + 31u) / 32u;
   let b_h_base = b * uni.hid_dim;
 
   let tid = ly * 16u + lx;
+  ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let kh = tid >> 3u;
   let kmp = tid & 7u;
-  let mp_col = (wid.x << 3u) + kmp;
+  ${isG8 ? 'let mq_col = (wid.x << 2u) + (kmp >> 1u); let bsh = (kmp & 1u) << 4u;' : 'let mp_col = (wid.x << 3u) + kmp;'}
 
   var sum_wt: i32 = 0;
 
@@ -2934,30 +3234,35 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
       sh_dx_a[ly * 32u + (lx << 1u)] = d_delta_buf[b_h_base + h0];
       sh_dx_a[ly * 32u + (lx << 1u) + 1u] = d_delta_buf[b_h_base + h0 + 1u];
     } else {
-      sh_dx_a[ly * 32u + (lx << 1u)] = 0;
-      sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
+      sh_dx_a[ly * 32u + (lx << 1u)] = 0; sh_dx_a[ly * 32u + (lx << 1u) + 1u] = 0;
     }
 
     let row_h = h_base + kh;
-    if (row_h < uni.hid_dim && mp_col < half_tile) {
-      let pw = w_in_bwd_packed[row_h * half_d + mp_col];
-      sh_dx_b[kh * 16u + (kmp << 1u)] = unpack_lo_i16(pw);
-      sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = unpack_hi_i16(pw);
+    ${isG8 ? `
+    if (row_h < uni.hid_dim && mq_col < w_tile) {
+      let pw = w_in_bwd_packed[row_h * w_d + mq_col];
+      sh_dx_b[kh * 16u + (kmp << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
+      sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
-      sh_dx_b[kh * 16u + (kmp << 1u)] = 0;
-      sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = 0;
-    }
+      sh_dx_b[kh * 16u + (kmp << 1u)] = 0; sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = 0;
+    }` : `
+    if (row_h < uni.hid_dim && mp_col < w_tile) {
+      let pw = w_in_bwd_packed[row_h * w_d + mp_col];
+      sh_dx_b[kh * 16u + (kmp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
+      sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
+    } else {
+      sh_dx_b[kh * 16u + (kmp << 1u)] = 0; sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = 0;
+    }`}
     workgroupBarrier();
 
     let ab = ly * 32u;
-    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
-      sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx];
-    }
+    ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_wt = sum_wt + (dot_t / 16);`
+      : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_m) {
-    atomicStore(&d_ctx_code[b * tile_d + m], sum_wt / 128);
+    atomicStore(&d_ctx_code[b * tile_d + m], sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'});
   }
 }
 
@@ -3254,7 +3559,7 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let tile_d = uni.tile_dim;
-  let c_stride = tile_d >> 1u;
+  let c_stride = tile_d >> ${isG8 ? '2u' : '1u'};
   let v_src_cap = i32(arrayLength(&seam_bwd_c_src) / c_stride);
   let v_tgt_cap = i32(arrayLength(&c_tok_packed) / c_stride);
   let gid_src = gold_desc & 32767;
@@ -3263,16 +3568,38 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid_src < 0 || gid_src >= v_src_cap || rid_src < 0 || rid_src >= v_src_cap || prev_tgt < 0 || prev_tgt >= v_tgt_cap) {
     return;
   }
+  ${isG8 ? `
+  let qs = gloat8_qshift();
+  for (var mq: u32 = 0u; mq < c_stride; mq = mq + 1u) {
+    let pq = c_tok_packed[u32(prev_tgt) * c_stride + mq];
+    let pg = seam_bwd_c_src[u32(gid_src) * c_stride + mq];
+    let pr = seam_bwd_c_src[u32(rid_src) * c_stride + mq];
+    let m0 = mq << 2u;
+    for (var j: u32 = 0u; j < 4u; j = j + 1u) {
+      let sh = j << 3u;
+      let vq = decode_gloat8_uni(pq >> sh) >> qs;
+      let vg = decode_gloat8_uni(pg >> sh) >> qs;
+      let vr = decode_gloat8_uni(pr >> sh) >> qs;
+      let dg = (vq * (vg - vr)) / 64;
+      if (dg != 0) { atomicAdd(&grad_w_seam[m0 + j], dg); }
+    }
+  }` : `
   for (var mp: u32 = 0u; mp < c_stride; mp = mp + 1u) {
     let pq = c_tok_packed[u32(prev_tgt) * c_stride + mp];
     let pg = seam_bwd_c_src[u32(gid_src) * c_stride + mp];
     let pr = seam_bwd_c_src[u32(rid_src) * c_stride + mp];
     let m0 = mp << 1u;
-    let dg0 = (unpack_lo_i16(pq) * (unpack_lo_i16(pg) - unpack_lo_i16(pr))) / 64;
-    let dg1 = (unpack_hi_i16(pq) * (unpack_hi_i16(pg) - unpack_hi_i16(pr))) / 64;
+    let vq0 = ${isG16 ? 'decode_g16_uni(unpack_lo_i16(pq)) / 64' : 'unpack_lo_i16(pq)'};
+    let vg0 = ${isG16 ? 'decode_g16_uni(unpack_lo_i16(pg)) / 64' : 'unpack_lo_i16(pg)'};
+    let vr0 = ${isG16 ? 'decode_g16_uni(unpack_lo_i16(pr)) / 64' : 'unpack_lo_i16(pr)'};
+    let vq1 = ${isG16 ? 'decode_g16_uni(unpack_hi_i16(pq)) / 64' : 'unpack_hi_i16(pq)'};
+    let vg1 = ${isG16 ? 'decode_g16_uni(unpack_hi_i16(pg)) / 64' : 'unpack_hi_i16(pg)'};
+    let vr1 = ${isG16 ? 'decode_g16_uni(unpack_hi_i16(pr)) / 64' : 'unpack_hi_i16(pr)'};
+    let dg0 = (vq0 * (vg0 - vr0)) / 64;
+    let dg1 = (vq1 * (vg1 - vr1)) / 64;
     if (dg0 != 0) { atomicAdd(&grad_w_seam[m0], dg0); }
     if (dg1 != 0) { atomicAdd(&grad_w_seam[m0 + 1u], dg1); }
-  }
+  }`}
 }
 
 // --- KERNEL 4A: Zero-Drift Euclidean Remainder Packed-Int16 Updater With UGloat16 + G-Harmonic Unit-Fraction Decay! ---
@@ -3280,7 +3607,145 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(23) var<storage, read_write> rem_target_w: array<i32>;
 @group(0) @binding(24) var<storage, read_write> grad_target_w: array<atomic<i32>>;
 
-@compute @workgroup_size(256)
+${isG8 ? `@compute @workgroup_size(256)
+fn kernel_step_packed_weights(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let lx = lid.x;
+  sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  let quad_idx = gid.y * 65536u + gid.x;
+  let total_quads = arrayLength(&w_target_packed);
+  if (quad_idx >= total_quads) { return; }
+
+  let mode = uni.loop_ctrl & 3u;
+  let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
+  let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
+  let qs = gloat8_qshift();
+  let phys_scale = gloat8_phys_scale_step();
+  let base_q = select(1, raw_quantum, mode == 0u || mode == 3u);
+  let step_quantum = base_q << select(0u, qs, !phys_scale);
+  let batch_scale: i32 = 16;
+  let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
+  let lr_div = max(1, base_lr * loop_mult * batch_scale);
+  let s_cap = select(uni.weight_cap_code, uni.weight_cap_loop, mode >= 1u);
+
+  let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
+  let ug_recip_probe = ugloat16_recip_u32(u32(g_harm_den));
+  let harm_scale = select(11, 13, ug_recip_probe > 0x7fffu);
+
+  let base_i = quad_idx << 2u;
+  let g0 = atomicExchange(&grad_target_w[base_i], 0);
+  let g1 = atomicExchange(&grad_target_w[base_i + 1u], 0);
+  let g2 = atomicExchange(&grad_target_w[base_i + 2u], 0);
+  let g3 = atomicExchange(&grad_target_w[base_i + 3u], 0);
+
+  if (g0 != 0 || g1 != 0 || g2 != 0 || g3 != 0) {
+    let old_pw = w_target_packed[quad_idx];
+    var out_pw: u32 = 0u;
+    let gs = array<i32, 4>(g0, g1, g2, g3);
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+      let sh = k << 3u;
+      let old_b = (old_pw >> sh) & 255u;
+      let gk = gs[k];
+      if (gk == 0) {
+        out_pw = out_pw | (old_b << sh);
+      } else {
+        var sk = select(i32(old_b) - 256, i32(old_b), old_b < 128u);
+        if (old_b == 128u) { sk = 0; }
+        let w_phys = sh_g8_lut[old_b] >> qs;
+        let wd = select(0, -(w_phys * harm_scale) / g_harm_den, mode >= 1u);
+        var eff_div = lr_div;
+        if (phys_scale) {
+          let au = u32(abs(sk));
+          let nxt = min(127u, au + 1u);
+          let dw_q = max(1, sh_g8_lut[nxt] - sh_g8_lut[au]);
+          eff_div = max(1, (lr_div * dw_q) >> qs);
+        } else if (qs > 0u) {
+          eff_div = max(1, lr_div >> qs);
+        }
+        let rem_cap = eff_div * 4;
+        let idx_k = base_i + k;
+        let nk = rem_target_w[idx_k] + gk + wd;
+        let qk = nk / eff_div;
+        let sqk = clamp(qk, -step_quantum, step_quantum);
+        rem_target_w[idx_k] = clamp(nk - sqk * eff_div, -rem_cap, rem_cap);
+        if (sqk != 0) { sk = clamp(sk + sqk, -s_cap, s_cap); }
+        out_pw = out_pw | ((u32(sk) & 255u) << sh);
+      }
+    }
+    w_target_packed[quad_idx] = out_pw;
+  }
+}` : isG16 ? `@compute @workgroup_size(256)
+fn kernel_step_packed_weights(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let lx = lid.x;
+  sh_g16_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  let pair_idx = gid.y * 65536u + gid.x;
+  let total_pairs = arrayLength(&w_target_packed);
+  if (pair_idx >= total_pairs) { return; }
+
+  let mode = uni.loop_ctrl & 3u;
+  let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
+  let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
+  // Strict Banach contraction invariant on recurrent loops (mode 1/2): +-0.25 physical unit (+-16 Q6 rungs)!
+  let phys_q6 = select(16, raw_quantum * 64, mode == 0u || mode == 3u);
+  let batch_scale: i32 = 16;
+  let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
+  let lr_div = max(1, base_lr * loop_mult * batch_scale);
+  let s_cap = select(uni.weight_cap_code, uni.weight_cap_loop, mode >= 1u);
+
+  let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
+  let ug_recip_probe = ugloat16_recip_u32(u32(g_harm_den));
+  let harm_scale = select(11, 13, ug_recip_probe > 0x7fffu);
+
+  let idx0 = pair_idx << 1u;
+  let idx1 = idx0 + 1u;
+  let g0 = atomicExchange(&grad_target_w[idx0], 0);
+  let g1 = atomicExchange(&grad_target_w[idx1], 0);
+
+  if (g0 != 0 || g1 != 0) {
+    let old_pw = w_target_packed[pair_idx];
+    var s_lo = unpack_lo_i16(old_pw);
+    var s_hi = unpack_hi_i16(old_pw);
+
+    if (g0 != 0) {
+      let a0 = abs(s_lo);
+      let v0 = decode_g16_sram(a0);
+      let dw0 = max(1, decode_g16_sram(a0 + 1) - v0);
+      let w_phys0 = select(v0, -v0, s_lo < 0) / 64;
+      let wd0 = select(0, -(w_phys0 * harm_scale) / g_harm_den, mode >= 1u);
+      let den0 = max(1, lr_div * dw0);
+      let max_r0 = max(1, phys_q6 / dw0);
+      let rem_cap0 = min(200000000, den0 * 4);
+      let n0 = rem_target_w[idx0] + (g0 + wd0) * 64;
+      let sq0 = clamp(n0 / den0, -max_r0, max_r0);
+      rem_target_w[idx0] = clamp(n0 - sq0 * den0, -rem_cap0, rem_cap0);
+      if (sq0 != 0) { s_lo = clamp(s_lo + sq0, -s_cap, s_cap); }
+    }
+    if (g1 != 0) {
+      let a1 = abs(s_hi);
+      let v1 = decode_g16_sram(a1);
+      let dw1 = max(1, decode_g16_sram(a1 + 1) - v1);
+      let w_phys1 = select(v1, -v1, s_hi < 0) / 64;
+      let wd1 = select(0, -(w_phys1 * harm_scale) / g_harm_den, mode >= 1u);
+      let den1 = max(1, lr_div * dw1);
+      let max_r1 = max(1, phys_q6 / dw1);
+      let rem_cap1 = min(200000000, den1 * 4);
+      let n1 = rem_target_w[idx1] + (g1 + wd1) * 64;
+      let sq1 = clamp(n1 / den1, -max_r1, max_r1);
+      rem_target_w[idx1] = clamp(n1 - sq1 * den1, -rem_cap1, rem_cap1);
+      if (sq1 != 0) { s_hi = clamp(s_hi + sq1, -s_cap, s_cap); }
+    }
+    w_target_packed[pair_idx] = pack_pair_i16(s_lo, s_hi);
+  }
+}` : `@compute @workgroup_size(256)
 fn kernel_step_packed_weights(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pair_idx = gid.y * 65536u + gid.x;
   let total_pairs = arrayLength(&w_target_packed);
@@ -3288,8 +3753,6 @@ fn kernel_step_packed_weights(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let mode = uni.loop_ctrl & 3u;
   let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
-  // Decoupled Boltzmann Step Quantum (bits 8..11): strictly 1 for recurrent Banach loops (mode 1/2),
-  // up to 3..4 for non-recurrent linear Boltzmann readout W_tile_proj (mode 3) & spherical codebooks (mode 0)!
   let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
   let step_quantum = select(1, raw_quantum, mode == 0u || mode == 3u);
   let batch_scale: i32 = 16;
@@ -3310,28 +3773,24 @@ fn kernel_step_packed_weights(@builtin(global_invocation_id) gid: vec3<u32>) {
     let old_pw = w_target_packed[pair_idx];
     var w_lo = unpack_lo_i16(old_pw);
     var w_hi = unpack_hi_i16(old_pw);
-
     let wd0 = select(0, -(w_lo * harm_scale) / g_harm_den, mode >= 1u);
     let wd1 = select(0, -(w_hi * harm_scale) / g_harm_den, mode >= 1u);
     let rem_cap = lr_div * 4;
-
     if (g0 != 0) {
       let n0 = rem_target_w[idx0] + g0 + wd0;
-      let q0 = n0 / lr_div;
-      let sq0 = clamp(q0, -step_quantum, step_quantum);
+      let sq0 = clamp(n0 / lr_div, -step_quantum, step_quantum);
       rem_target_w[idx0] = clamp(n0 - sq0 * lr_div, -rem_cap, rem_cap);
       if (sq0 != 0) { w_lo = clamp(w_lo + sq0, -w_cap, w_cap); }
     }
     if (g1 != 0) {
       let n1 = rem_target_w[idx1] + g1 + wd1;
-      let q1 = n1 / lr_div;
-      let sq1 = clamp(q1, -step_quantum, step_quantum);
+      let sq1 = clamp(n1 / lr_div, -step_quantum, step_quantum);
       rem_target_w[idx1] = clamp(n1 - sq1 * lr_div, -rem_cap, rem_cap);
       if (sq1 != 0) { w_hi = clamp(w_hi + sq1, -w_cap, w_cap); }
     }
     w_target_packed[pair_idx] = pack_pair_i16(w_lo, w_hi);
   }
-}
+}`}
 
 // --- KERNEL 4B: Generic Zero-Drift Euclidean Remainder Bias Updater ---
 @group(0) @binding(25) var<storage, read_write> b_target: array<i32>;
@@ -3392,11 +3851,17 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         hingeMarginSub252 = 252,
         tileDiv = 960,
         outputMacroSlots = 1,
-        boltzmannStepQuantum = 3
+        boltzmannStepQuantum = 3,
+        weightFormat = 'gloat16',
+        gloat8Profile = 'gloat8_q2_phys'
     } = {}) {
         this.device = device;
         this.outputMacroSlots = (outputMacroSlots | 0) >= 4 ? 4 : 1;
         this.boltzmannStepQuantum = Math.max(1, Math.min(8, boltzmannStepQuantum | 0));
+        this.weightFormat = (weightFormat === 'gloat8' || weightFormat === 'i16') ? weightFormat : 'gloat16';
+        this.g8 = this.weightFormat === 'gloat8' ? buildGloat8SuperOctProfile(gloat8Profile) : null;
+        this.g16 = this.weightFormat === 'gloat16' ? buildGloat16SuperOctProfile() : null;
+        this.gloat8Profile = this.g8 ? this.g8.profile : null;
         this.tokenizer = new GoldenGeneralSubwordTileTokenizer({
             maxSourceVocab,
             maxTargetVocab,
@@ -3545,7 +4010,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.tiedCodebookParameters = srcCodeParams + tgtCodeParams;
         this.totalDenseParameters = this.encoderDecoderParameters + this.tiedCodebookParameters;
 
-        const packPairI16 = (lo, hi) => (((lo & 0xffff) | ((hi & 0xffff) << 16)) >>> 0);
+        const packI16Array = (arr) => this._packHostI16ToWeightWords(arr);
 
         const initAxes = [];
         for (let d = 0; d < 64; d++) {
@@ -3641,10 +4106,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 this.cTokHostI16[m] = parity ? -24 : 24;
             }
         }
-        this.cTokPacked = new Uint32Array((V * M) >> 1);
-        for (let i = 0; i < this.cTokPacked.length; i++) {
-            this.cTokPacked[i] = packPairI16(this.cTokHostI16[i * 2], this.cTokHostI16[i * 2 + 1]);
-        }
+        this.cTokPacked = packI16Array(this.cTokHostI16);
 
         // 1B) GPU-Trainable French Source-Tile Codebook C_src [V_src x 640]
         this.cSrcHostI16 = new Int16Array(VSrc * M);
@@ -3708,20 +4170,14 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 this.cSrcHostI16[rowOff + m] = Math.max(-89, Math.min(89, sc));
             }
         }
-        this.cSrcPacked = new Uint32Array((VSrc * M) >> 1);
-        for (let i = 0; i < this.cSrcPacked.length; i++) {
-            this.cSrcPacked[i] = packPairI16(this.cSrcHostI16[i * 2], this.cSrcHostI16[i * 2 + 1]);
-        }
+        this.cSrcPacked = packI16Array(this.cSrcHostI16);
 
         // 1C) Initialize Learned 640d Inter-Coder Seam Bilinear Weights w_seam [640] & Structural Offset Biases b_seam_struct [64]!
         const wSeamI16 = new Int16Array(M);
         for (let m = 0; m < M; m++) {
             wSeamI16[m] = 16 + ((m & 3) === 0 ? 5 : 0);
         }
-        this.wSeamPacked = new Uint32Array(M >> 1);
-        for (let i = 0; i < this.wSeamPacked.length; i++) {
-            this.wSeamPacked[i] = packPairI16(wSeamI16[i * 2], wSeamI16[i * 2 + 1]);
-        }
+        this.wSeamPacked = packI16Array(wSeamI16);
         this.bSeamStruct = new Int32Array(64);
         for (let relIdx = 0; relIdx < 32; relIdx++) {
             const rel = relIdx - 16;
@@ -3762,10 +4218,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 }
                 bI32[h] = (((h + p) & 1) === 0 ? 1 : -1) + bpBias;
             }
-            const packed = new Uint32Array((H * dIn) >> 1);
-            for (let i = 0; i < packed.length; i++) {
-                packed[i] = packPairI16(wI16[i * 2], wI16[i * 2 + 1]);
-            }
+            const packed = packI16Array(wI16);
             return { packed, bI32 };
         };
 
@@ -3792,10 +4245,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     bI32[p * Ds + i] = ((i + p) & 1) === 0 ? 1 : -1;
                 }
             }
-            const packed = new Uint32Array(total >> 1);
-            for (let i = 0; i < packed.length; i++) {
-                packed[i] = packPairI16(wI16[i * 2], wI16[i * 2 + 1]);
-            }
+            const packed = packI16Array(wI16);
             return { packed, bI32 };
         };
 
@@ -3846,10 +4296,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 tileProjI16[rowOff + h] = v;
             }
         }
-        this.wTileProjPacked = new Uint32Array((M * H) >> 1);
-        for (let i = 0; i < this.wTileProjPacked.length; i++) {
-            this.wTileProjPacked[i] = packPairI16(tileProjI16[i * 2], tileProjI16[i * 2 + 1]);
-        }
+        this.wTileProjPacked = packI16Array(tileProjI16);
 
         this.bOut = new Int32Array(V);
         for (let v = 6; v < V; v++) {
@@ -3993,8 +4440,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             this._gpuArena = null;
         }
 
-        const fwdMod = dev.createShaderModule({ code: buildMultiLayerSeq2SeqEnergyWGSL() });
-        const bwdMod = dev.createShaderModule({ code: buildGpuTrainBackwardAndStepWGSL() });
+        const fwdMod = dev.createShaderModule({ code: buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: this.weightFormat }) });
+        const bwdMod = dev.createShaderModule({ code: buildGpuTrainBackwardAndStepWGSL({ weightFormat: this.weightFormat }) });
 
         const pipeSeamRoute = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_intercoder_seam_route' } });
         const pipeAssembleCtx = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_assemble_ctx' } });
@@ -4035,7 +4482,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const S_DST = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
 
         const computeBatchCap = 1024;
-        const uniBuf = mk(64, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+        const uniBuf = mk(1088, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         const srcWinIdsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);  // [B * 16] packed descriptors!
         const seamWeightsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);// [B * 16] GPU Inter-Coder Seam routing weights!
         const goldSeamSlotsBuf = mk(computeBatchCap * 4, S_RW);          // [B] gold aligned slot [0..15]
@@ -4091,18 +4538,19 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const residentStepSyntaxSlab = mk(maxResidentSteps * 2 * 4, S_RW);
         const residentGoldSeamSlab = mk(maxResidentSteps * 4, S_RW);
 
-        const encInPackedBytes = ((H * DEnc) >> 1) * 4;
+        const packShift = this.weightFormat === 'gloat8' ? 2 : 1;
+        const encInPackedBytes = ((H * DEnc) >> packShift) * 4;
         const encInElemCount = H * DEnc;
-        const decInPackedBytes = ((H * DDec) >> 1) * 4;
+        const decInPackedBytes = ((H * DDec) >> packShift) * 4;
         const decInElemCount = H * DDec;
-        const loopPackedBytes = ((P * Ds * Ds) >> 1) * 4;
+        const loopPackedBytes = ((P * Ds * Ds) >> packShift) * 4;
         const loopElemCount = P * Ds * Ds;
-        const tileProjPackedBytes = ((M * H) >> 1) * 4;
+        const tileProjPackedBytes = ((M * H) >> packShift) * 4;
         const tileProjElemCount = M * H;
-        const seamWPackedBytes = (M >> 1) * 4;
-        const srcCodePackedBytes = ((VSrc * M) >> 1) * 4;
+        const seamWPackedBytes = (M >> packShift) * 4;
+        const srcCodePackedBytes = ((VSrc * M) >> packShift) * 4;
         const srcCodeElemCount = VSrc * M;
-        const codePackedBytes = ((V * M) >> 1) * 4;
+        const codePackedBytes = ((V * M) >> packShift) * 4;
         const codeElemCount = V * M;
 
         const wEncInBuf = mk(encInPackedBytes, S_RW);
@@ -4723,12 +5171,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 }
             }
         }
-        const packed = new Uint32Array((numRows * M) >> 1);
-        for (let i = 0; i < packed.length; i++) {
-            const lo = hostI16[i * 2] & 0xffff;
-            const hi = hostI16[i * 2 + 1] & 0xffff;
-            packed[i] = ((lo | (hi << 16)) >>> 0);
-        }
+        const packed = this._packHostI16ToWeightWords(hostI16);
         if (gpuBuf && this.device) {
             this.device.queue.writeBuffer(gpuBuf, 0, packed);
         }
@@ -4756,19 +5199,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             arena.cSrcSyncReadBuf.mapAsync(GPUMapMode.READ, 0, arena.srcCodePackedBytes)
         ]);
         const tokWords = new Uint32Array(arena.cTokSyncReadBuf.getMappedRange(0, arena.codePackedBytes));
-        for (let i = 0; i < tokWords.length; i++) {
-            const w = tokWords[i];
-            this.cTokHostI16[i * 2] = (w << 16) >> 16;
-            this.cTokHostI16[i * 2 + 1] = w >> 16;
-        }
+        this._unpackCTokWordsToHostI16(tokWords);
         arena.cTokSyncReadBuf.unmap();
 
         const srcWords = new Uint32Array(arena.cSrcSyncReadBuf.getMappedRange(0, arena.srcCodePackedBytes));
-        for (let i = 0; i < srcWords.length; i++) {
-            const w = srcWords[i];
-            this.cSrcHostI16[i * 2] = (w << 16) >> 16;
-            this.cSrcHostI16[i * 2 + 1] = w >> 16;
-        }
+        this._unpackCSrcWordsToHostI16(srcWords);
         arena.cSrcSyncReadBuf.unmap();
 
         if (normalizeRows) {
@@ -4777,25 +5212,162 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
     }
 
+    _packHostI16ToWeightWords(arr) {
+        if (this.weightFormat === 'gloat8') {
+            const packQ = this.g8.packQuadG8;
+            const out = new Uint32Array(arr.length >> 2);
+            for (let i = 0; i < out.length; i++) {
+                const j = i * 4;
+                out[i] = packQ(arr[j], arr[j + 1], arr[j + 2], arr[j + 3]);
+            }
+            return out;
+        }
+        if (this.weightFormat === 'gloat16') {
+            const packP = this.g16.packPairG16;
+            const out = new Uint32Array(arr.length >> 1);
+            for (let i = 0; i < out.length; i++) {
+                out[i] = packP(arr[i * 2], arr[i * 2 + 1]);
+            }
+            return out;
+        }
+        const out = new Uint32Array(arr.length >> 1);
+        for (let i = 0; i < out.length; i++) {
+            out[i] = (((arr[i * 2] & 0xffff) | ((arr[i * 2 + 1] & 0xffff) << 16)) >>> 0);
+        }
+        return out;
+    }
+
+    _unpackWeightWordsToHostI16(u32Words, dst) {
+        const elemsPerWord = this.weightFormat === 'gloat8' ? 4 : 2;
+        const target = (dst && dst.length === u32Words.length * elemsPerWord)
+            ? dst
+            : new Int16Array(u32Words.length * elemsPerWord);
+        if (this.weightFormat === 'gloat8') {
+            const dec = this.g8.decodeToReal;
+            for (let i = 0; i < u32Words.length; i++) {
+                const w = u32Words[i];
+                const j = i * 4;
+                target[j] = dec(w);
+                target[j + 1] = dec(w >>> 8);
+                target[j + 2] = dec(w >>> 16);
+                target[j + 3] = dec(w >>> 24);
+            }
+        } else if (this.weightFormat === 'gloat16') {
+            const dec = this.g16.decodeToReal;
+            for (let i = 0; i < u32Words.length; i++) {
+                const w = u32Words[i];
+                target[i * 2] = dec((w << 16) >> 16);
+                target[i * 2 + 1] = dec(w >> 16);
+            }
+        } else {
+            for (let i = 0; i < u32Words.length; i++) {
+                const w = u32Words[i];
+                target[i * 2] = (w << 16) >> 16;
+                target[i * 2 + 1] = w >> 16;
+            }
+        }
+        return target;
+    }
+
     _unpackCTokWordsToHostI16(u32Words) {
-        if (!this.cTokHostI16 || this.cTokHostI16.length !== u32Words.length * 2) {
-            this.cTokHostI16 = new Int16Array(u32Words.length * 2);
-        }
-        for (let i = 0; i < u32Words.length; i++) {
-            const w = u32Words[i];
-            this.cTokHostI16[i * 2] = (w << 16) >> 16;
-            this.cTokHostI16[i * 2 + 1] = w >> 16;
-        }
+        this.cTokHostI16 = this._unpackWeightWordsToHostI16(u32Words, this.cTokHostI16);
     }
 
     _unpackCSrcWordsToHostI16(u32Words) {
-        if (!this.cSrcHostI16 || this.cSrcHostI16.length !== u32Words.length * 2) {
-            this.cSrcHostI16 = new Int16Array(u32Words.length * 2);
+        this.cSrcHostI16 = this._unpackWeightWordsToHostI16(u32Words, this.cSrcHostI16);
+    }
+
+    async readDecodedParamSectionsFromGPU() {
+        const arena = this._gpuArena;
+        const dev = this.device;
+        const enc = dev.createCommandEncoder();
+        for (const s of arena.paramSections) {
+            enc.copyBufferToBuffer(s.buf, 0, arena.ckptReadBuf, s.byteOffset, s.byteLength);
         }
-        for (let i = 0; i < u32Words.length; i++) {
-            const w = u32Words[i];
-            this.cSrcHostI16[i * 2] = (w << 16) >> 16;
-            this.cSrcHostI16[i * 2 + 1] = w >> 16;
+        dev.queue.submit([enc.finish()]);
+        await arena.ckptReadBuf.mapAsync(GPUMapMode.READ, 0, arena.totalCkptBytes);
+        const sections = {};
+        const qScale = this.g8 ? this.g8.qScale : (this.g16 ? this.g16.qScale : 1);
+        try {
+            const full = new Uint8Array(arena.ckptReadBuf.getMappedRange(0, arena.totalCkptBytes));
+            for (const s of arena.paramSections) {
+                const sliceBuf = full.buffer.slice(full.byteOffset + s.byteOffset, full.byteOffset + s.byteOffset + s.byteLength);
+                if (s.dtype === 'uint32') {
+                    const u32 = new Uint32Array(sliceBuf);
+                    if (this.weightFormat === 'gloat8') {
+                        const lut = this.g8.lut256;
+                        const dec = new Int32Array(u32.length * 4);
+                        for (let i = 0; i < u32.length; i++) {
+                            const w = u32[i]; const j = i * 4;
+                            dec[j] = lut[w & 255];
+                            dec[j + 1] = lut[(w >>> 8) & 255];
+                            dec[j + 2] = lut[(w >>> 16) & 255];
+                            dec[j + 3] = lut[(w >>> 24) & 255];
+                        }
+                        sections[s.name] = dec;
+                    } else if (this.weightFormat === 'gloat16') {
+                        const decQ6 = this.g16.decodeQ6;
+                        const dec = new Int32Array(u32.length * 2);
+                        for (let i = 0; i < u32.length; i++) {
+                            const w = u32[i];
+                            dec[i * 2] = decQ6((w << 16) >> 16);
+                            dec[i * 2 + 1] = decQ6(w >> 16);
+                        }
+                        sections[s.name] = dec;
+                    } else {
+                        const dec = new Int32Array(u32.length * 2);
+                        for (let i = 0; i < u32.length; i++) {
+                            const w = u32[i];
+                            dec[i * 2] = (w << 16) >> 16;
+                            dec[i * 2 + 1] = w >> 16;
+                        }
+                        sections[s.name] = dec;
+                    }
+                } else {
+                    sections[s.name] = new Int32Array(sliceBuf);
+                }
+            }
+        } finally {
+            arena.ckptReadBuf.unmap();
+        }
+        return { weightFormat: this.weightFormat, qScale, sections };
+    }
+
+    writeEncodedParamSectionsToGPU(stateMap) {
+        const arena = this._gpuArena;
+        const dev = this.device;
+        const map = stateMap.sections || stateMap;
+        for (const s of arena.paramSections) {
+            const arr = map[s.name];
+            if (!arr) continue;
+            if (s.dtype === 'uint32') {
+                let packed;
+                if (this.weightFormat === 'gloat8') {
+                    const packQ = this.g8.packQuadG8Q;
+                    packed = new Uint32Array(arr.length >> 2);
+                    for (let i = 0; i < packed.length; i++) {
+                        const j = i * 4;
+                        packed[i] = packQ(arr[j], arr[j + 1], arr[j + 2], arr[j + 3]);
+                    }
+                } else if (this.weightFormat === 'gloat16') {
+                    const packP = this.g16.packPairG16Q;
+                    packed = new Uint32Array(arr.length >> 1);
+                    for (let i = 0; i < packed.length; i++) {
+                        packed[i] = packP(arr[i * 2], arr[i * 2 + 1]);
+                    }
+                } else {
+                    packed = new Uint32Array(arr.length >> 1);
+                    for (let i = 0; i < packed.length; i++) {
+                        packed[i] = (((arr[i * 2] & 0xffff) | ((arr[i * 2 + 1] & 0xffff) << 16)) >>> 0);
+                    }
+                }
+                dev.queue.writeBuffer(s.buf, 0, packed);
+                if (s.name === 'cTokPacked') this._unpackCTokWordsToHostI16(packed);
+                if (s.name === 'cSrcPacked') this._unpackCSrcWordsToHostI16(packed);
+            } else {
+                dev.queue.writeBuffer(s.buf, 0, arr);
+                if (s.name === 'bOut') this.bOut = new Int32Array(arr);
+            }
         }
     }
 
@@ -4905,7 +5477,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 sourceCodebookParameters: this.sourceCodebookParameters,
                 tiedCodebookParameters: this.tiedCodebookParameters,
                 alphaDirect: [0, 0, 0],
-                mlpDiv: this.mlpDiv
+                mlpDiv: this.mlpDiv,
+                weightFormat: this.weightFormat,
+                gloat8Profile: this.gloat8Profile
             },
             ghilDiffusedGenomes: {
                 precedenceGenome: syn.precedenceGenome,
@@ -4948,7 +5522,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 a.encCtxDim === this.encCtxDim &&
                 a.decCtxDim === this.decCtxDim &&
                 a.hidDim === this.hidDim &&
-                a.tileCodeDim === this.tileCodeDim
+                a.tileCodeDim === this.tileCodeDim &&
+                (a.weightFormat || 'i16') === this.weightFormat
             );
         } catch {
             return false;
@@ -5004,10 +5579,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     this.bOut = new Int32Array(ab);
                 } else if (sec.name === 'cTokPacked') {
                     this._unpackCTokWordsToHostI16(new Uint32Array(ab));
-                    this._normalizeHostCTokAndWriteToGPU();
                 } else if (sec.name === 'cSrcPacked') {
                     this._unpackCSrcWordsToHostI16(new Uint32Array(ab));
-                    this._normalizeHostCSrcAndWriteToGPU();
                 }
             }
             this.device.queue.writeBuffer(
@@ -5071,7 +5644,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         macroSlots = this.outputMacroSlots,
         modeBits = null
     } = {}) {
-        const uniWords = new Uint32Array(16);
+        const uniWords = new Uint32Array(16 + 256);
         const uniI32 = new Int32Array(uniWords.buffer);
         uniWords[0] = B;
         uniWords[1] = this.numVocab;
@@ -5086,18 +5659,22 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         uniI32[10] = lrLoop;
         uniI32[11] = lrIn;
         uniI32[12] = this.mlpDiv;
-        uniI32[13] = this.weightCapCode;
-        uniI32[14] = this.weightCapLoop;
+        uniI32[13] = this.g8 ? this.g8.rungForCap(this.weightCapCode) : (this.g16 ? this.g16.rungForCap(this.weightCapCode) : this.weightCapCode);
+        uniI32[14] = this.g8 ? this.g8.rungForCap(this.weightCapLoop) : (this.g16 ? this.g16.rungForCap(this.weightCapLoop) : this.weightCapLoop);
+        const physBit = (this.g8 && (this.g8.physScaleStep & 1)) ? (1 << 28) : 0;
+        const qShiftBits = this.g8 ? (((this.g8.qShift & 3) << 26) >>> 0) : 0;
         const rungBits = ((Math.max(0, Math.min(55, gHarmRung | 0)) & 63) << 20) >>> 0;
         const telemBit = recordTelemetry ? (1 << 19) : 0;
         const sideBit = isDecSide ? (1 << 18) : 0;
         const ghilBit = applyGhil ? (1 << 17) : 0;
         const crossBit = doCross ? (1 << 16) : 0;
         const macroBits = ((Math.max(1, Math.min(4, macroSlots | 0)) & 15) << 12) >>> 0;
-        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits) >>> 0;
+        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits | qShiftBits | physBit) >>> 0;
         uniWords[15] = modeBits !== null
             ? ((modeBits | hiFlags) >>> 0)
             : (((curLoop & 15) | ((encLoops & 15) << 4) | ((decLoops & 15) << 8) | hiFlags) >>> 0);
+        if (this.g8) uniI32.set(this.g8.lut256, 16);
+        else if (this.g16) uniI32.set(this.g16.mant256, 16);
         return uniWords;
     }
 
@@ -7289,7 +7866,17 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                             !mustForceRemainingNum && remainingEnts > 0 && Boolean(st.lastStepMeta.focalTile?.isEntityCopy);
 
                         if (!enforceFrontierSmt) {
-                            const rawId = topkWords[ob + 16];
+                            let rawId = topkWords[ob + 16];
+                            if (rawId <= 1 || rawId === SEQ_SPECIAL_IDS.UNK) {
+                                rawId = SEQ_SPECIAL_IDS.EOS;
+                                for (let k = 0; k < 8; k++) {
+                                    const cid = topkWords[ob + k];
+                                    if (cid >= 2 && cid !== SEQ_SPECIAL_IDS.UNK) {
+                                        rawId = cid;
+                                        break;
+                                    }
+                                }
+                            }
                             if (rawId === SEQ_SPECIAL_IDS.EOS || rawId <= 1 || rawId === SEQ_SPECIAL_IDS.UNK) {
                                 st.done = true;
                                 break;
@@ -7802,6 +8389,831 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 ebtSmtEn: hypsSmt[idx],
                 ebtRawEn: hypsUnconstrained[idx]
             }))
+        };
+    }
+
+    /**
+     * Fit shared source/target vocabularies for bidirectional bilingual training (FR<->EN).
+     * When `bidirectional` is true, both FR->EN and EN->FR pairs are registered so one unified
+     * pure-integer Gloat16/Gloat8 model translates both ways with identical weights.
+     */
+    fitBilingualParallelCorpus(pairs, { bidirectional = true } = {}) {
+        const vocabPairs = bidirectional
+            ? [...pairs, ...pairs.map((p) => ({ fr: p.en, en: p.fr }))]
+            : pairs;
+        return this.tokenizer.fitParallelCorpus(vocabPairs);
+    }
+
+    /**
+     * Stamp orthogonal +/-89 language-direction and sequence-order signatures into the
+     * unused metadata lanes encMeta[60..63] and decMeta[52..59] (zero WGSL change).
+     *   langDir:  +1 = FR->EN, -1 = EN->FR
+     *   seqOrder: +1 = L->R,   -1 = R->L
+     */
+    _stampDirectionMeta(encMeta, encOff, decMeta, decOff, langDir, seqOrder) {
+        const ld = (langDir < 0 ? -1 : 1) * 89;
+        const so = (seqOrder < 0 ? -1 : 1) * 89;
+        encMeta[encOff + 60] = ld;
+        encMeta[encOff + 61] = ld;
+        encMeta[encOff + 62] = so;
+        encMeta[encOff + 63] = so;
+        decMeta[decOff + 52] = ld;
+        decMeta[decOff + 53] = -ld;
+        decMeta[decOff + 54] = ld;
+        decMeta[decOff + 55] = ld;
+        decMeta[decOff + 56] = so;
+        decMeta[decOff + 57] = so;
+        decMeta[decOff + 58] = -so;
+        decMeta[decOff + 59] = so;
+    }
+
+    /**
+     * Losslessly reverse an already-tokenized source tile stack (preserving proper-noun / numeric
+     * copy tokenization from the forward surface sentence) and re-index tile positions 0..Lf-1.
+     */
+    _reverseEncodedSrc(encSrc) {
+        const revTiles = [...encSrc.sourceTiles].reverse().map((t, i) => ({ ...t, pos: i }));
+        return {
+            ...encSrc,
+            sourceTiles: revTiles,
+            numericQueue: [...encSrc.numericQueue].reverse(),
+            entityQueue: [...encSrc.entityQueue].reverse()
+        };
+    }
+
+    /**
+     * Reverse target token IDs for R->L decoding while keeping terminal EOS at the end.
+     */
+    _reverseValidIdsKeepEos(validIds) {
+        const hasEos = validIds.length > 0 && validIds[validIds.length - 1] === SEQ_SPECIAL_IDS.EOS;
+        const core = hasEos ? validIds.slice(0, -1) : validIds.slice();
+        core.reverse();
+        if (hasEos) core.push(SEQ_SPECIAL_IDS.EOS);
+        return core;
+    }
+
+    /**
+     * Close the best uncovered source tile matching `targetId` near `focalPos`.
+     */
+    _closeBestSourceTile(openTiles, covered, targetId, focalPos) {
+        let closeIdx = -1;
+        let bestScore = -999999;
+        for (const ot of openTiles) {
+            if (covered[ot.pos]) continue;
+            if (targetId === SEQ_SPECIAL_IDS.NUM_COPY && ot.isNum) { closeIdx = ot.pos; break; }
+            if (targetId === SEQ_SPECIAL_IDS.ENTITY_COPY && ot.isEntityCopy) { closeIdx = ot.pos; break; }
+            const affs = ot.zeroShotAffinities || this.tokenizer.srcToTgtAffinities.get(ot.srcId) || [];
+            const hit = affs.find((a) => a.tgtId === targetId);
+            const distPen = Math.abs(ot.pos - focalPos) * 8;
+            const sc = hit ? (hit.gainI32 - distPen) : (ot.pos === focalPos ? 1 : -1000 - distPen);
+            if (sc > bestScore) { bestScore = sc; closeIdx = ot.pos; }
+        }
+        if (closeIdx >= 0) covered[closeIdx] = 1;
+        return closeIdx;
+    }
+
+    /**
+     * Render decoded target token IDs (in L->R or reversed R->L order) back into detokenized text,
+     * substituting exact NUM_COPY and ENTITY_COPY queues from `encSrc`.
+     */
+    _renderDecodedIdsToText(ids, encSrc, isReversed = false) {
+        const orderedIds = isReversed ? [...ids].reverse() : ids;
+        const nums = isReversed ? [...encSrc.numericQueue].reverse() : encSrc.numericQueue;
+        const ents = isReversed ? [...encSrc.entityQueue].reverse() : encSrc.entityQueue;
+        let nc = 0;
+        let ec = 0;
+        const atoms = [];
+        for (const id of orderedIds) {
+            if (id <= 3) continue;
+            let surf = null;
+            if (id === SEQ_SPECIAL_IDS.NUM_COPY && nc < nums.length) surf = nums[nc++];
+            else if (id === SEQ_SPECIAL_IDS.ENTITY_COPY && ec < ents.length) surf = ents[ec++];
+            else surf = this.tokenizer.tgtCasedCanonical[id] || this.tokenizer.tgtIdToTok[id] || '';
+            if (!surf) continue;
+            if (atoms.length === 0 && surf.length > 0) surf = surf[0].toUpperCase() + surf.slice(1);
+            atoms.push(surf);
+        }
+        return detokenizeSurfaceAtoms(atoms);
+    }
+
+    /**
+     * Pack an arbitrary list of directional examples `[{ srcText, tgtText, langDir, seqOrder }]`
+     * into flat Macro-M (M = 4 or 1) GPU buffers, optionally exposing 50% bidirectional masked-draft
+     * right context `[y_{t+M}, y_{t+M+1}]` in `decWinIds[4..5]` for Pass-2 Gibbs refinement.
+     */
+    packDirectionalMacro4Dataset(examples, { enableMaskedDraft = true } = {}) {
+        const M = this.outputMacroSlots;
+        const SrcWSlots = this.srcWinSlots;
+        const DecWSlots = this.decWinSlots;
+        const MetaD = this.metaDim;
+
+        const encCache = [];
+        let totalMacroSteps = 0;
+        for (let idx = 0; idx < examples.length; idx++) {
+            const ex = examples[idx];
+            const baseEncSrc = this.tokenizer.encodeSourceSentenceToTileStack(ex.srcText);
+            if (baseEncSrc.sourceTiles.length === 0) continue;
+            const encTgt = this.tokenizer.encodeTargetIds(ex.tgtText, ex.srcText);
+            const baseValidIds = encTgt.ids.filter((id) => id !== SEQ_SPECIAL_IDS.UNK);
+            if (baseValidIds.length === 0) continue;
+
+            const seqOrder = ex.seqOrder < 0 ? -1 : 1;
+            const langDir = ex.langDir < 0 ? -1 : 1;
+            const encSrc = seqOrder === -1 ? this._reverseEncodedSrc(baseEncSrc) : baseEncSrc;
+            const validIds = seqOrder === -1 ? this._reverseValidIdsKeepEos(baseValidIds) : baseValidIds;
+            totalMacroSteps += Math.ceil(validIds.length / M);
+            encCache.push({ encSrc, validIds, langDir, seqOrder, exIdx: idx });
+        }
+
+        const totalOut = totalMacroSteps * M;
+        const flatSrcWinIds = new Int32Array(totalMacroSteps * SrcWSlots).fill(-1);
+        const flatEncMeta = new Int32Array(totalMacroSteps * MetaD);
+        const flatDecWinIds = new Int32Array(totalMacroSteps * DecWSlots).fill(-1);
+        const flatDecMeta = new Int32Array(totalMacroSteps * MetaD);
+        const flatTargets = new Int32Array(totalOut);
+        const flatSmtRivals = new Int32Array(totalOut).fill(-1);
+        const flatStepSyntaxU32 = new Uint32Array(totalOut * 2);
+        const flatGoldSeamSlots = new Int32Array(totalMacroSteps).fill(-1);
+
+        let cursor = 0;
+        for (const { encSrc, validIds, langDir, seqOrder, exIdx } of encCache) {
+            const Lf = encSrc.sourceTiles.length;
+            const covered = new Uint8Array(Lf);
+            const tgtHistory4 = [SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS];
+
+            for (let tBase = 0; tBase < validIds.length; tBase += M) {
+                let draftRight2 = null;
+                const tileIndex = Math.floor(tBase / M);
+                if (enableMaskedDraft && (((exIdx * 7 + tileIndex * 13) & 1) === 1)) {
+                    const r1 = (tBase + M < validIds.length) ? validIds[tBase + M] : SEQ_SPECIAL_IDS.EOS;
+                    const r2 = (tBase + M + 1 < validIds.length) ? validIds[tBase + M + 1] : -1;
+                    draftRight2 = [r1, r2];
+                }
+                const st = this._writeStepEncoderDecoderToFlat(
+                    encSrc, tgtHistory4, tBase, covered,
+                    flatSrcWinIds, cursor * SrcWSlots,
+                    flatEncMeta, cursor * MetaD,
+                    flatDecWinIds, cursor * DecWSlots,
+                    flatDecMeta, cursor * MetaD,
+                    flatStepSyntaxU32, cursor * M * 2,
+                    0, 0, draftRight2
+                );
+                this._stampDirectionMeta(flatEncMeta, cursor * MetaD, flatDecMeta, cursor * MetaD, langDir, seqOrder);
+
+                for (let ms = 0; ms < M; ms++) {
+                    const outIdx = cursor * M + ms;
+                    const tPos = tBase + ms;
+                    if (tPos < validIds.length) {
+                        const targetId = validIds[tPos];
+                        flatTargets[outIdx] = targetId;
+                        const closePos = this._closeBestSourceTile(st.openTiles, covered, targetId, st.focalCenterPos);
+                        if (ms === 0 && closePos >= 0) {
+                            const relSlot = closePos - st.winStart;
+                            if (relSlot >= 0 && relSlot < SrcWSlots) flatGoldSeamSlots[cursor] = relSlot;
+                        }
+                        tgtHistory4[3] = tgtHistory4[2];
+                        tgtHistory4[2] = tgtHistory4[1];
+                        tgtHistory4[1] = tgtHistory4[0];
+                        tgtHistory4[0] = targetId;
+                    } else {
+                        flatTargets[outIdx] = SEQ_SPECIAL_IDS.PAD;
+                    }
+                }
+                cursor++;
+            }
+        }
+        return {
+            numSteps: cursor,
+            numOutputSlots: cursor * M,
+            flatSrcWinIds,
+            flatEncMeta,
+            flatDecWinIds,
+            flatDecMeta,
+            flatTargets,
+            flatSmtRivals,
+            flatStepSyntaxU32,
+            flatGoldSeamSlots
+        };
+    }
+
+    /**
+     * Convenience sentence-interleaved bidirectional packer:
+     *   mode = '4way'           -> FR->EN (L->R, R->L) + EN->FR (L->R, R->L) interleaved per sentence
+     *   mode = '2way_lr_rl'     -> FR->EN (L->R, R->L)
+     *   mode = '2way_bilingual' -> FR->EN (L->R) + EN->FR (L->R)
+     *   mode = '1way'           -> FR->EN (L->R)
+     */
+    packBidirectionalDataset(pairs, { mode = '4way', enableMaskedDraft = true } = {}) {
+        const examples = [];
+        for (const p of pairs) {
+            if (mode === '1way') {
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: 1 });
+            } else if (mode === '2way_lr_rl') {
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: 1 });
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: -1 });
+            } else if (mode === '2way_bilingual') {
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: 1 });
+                examples.push({ srcText: p.en, tgtText: p.fr, langDir: -1, seqOrder: 1 });
+            } else {
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: 1 });
+                examples.push({ srcText: p.fr, tgtText: p.en, langDir: 1, seqOrder: -1 });
+                examples.push({ srcText: p.en, tgtText: p.fr, langDir: -1, seqOrder: 1 });
+                examples.push({ srcText: p.en, tgtText: p.fr, langDir: -1, seqOrder: -1 });
+            }
+        }
+        return this.packDirectionalMacro4Dataset(examples, { enableMaskedDraft });
+    }
+
+    /**
+     * Pure-Neural GPU Beam-K Decoder (0% SMT, 0 floats!) for Macro-M tiles in any (langDir, seqOrder).
+     * Automatically skips cold-stub PAD(0)/BOS(1)/UNK(3) so beams never truncate accidentally,
+     * using length-normalized cumulative excess energy (alpha = 0.6) and chunking to `computeBatchCap`.
+     */
+    async beamDecodeMacro4GPU(srcTexts, {
+        langDir = 1,
+        seqOrder = 1,
+        beamWidth = 4,
+        encLoops = this.encLoops,
+        decLoops = this.decLoops,
+        useExactHalting = true
+    } = {}) {
+        const dev = this.device;
+        const arena = this._gpuArena;
+        if (!dev || !arena) throw new Error('GPU arena not initialized. Call init() and _ensureMetalGpuArena() first.');
+        const M = this.outputMacroSlots;
+        const SrcWSlots = this.srcWinSlots;
+        const DecWSlots = this.decWinSlots;
+        const MetaD = this.metaDim;
+        const S = srcTexts.length;
+        const effBeam = Math.max(1, beamWidth | 0);
+        const dirSign = langDir < 0 ? -1 : 1;
+        const ordSign = seqOrder < 0 ? -1 : 1;
+
+        const encSrcs = srcTexts.map((txt) => {
+            const base = this.tokenizer.encodeSourceSentenceToTileStack(txt);
+            return ordSign === -1 ? this._reverseEncodedSrc(base) : base;
+        });
+
+        const sentBeams = encSrcs.map((encSrc) => {
+            const Lf = encSrc.sourceTiles.length;
+            const maxSteps = Math.max(4, Math.min(64, Math.ceil(Lf * 1.45) + 4));
+            return {
+                encSrc,
+                maxSteps,
+                beams: [{
+                    ids: [],
+                    covered: new Uint8Array(Lf),
+                    tgtHistory4: [SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS],
+                    cumExcess: 0,
+                    done: Lf === 0
+                }]
+            };
+        });
+
+        const globalMaxSteps = sentBeams.reduce((mx, sb) => Math.max(mx, sb.maxSteps), 0);
+        const chunkCap = Math.max(1, arena.computeBatchCap | 0);
+        const stepSrcWin = new Int32Array(chunkCap * SrcWSlots);
+        const stepEncMeta = new Int32Array(chunkCap * MetaD);
+        const stepDecWin = new Int32Array(chunkCap * DecWSlots);
+        const stepDecMeta = new Int32Array(chunkCap * MetaD);
+        const stepSyn = new Uint32Array(chunkCap * M * 2);
+        const negDraft = new Int32Array(chunkCap * M).fill(-1);
+
+        for (let step = 0; step < globalMaxSteps; step += M) {
+            const activeJobs = [];
+            for (let s = 0; s < S; s++) {
+                const sb = sentBeams[s];
+                for (const bm of sb.beams) {
+                    if (!bm.done && step < sb.maxSteps) {
+                        activeJobs.push({ s, sb, bm, meta: null });
+                    }
+                }
+            }
+            const totalB = activeJobs.length;
+            if (totalB === 0) break;
+
+            const nextBeamsBySent = Array.from(
+                { length: S },
+                (_, s) => sentBeams[s].beams.filter((b) => b.done || step >= sentBeams[s].maxSteps)
+            );
+
+            for (let b0 = 0; b0 < totalB; b0 += chunkCap) {
+                const B = Math.min(chunkCap, totalB - b0);
+                const BOut = B * M;
+                stepSrcWin.fill(-1, 0, B * SrcWSlots);
+                stepEncMeta.fill(0, 0, B * MetaD);
+                stepDecWin.fill(-1, 0, B * DecWSlots);
+                stepDecMeta.fill(0, 0, B * MetaD);
+                stepSyn.fill(0, 0, BOut * 2);
+
+                for (let slot = 0; slot < B; slot++) {
+                    const job = activeJobs[b0 + slot];
+                    job.meta = this._writeStepEncoderDecoderToFlat(
+                        job.sb.encSrc, job.bm.tgtHistory4, step, job.bm.covered,
+                        stepSrcWin, slot * SrcWSlots,
+                        stepEncMeta, slot * MetaD,
+                        stepDecWin, slot * DecWSlots,
+                        stepDecMeta, slot * MetaD,
+                        stepSyn, slot * M * 2,
+                        0, 0, null
+                    );
+                    this._stampDirectionMeta(stepEncMeta, slot * MetaD, stepDecMeta, slot * MetaD, dirSign, ordSign);
+                }
+
+                dev.queue.writeBuffer(arena.srcWinIdsBuf, 0, stepSrcWin.subarray(0, B * SrcWSlots));
+                dev.queue.writeBuffer(arena.encMetaBuf, 0, stepEncMeta.subarray(0, B * MetaD));
+                dev.queue.writeBuffer(arena.decWinIdsBuf, 0, stepDecWin.subarray(0, B * DecWSlots));
+                dev.queue.writeBuffer(arena.decMetaBuf, 0, stepDecMeta.subarray(0, B * MetaD));
+                dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, stepSyn.subarray(0, BOut * 2));
+                dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, negDraft.subarray(0, BOut));
+
+                await this._runForwardEncDecGPU(B, { encLoops, decLoops, useExactHalting });
+                const topkWords = await this._selectTopKDecodeGPU(BOut, { applyGhil: false });
+
+                for (let slot = 0; slot < B; slot++) {
+                    const { s, bm, meta } = activeJobs[b0 + slot];
+                    let partials = [{
+                        ids: bm.ids.slice(),
+                        covered: new Uint8Array(bm.covered),
+                        tgtHistory4: bm.tgtHistory4.slice(),
+                        cumExcess: bm.cumExcess,
+                        done: false
+                    }];
+
+                    for (let ms = 0; ms < M; ms++) {
+                        const ob = (slot * M + ms) * 24;
+                        const cands = [];
+                        for (let k = 0; k < 8; k++) {
+                            const cid = topkWords[ob + k];
+                            const ce = topkWords[ob + 8 + k];
+                            if (cid >= 2 && cid !== SEQ_SPECIAL_IDS.UNK) {
+                                cands.push({ id: cid, e: ce });
+                            }
+                        }
+                        if (cands.length === 0) cands.push({ id: SEQ_SPECIAL_IDS.EOS, e: topkWords[ob + 22] });
+                        const bestE = cands[0].e;
+                        const branchLimit = effBeam === 1 ? 1 : 2;
+
+                        const nextPartials = [];
+                        for (const pt of partials) {
+                            if (pt.done) { nextPartials.push(pt); continue; }
+                            for (let ci = 0; ci < Math.min(branchLimit, cands.length); ci++) {
+                                const c = cands[ci];
+                                if (ci > 0 && (c.e - bestE) > 220) break;
+                                const excess = Math.max(0, c.e - bestE);
+                                if (c.id === SEQ_SPECIAL_IDS.EOS) {
+                                    if (pt.ids.length === 0 && ci + 1 < cands.length) continue;
+                                    nextPartials.push({
+                                        ids: pt.ids.slice(),
+                                        covered: new Uint8Array(pt.covered),
+                                        tgtHistory4: pt.tgtHistory4.slice(),
+                                        cumExcess: pt.cumExcess + excess,
+                                        done: true
+                                    });
+                                } else {
+                                    const cov = new Uint8Array(pt.covered);
+                                    this._closeBestSourceTile(meta.openTiles, cov, c.id, meta.focalCenterPos);
+                                    const h4 = [c.id, pt.tgtHistory4[0], pt.tgtHistory4[1], pt.tgtHistory4[2]];
+                                    nextPartials.push({
+                                        ids: [...pt.ids, c.id],
+                                        covered: cov,
+                                        tgtHistory4: h4,
+                                        cumExcess: pt.cumExcess + excess,
+                                        done: false
+                                    });
+                                }
+                            }
+                        }
+                        nextPartials.sort((a, b) => a.cumExcess - b.cumExcess);
+                        partials = nextPartials.slice(0, effBeam);
+                    }
+                    for (const pt of partials) nextBeamsBySent[s].push(pt);
+                }
+            }
+
+            const normScore = (b) => b.cumExcess / Math.pow((5 + b.ids.length) / 6, 0.6);
+            for (let s = 0; s < S; s++) {
+                const seen = new Set();
+                const uniq = [];
+                nextBeamsBySent[s].sort((a, b) => normScore(a) - normScore(b));
+                for (const b of nextBeamsBySent[s]) {
+                    const key = b.ids.join(',');
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    uniq.push(b);
+                    if (uniq.length >= effBeam) break;
+                }
+                sentBeams[s].beams = uniq;
+            }
+        }
+
+        return sentBeams.map((sb) => ({
+            encSrc: sb.encSrc,
+            candidates: sb.beams.map((b) => ({
+                ids: ordSign === -1 ? [...b.ids].reverse() : b.ids,
+                rawIdsInMode: b.ids,
+                text: this._renderDecodedIdsToText(b.ids, sb.encSrc, ordSign === -1),
+                beamExcess: b.cumExcess
+            }))
+        }));
+    }
+
+    /**
+     * Pass-2 Parallel Bidirectional Gibbs Refinement (0% SMT!):
+     * Re-evaluates all Macro-M tiles of a Pass-1 draft conditioned simultaneously on left context
+     * `[y_{t-1}..y_{t-4}]` AND right lookahead `[y_{t+M}, y_{t+M+1}]` in `decWinIds[4..5]`,
+     * revising any token whose bidirectional energy improves by at least `editEnergyMargin`.
+     */
+    async refineDraftBidirectionalMacro4GPU(srcTexts, draftForwardIdLists, {
+        langDir = 1,
+        seqOrder = 1,
+        encLoops = this.encLoops,
+        decLoops = this.decLoops,
+        useExactHalting = true,
+        editEnergyMargin = 24
+    } = {}) {
+        const dev = this.device;
+        const arena = this._gpuArena;
+        if (!dev || !arena) throw new Error('GPU arena not initialized. Call init() and _ensureMetalGpuArena() first.');
+        const M = this.outputMacroSlots;
+        const SrcWSlots = this.srcWinSlots;
+        const DecWSlots = this.decWinSlots;
+        const MetaD = this.metaDim;
+        const dirSign = langDir < 0 ? -1 : 1;
+        const ordSign = seqOrder < 0 ? -1 : 1;
+
+        const jobs = [];
+        const perSentBase = [];
+        const scratchSrc = new Int32Array(SrcWSlots);
+        const scratchEM = new Int32Array(MetaD);
+        const scratchDec = new Int32Array(DecWSlots);
+        const scratchDM = new Int32Array(MetaD);
+
+        for (let s = 0; s < srcTexts.length; s++) {
+            const baseSrc = this.tokenizer.encodeSourceSentenceToTileStack(srcTexts[s]);
+            const encSrc = ordSign === -1 ? this._reverseEncodedSrc(baseSrc) : baseSrc;
+            const fwdIds = draftForwardIdLists[s] || [];
+            const modeIds = ordSign === -1 ? [...fwdIds].reverse() : fwdIds.slice();
+            const Lf = encSrc.sourceTiles.length;
+            const covered = new Uint8Array(Lf);
+            const hist4 = [SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS];
+            const tileEntries = [];
+
+            for (let tBase = 0; tBase < modeIds.length; tBase += M) {
+                const r1 = (tBase + M < modeIds.length) ? modeIds[tBase + M] : SEQ_SPECIAL_IDS.EOS;
+                const r2 = (tBase + M + 1 < modeIds.length) ? modeIds[tBase + M + 1] : -1;
+                const slotIds = new Array(M);
+                for (let ms = 0; ms < M; ms++) {
+                    slotIds[ms] = (tBase + ms < modeIds.length) ? modeIds[tBase + ms] : SEQ_SPECIAL_IDS.EOS;
+                }
+                const jobIdx = jobs.length;
+                jobs.push({
+                    s,
+                    tBase,
+                    encSrc,
+                    hist4: hist4.slice(),
+                    covered: new Uint8Array(covered),
+                    right2: [r1, r2],
+                    slotIds
+                });
+                tileEntries.push(jobIdx);
+
+                const st = this._writeStepEncoderDecoderToFlat(
+                    encSrc, hist4, tBase, covered,
+                    scratchSrc, 0, scratchEM, 0, scratchDec, 0, scratchDM, 0,
+                    null, 0, 0, 0, [r1, r2]
+                );
+                for (let ms = 0; ms < M && (tBase + ms) < modeIds.length; ms++) {
+                    const tid = modeIds[tBase + ms];
+                    this._closeBestSourceTile(st.openTiles, covered, tid, st.focalCenterPos);
+                    hist4[3] = hist4[2]; hist4[2] = hist4[1]; hist4[1] = hist4[0]; hist4[0] = tid;
+                }
+            }
+            perSentBase.push({ encSrc, modeIds, tileEntries });
+        }
+
+        const totalJobs = jobs.length;
+        if (totalJobs === 0) {
+            return draftForwardIdLists.map((ids) => ({ ids: ids || [], edits: 0, text: '' }));
+        }
+
+        const bestChoiceByJobSlot = new Int32Array(totalJobs * M).fill(-1);
+        const chunkCap = Math.max(1, Math.min(256, arena.computeBatchCap | 0));
+        const pSrc = new Int32Array(chunkCap * SrcWSlots);
+        const pEM = new Int32Array(chunkCap * MetaD);
+        const pDec = new Int32Array(chunkCap * DecWSlots);
+        const pDM = new Int32Array(chunkCap * MetaD);
+        const pSyn = new Uint32Array(chunkCap * M * 2);
+        const pDraft = new Int32Array(chunkCap * M);
+
+        for (let j0 = 0; j0 < totalJobs; j0 += chunkCap) {
+            const B = Math.min(chunkCap, totalJobs - j0);
+            const BOut = B * M;
+            pSrc.fill(-1, 0, B * SrcWSlots);
+            pEM.fill(0, 0, B * MetaD);
+            pDec.fill(-1, 0, B * DecWSlots);
+            pDM.fill(0, 0, B * MetaD);
+            pSyn.fill(0, 0, BOut * 2);
+            pDraft.fill(-1, 0, BOut);
+
+            for (let j = 0; j < B; j++) {
+                const jb = jobs[j0 + j];
+                this._writeStepEncoderDecoderToFlat(
+                    jb.encSrc, jb.hist4, jb.tBase, jb.covered,
+                    pSrc, j * SrcWSlots, pEM, j * MetaD, pDec, j * DecWSlots, pDM, j * MetaD,
+                    pSyn, j * M * 2, 0, 0, jb.right2
+                );
+                this._stampDirectionMeta(pEM, j * MetaD, pDM, j * MetaD, dirSign, ordSign);
+                for (let ms = 0; ms < M; ms++) pDraft[j * M + ms] = jb.slotIds[ms];
+            }
+
+            dev.queue.writeBuffer(arena.srcWinIdsBuf, 0, pSrc.subarray(0, B * SrcWSlots));
+            dev.queue.writeBuffer(arena.encMetaBuf, 0, pEM.subarray(0, B * MetaD));
+            dev.queue.writeBuffer(arena.decWinIdsBuf, 0, pDec.subarray(0, B * DecWSlots));
+            dev.queue.writeBuffer(arena.decMetaBuf, 0, pDM.subarray(0, B * MetaD));
+            dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, pSyn.subarray(0, BOut * 2));
+            dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, pDraft.subarray(0, BOut));
+
+            await this._runForwardEncDecGPU(B, { encLoops, decLoops, useExactHalting });
+            const topk = await this._selectTopKDecodeGPU(BOut, { applyGhil: false });
+
+            for (let j = 0; j < B; j++) {
+                const jb = jobs[j0 + j];
+                for (let ms = 0; ms < M; ms++) {
+                    const ob = (j * M + ms) * 24;
+                    const curE = topk[ob + 23];
+                    let bestId = -1;
+                    let bestE = 2147483647;
+                    for (let k = 0; k < 8; k++) {
+                        const cid = topk[ob + k];
+                        const ce = topk[ob + 8 + k];
+                        if (cid >= 4) { bestId = cid; bestE = ce; break; }
+                    }
+                    if (bestId >= 4 && bestId !== jb.slotIds[ms] && (bestE + editEnergyMargin) < curE) {
+                        bestChoiceByJobSlot[(j0 + j) * M + ms] = bestId;
+                    }
+                }
+            }
+        }
+
+        return perSentBase.map(({ encSrc, modeIds, tileEntries }) => {
+            const revised = modeIds.slice();
+            let edits = 0;
+            for (const jIdx of tileEntries) {
+                const jb = jobs[jIdx];
+                for (let ms = 0; ms < M; ms++) {
+                    const pos = jb.tBase + ms;
+                    if (pos >= revised.length) break;
+                    const rep = bestChoiceByJobSlot[jIdx * M + ms];
+                    if (rep >= 4 && rep !== revised[pos]) {
+                        revised[pos] = rep;
+                        edits++;
+                    }
+                }
+            }
+            const fwdIds = ordSign === -1 ? [...revised].reverse() : revised;
+            return {
+                ids: fwdIds,
+                edits,
+                text: this._renderDecodedIdsToText(revised, encSrc, ordSign === -1)
+            };
+        });
+    }
+
+    /**
+     * Exact Pure-Integer GPU Sequence Excess Energy Scorer for Bidirectional / Cycle Reranking.
+     * Scores an arbitrary batch of `{ srcText, tgtText, langDir, seqOrder }` pairs in batched GPU
+     * passes, returning mean clamped excess energy per token (0 = exact #1 attractor; lower is better).
+     */
+    async scoreSequenceBatchEnergyGPU(pairsToScore, {
+        encLoops = this.encLoops,
+        decLoops = this.decLoops,
+        useExactHalting = true
+    } = {}) {
+        const dev = this.device;
+        const arena = this._gpuArena;
+        if (!dev || !arena) throw new Error('GPU arena not initialized. Call init() and _ensureMetalGpuArena() first.');
+        const M = this.outputMacroSlots;
+        const SrcWSlots = this.srcWinSlots;
+        const DecWSlots = this.decWinSlots;
+        const MetaD = this.metaDim;
+
+        const tileJobs = [];
+        const pairSpans = [];
+        const scratchSrc = new Int32Array(SrcWSlots);
+        const scratchEM = new Int32Array(MetaD);
+        const scratchDec = new Int32Array(DecWSlots);
+        const scratchDM = new Int32Array(MetaD);
+
+        for (let i = 0; i < pairsToScore.length; i++) {
+            const { srcText, tgtText, langDir = 1, seqOrder = 1 } = pairsToScore[i];
+            const dirSign = langDir < 0 ? -1 : 1;
+            const ordSign = seqOrder < 0 ? -1 : 1;
+            const baseSrc = this.tokenizer.encodeSourceSentenceToTileStack(srcText);
+            const encTgt = this.tokenizer.encodeTargetIds(tgtText, srcText);
+            const baseIds = encTgt.ids.filter((id) => id !== SEQ_SPECIAL_IDS.UNK);
+            if (baseSrc.sourceTiles.length === 0 || baseIds.length === 0) {
+                pairSpans.push({ startJob: tileJobs.length, count: 0, totalReal: 0 });
+                continue;
+            }
+            const encSrc = ordSign === -1 ? this._reverseEncodedSrc(baseSrc) : baseSrc;
+            const validIds = ordSign === -1 ? this._reverseValidIdsKeepEos(baseIds) : baseIds;
+            const startJob = tileJobs.length;
+            const Lf = encSrc.sourceTiles.length;
+            const covered = new Uint8Array(Lf);
+            const hist4 = [SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS, SEQ_SPECIAL_IDS.BOS];
+
+            for (let tBase = 0; tBase < validIds.length; tBase += M) {
+                const slotIds = new Array(M);
+                for (let ms = 0; ms < M; ms++) {
+                    slotIds[ms] = (tBase + ms < validIds.length) ? validIds[tBase + ms] : SEQ_SPECIAL_IDS.PAD;
+                }
+                tileJobs.push({
+                    encSrc,
+                    tBase,
+                    hist4: hist4.slice(),
+                    covered: new Uint8Array(covered),
+                    slotIds,
+                    langDir: dirSign,
+                    seqOrder: ordSign
+                });
+                const st = this._writeStepEncoderDecoderToFlat(
+                    encSrc, hist4, tBase, covered,
+                    scratchSrc, 0, scratchEM, 0, scratchDec, 0, scratchDM, 0,
+                    null, 0, 0, 0, null
+                );
+                for (let ms = 0; ms < M && (tBase + ms) < validIds.length; ms++) {
+                    const tid = validIds[tBase + ms];
+                    this._closeBestSourceTile(st.openTiles, covered, tid, st.focalCenterPos);
+                    hist4[3] = hist4[2]; hist4[2] = hist4[1]; hist4[1] = hist4[0]; hist4[0] = tid;
+                }
+            }
+            pairSpans.push({ startJob, count: tileJobs.length - startJob, totalReal: validIds.length });
+        }
+
+        const perJobExcess = new Float64Array(tileJobs.length);
+        const chunkCap = Math.max(1, Math.min(256, arena.computeBatchCap | 0));
+        const pSrc = new Int32Array(chunkCap * SrcWSlots);
+        const pEM = new Int32Array(chunkCap * MetaD);
+        const pDec = new Int32Array(chunkCap * DecWSlots);
+        const pDM = new Int32Array(chunkCap * MetaD);
+        const pSyn = new Uint32Array(chunkCap * M * 2);
+        const pDraft = new Int32Array(chunkCap * M);
+
+        for (let j0 = 0; j0 < tileJobs.length; j0 += chunkCap) {
+            const B = Math.min(chunkCap, tileJobs.length - j0);
+            const BOut = B * M;
+            pSrc.fill(-1, 0, B * SrcWSlots);
+            pEM.fill(0, 0, B * MetaD);
+            pDec.fill(-1, 0, B * DecWSlots);
+            pDM.fill(0, 0, B * MetaD);
+            pSyn.fill(0, 0, BOut * 2);
+            pDraft.fill(-1, 0, BOut);
+
+            for (let j = 0; j < B; j++) {
+                const jb = tileJobs[j0 + j];
+                this._writeStepEncoderDecoderToFlat(
+                    jb.encSrc, jb.hist4, jb.tBase, jb.covered,
+                    pSrc, j * SrcWSlots, pEM, j * MetaD, pDec, j * DecWSlots, pDM, j * MetaD,
+                    pSyn, j * M * 2, 0, 0, null
+                );
+                this._stampDirectionMeta(pEM, j * MetaD, pDM, j * MetaD, jb.langDir, jb.seqOrder);
+                for (let ms = 0; ms < M; ms++) pDraft[j * M + ms] = jb.slotIds[ms];
+            }
+            dev.queue.writeBuffer(arena.srcWinIdsBuf, 0, pSrc.subarray(0, B * SrcWSlots));
+            dev.queue.writeBuffer(arena.encMetaBuf, 0, pEM.subarray(0, B * MetaD));
+            dev.queue.writeBuffer(arena.decWinIdsBuf, 0, pDec.subarray(0, B * DecWSlots));
+            dev.queue.writeBuffer(arena.decMetaBuf, 0, pDM.subarray(0, B * MetaD));
+            dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, pSyn.subarray(0, BOut * 2));
+            dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, pDraft.subarray(0, BOut));
+
+            await this._runForwardEncDecGPU(B, { encLoops, decLoops, useExactHalting });
+            const topk = await this._selectTopKDecodeGPU(BOut, { applyGhil: false });
+
+            for (let j = 0; j < B; j++) {
+                const jb = tileJobs[j0 + j];
+                let tileEx = 0;
+                for (let ms = 0; ms < M; ms++) {
+                    const tid = jb.slotIds[ms];
+                    if (tid === SEQ_SPECIAL_IDS.PAD) continue;
+                    const ob = (j * M + ms) * 24;
+                    const candE = topk[ob + 23];
+                    const minE = topk[ob + 17];
+                    tileEx += Math.min(2000, Math.max(0, candE - minE));
+                }
+                perJobExcess[j0 + j] = tileEx;
+            }
+        }
+
+        return pairSpans.map((sp) => {
+            if (sp.totalReal === 0) return 999999;
+            let tot = 0;
+            for (let k = 0; k < sp.count; k++) tot += perJobExcess[sp.startJob + k];
+            return tot / sp.totalReal;
+        });
+    }
+
+    /**
+     * Full 4-Way Pure-Neural Bidirectional Translator (0% SMT, 0 floats!):
+     * Translates `srcTexts` in `direction` ('fr->en' or 'en->fr') by pooling L->R Beam-K,
+     * R->L Beam-K, and Pass-2 Macro-4 Gibbs drafts, then selecting the minimum joint energy
+     * candidate under E_LR(y|x) + E_RL(y|x) + E_cycle(x|y).
+     */
+    async translateBidirectionalBatchGPU(srcTexts, {
+        direction = 'fr->en',
+        beamWidth = 4,
+        useRL = true,
+        useCycleRerank = true,
+        usePass2Gibbs = true,
+        encLoops = this.encLoops,
+        decLoops = this.decLoops,
+        useExactHalting = true
+    } = {}) {
+        const t0 = performance.now();
+        const langDir = (direction === 'en->fr' || direction === -1) ? -1 : 1;
+
+        const lrBeam = await this.beamDecodeMacro4GPU(srcTexts, {
+            langDir, seqOrder: 1, beamWidth, encLoops, decLoops, useExactHalting
+        });
+        const rlBeam = useRL
+            ? await this.beamDecodeMacro4GPU(srcTexts, {
+                langDir, seqOrder: -1, beamWidth, encLoops, decLoops, useExactHalting
+            })
+            : null;
+
+        const p2LR = usePass2Gibbs
+            ? await this.refineDraftBidirectionalMacro4GPU(
+                srcTexts,
+                lrBeam.map((r) => r.candidates[0]?.ids || []),
+                { langDir, seqOrder: 1, encLoops, decLoops, useExactHalting }
+            )
+            : null;
+        const p2RL = (usePass2Gibbs && useRL)
+            ? await this.refineDraftBidirectionalMacro4GPU(
+                srcTexts,
+                rlBeam.map((r) => r.candidates[0]?.ids || []),
+                { langDir, seqOrder: -1, encLoops, decLoops, useExactHalting }
+            )
+            : null;
+
+        const pools = [];
+        const scoreJobs = [];
+        for (let s = 0; s < srcTexts.length; s++) {
+            const seen = new Set();
+            const cands = [];
+            const add = (text, srcTag) => {
+                const clean = (text || '').trim();
+                if (!clean || seen.has(clean)) return;
+                seen.add(clean);
+                cands.push({ text: clean, srcTag });
+            };
+            for (const c of lrBeam[s].candidates) add(c.text, 'LR');
+            if (p2LR) add(p2LR[s].text, 'P2_LR');
+            if (rlBeam) for (const c of rlBeam[s].candidates) add(c.text, 'RL');
+            if (p2RL) add(p2RL[s].text, 'P2_RL');
+
+            const baseIdx = scoreJobs.length;
+            for (const c of cands) {
+                scoreJobs.push({ srcText: srcTexts[s], tgtText: c.text, langDir, seqOrder: 1 });
+                if (useRL) scoreJobs.push({ srcText: srcTexts[s], tgtText: c.text, langDir, seqOrder: -1 });
+                if (useCycleRerank) scoreJobs.push({ srcText: c.text, tgtText: srcTexts[s], langDir: -langDir, seqOrder: 1 });
+            }
+            pools.push({ cands, baseIdx, stride: 1 + (useRL ? 1 : 0) + (useCycleRerank ? 1 : 0) });
+        }
+
+        const scores = await this.scoreSequenceBatchEnergyGPU(scoreJobs, { encLoops, decLoops, useExactHalting });
+        const translations = [];
+        const chosenSources = { LR: 0, P2_LR: 0, RL: 0, P2_RL: 0 };
+        for (let s = 0; s < srcTexts.length; s++) {
+            const { cands, baseIdx, stride } = pools[s];
+            let bestText = lrBeam[s].candidates[0]?.text || '';
+            let bestTag = 'LR';
+            let bestScore = Infinity;
+            for (let ci = 0; ci < cands.length; ci++) {
+                const off = baseIdx + ci * stride;
+                let total = scores[off];
+                let k = 1;
+                if (useRL) total += scores[off + k++];
+                if (useCycleRerank) total += scores[off + k++];
+                if (total < bestScore) {
+                    bestScore = total;
+                    bestText = cands[ci].text;
+                    bestTag = cands[ci].srcTag;
+                }
+            }
+            chosenSources[bestTag] = (chosenSources[bestTag] || 0) + 1;
+            translations.push(bestText);
+        }
+
+        return {
+            direction: langDir === 1 ? 'fr->en' : 'en->fr',
+            translations,
+            lrBest: lrBeam.map((r) => r.candidates[0]?.text || ''),
+            rlBest: rlBeam ? rlBeam.map((r) => r.candidates[0]?.text || '') : null,
+            pass2LR: p2LR ? p2LR.map((r) => r.text) : null,
+            pass2RL: p2RL ? p2RL.map((r) => r.text) : null,
+            chosenSources,
+            wallMs: +(performance.now() - t0).toFixed(1)
         };
     }
 
