@@ -244,7 +244,31 @@ export async function loadNativeCpuSimd({ addonPath = null } = {}) {
     mwnMulBatch: (aU32, bU32, outU32, limbCount, batchCount) =>
       native.mwnMulBatch(aU32, bU32, outU32, limbCount >>> 0, batchCount >>> 0),
     mwnMontMulCiosBatch: (aU32, bU32, modU32, outU32, limbCount, batchCount) =>
-      native.mwnMontMulCiosBatch(aU32, bU32, modU32, outU32, limbCount >>> 0, batchCount >>> 0)
+      native.mwnMontMulCiosBatch(aU32, bU32, modU32, outU32, limbCount >>> 0, batchCount >>> 0),
+    heRns3LagrangeScaleShare: (shareU32, lambda3, outU32, n) =>
+      native.heRns3LagrangeScaleShare(shareU32, lambda3[0] >>> 0, lambda3[1] >>> 0, lambda3[2] >>> 0, outU32, n >>> 0),
+    heRns3PolyMulAcc: (aU32, bHatU32, addU32OrNull, negateProd, outU32, n) =>
+      native.heRns3PolyMulAcc(
+        aU32,
+        bHatU32,
+        addU32OrNull || aU32,
+        addU32OrNull ? 1 : 0,
+        negateProd ? 1 : 0,
+        outU32,
+        n >>> 0
+      ),
+    heThresholdRefreshShare: (ctAU32, sTildeHatU32, smudgeLoU32, smudgeHiI32, maskRI32, outHU32, n, tMod) =>
+      native.heThresholdRefreshShare(ctAU32, sTildeHatU32, smudgeLoU32, smudgeHiI32, maskRI32, outHU32, n >>> 0, tMod >>> 0),
+    heThresholdAggregateBlindedDecode: (ctBU32, shareHFlatU32, shareCount, outMU32, n, tMod) =>
+      native.heThresholdAggregateBlindedDecode(ctBU32, shareHFlatU32, shareCount >>> 0, outMU32, n >>> 0, tMod >>> 0),
+    wrapRelayHopArx512: (nextBandBig, routeTag8U8, innerFlags, innerU8, hopKey32U8, nonce12U8, outU8) => {
+      const b = BigInt(nextBandBig);
+      const lo = Number(b & 0xffffffffn) >>> 0;
+      const hi = Number((b >> 32n) & 0xffffffffn) >>> 0;
+      return native.wrapRelayHopArx512(lo, hi, routeTag8U8, innerFlags >>> 0, innerU8, hopKey32U8, nonce12U8, outU8) >>> 0;
+    },
+    peelRelayHopArx512: (envU8, hopKey32U8, outMeta20U8, outInnerU8) =>
+      native.peelRelayHopArx512(envU8, hopKey32U8, outMeta20U8, outInnerU8) >>> 0
   });
 }
 
@@ -724,6 +748,124 @@ export async function loadWasmCpuSimd({ wasmBytes = null, wasmUrl = null } = {})
       uv.set(bU32.subarray(0, words), bPtr >>> 2);
       ex.numerak_mwn_mont_mul_cios_batch(aPtr, bPtr, mPtr, oPtr, limbCount >>> 0, batchCount >>> 0);
       outU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    heRns3LagrangeScaleShare(shareU32, lambda3, outU32, n) {
+      const words = 3 * n;
+      const sPtr = basePtr;
+      const oPtr = (sPtr + words * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(shareU32.subarray(0, words), sPtr >>> 2);
+      ex.numerak_he_rns3_lagrange_scale_share(sPtr, lambda3[0] >>> 0, lambda3[1] >>> 0, lambda3[2] >>> 0, oPtr, n >>> 0);
+      outU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    heRns3PolyMulAcc(aU32, bHatU32, addU32OrNull, negateProd, outU32, n) {
+      const words = 3 * n;
+      const aPtr = basePtr;
+      const bhPtr = (aPtr + words * 4 + 63) & ~63;
+      const addPtr = (bhPtr + words * 4 + 63) & ~63;
+      const oPtr = (addPtr + words * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(aU32.subarray(0, words), aPtr >>> 2);
+      uv.set(bHatU32.subarray(0, words), bhPtr >>> 2);
+      if (addU32OrNull) uv.set(addU32OrNull.subarray(0, words), addPtr >>> 2);
+      ex.numerak_he_rns3_poly_mul_acc(
+        aPtr,
+        bhPtr,
+        addU32OrNull ? addPtr : aPtr,
+        addU32OrNull ? 1 : 0,
+        negateProd ? 1 : 0,
+        oPtr,
+        n >>> 0
+      );
+      outU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    heThresholdRefreshShare(ctAU32, sTildeHatU32, smudgeLoU32, smudgeHiI32, maskRI32, outHU32, n, tMod) {
+      const words = 3 * n;
+      const aPtr = basePtr;
+      const sPtr = (aPtr + words * 4 + 63) & ~63;
+      const sloPtr = (sPtr + words * 4 + 63) & ~63;
+      const shiPtr = (sloPtr + n * 4 + 63) & ~63;
+      const rmPtr = (shiPtr + n * 4 + 63) & ~63;
+      const oPtr = (rmPtr + n * 4 + 63) & ~63;
+      const uv = u32View();
+      const iv = i32View();
+      uv.set(ctAU32.subarray(0, words), aPtr >>> 2);
+      uv.set(sTildeHatU32.subarray(0, words), sPtr >>> 2);
+      uv.set(smudgeLoU32.subarray(0, n), sloPtr >>> 2);
+      iv.set(smudgeHiI32.subarray(0, n), shiPtr >>> 2);
+      iv.set(maskRI32.subarray(0, n), rmPtr >>> 2);
+      ex.numerak_he_threshold_refresh_share(aPtr, sPtr, sloPtr, shiPtr, rmPtr, oPtr, n >>> 0, tMod >>> 0);
+      outHU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    heThresholdAggregateBlindedDecode(ctBU32, shareHFlatU32, shareCount, outMU32, n, tMod) {
+      const bWords = 3 * n;
+      const sWords = shareCount * 3 * n;
+      const bPtr = basePtr;
+      const sPtr = (bPtr + bWords * 4 + 63) & ~63;
+      const oPtr = (sPtr + sWords * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(ctBU32.subarray(0, bWords), bPtr >>> 2);
+      uv.set(shareHFlatU32.subarray(0, sWords), sPtr >>> 2);
+      ex.numerak_he_threshold_aggregate_blinded_decode(bPtr, sPtr, shareCount >>> 0, oPtr, n >>> 0, tMod >>> 0);
+      outMU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + n), 0);
+    },
+
+    wrapRelayHopArx512(nextBandBig, routeTag8U8, innerFlags, innerU8, hopKey32U8, nonce12U8, outU8) {
+      const b = u8View();
+      const bVal = BigInt(nextBandBig);
+      const lo = Number(bVal & 0xffffffffn) >>> 0;
+      const hi = Number((bVal >> 32n) & 0xffffffffn) >>> 0;
+      const tagPtr = basePtr;
+      const keyPtr = tagPtr + 64;
+      const noncePtr = keyPtr + 64;
+      const inPtr = noncePtr + 64;
+      const outPtr = (inPtr + innerU8.length + 63) & ~63;
+      b.set(routeTag8U8.subarray(0, 8), tagPtr);
+      b.set(hopKey32U8.subarray(0, 32), keyPtr);
+      b.set(nonce12U8.subarray(0, 12), noncePtr);
+      b.set(innerU8, inPtr);
+      const written = ex.numerak_wrap_relay_hop_arx512(
+        lo,
+        hi,
+        tagPtr,
+        innerFlags >>> 0,
+        inPtr,
+        innerU8.length >>> 0,
+        keyPtr,
+        noncePtr,
+        outPtr,
+        outU8.length >>> 0
+      ) >>> 0;
+      if (written > 0) outU8.set(b.subarray(outPtr, outPtr + written), 0);
+      return written;
+    },
+
+    peelRelayHopArx512(envU8, hopKey32U8, outMeta20U8, outInnerU8) {
+      const b = u8View();
+      const keyPtr = basePtr;
+      const metaPtr = keyPtr + 64;
+      const envPtr = metaPtr + 64;
+      const innerPtr = (envPtr + envU8.length + 63) & ~63;
+      b.set(hopKey32U8.subarray(0, 32), keyPtr);
+      b.set(envU8, envPtr);
+      const code = ex.numerak_peel_relay_hop_arx512(
+        envPtr,
+        envU8.length >>> 0,
+        keyPtr,
+        metaPtr,
+        innerPtr,
+        outInnerU8.length >>> 0
+      ) >>> 0;
+      if ((code & 0x80000000) !== 0) {
+        const innerLen = code & 0x7fffffff;
+        outMeta20U8.set(b.subarray(metaPtr, metaPtr + 20), 0);
+        outInnerU8.set(b.subarray(innerPtr, innerPtr + innerLen), 0);
+      }
+      return code;
     }
   });
 }
