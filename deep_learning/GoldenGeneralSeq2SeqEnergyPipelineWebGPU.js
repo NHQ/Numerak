@@ -4668,12 +4668,13 @@ fn kernel_step_packed_weights(
   let mode = uni.loop_ctrl & 3u;
   let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
   let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
-  // Strict Banach contraction invariant on recurrent loops (mode 1/2): +-0.25 physical unit (+-16 Q6 rungs)!
-  let phys_q6 = select(16, raw_quantum * 64, mode == 0u || mode == 3u);
+  // Strict Banach contraction invariant: codebook (mode 0) uses raw_quantum*64, readout wTileProj (mode 3) uses raw_quantum*16,
+  // and recurrent loops / input projections (mode 1/2) stay strictly clamped at +-0.25 physical unit (+-16 Q6 rungs)!
+  let phys_q6 = select(select(16, raw_quantum * 16, mode == 3u), raw_quantum * 64, mode == 0u);
   let batch_scale: i32 = 16;
   let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
   let lr_div = max(1, base_lr * loop_mult * batch_scale);
-  let loop_cap_safe = select(uni.weight_cap_loop, min(uni.weight_cap_loop, 1024), mode == 1u);
+  let loop_cap_safe = select(min(uni.weight_cap_loop, 2304), min(uni.weight_cap_loop, 1024), mode == 1u || mode == 3u);
   let s_cap = select(uni.weight_cap_code, loop_cap_safe, mode >= 1u);
 
   let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
@@ -4690,15 +4691,25 @@ fn kernel_step_packed_weights(
     var s_lo = unpack_lo_i16(old_pw);
     var s_hi = unpack_hi_i16(old_pw);
 
-    // Mode-aware Banach decay: linear readout (mode 3) uses lr_div-invariant harm_scale*2 (no annealing erasure),
-    // while recurrent loops/inputs (mode 1/2) enforce stronger contraction decay to prevent +233 rail saturation!
-    let wd_scale = select(clamp(lr_div >> 6u, harm_scale * 4, 256), harm_scale * 2, mode == 3u);
+    // True lr_div-proportional decoupled Banach weight decay + piecewise soft-wall:
+    // keeps small healthy weights intact (~0.05%-0.1%/step) while restoring runaway wTileProj (>64/>256 Q6)
+    // and recurrent loops (>256 Q6) before per-stream Riccati feedback can saturate recurrent blocks!
+    let wd_unit = clamp(lr_div >> 5u, 1, 8192);
     if (g0 != 0) {
       let a0 = abs(s_lo);
       let v0 = decode_g16_sram(a0);
       let dw0 = max(1, decode_g16_sram(a0 + 1) - v0);
       let v_signed0 = select(v0, -v0, s_lo < 0);
-      let wd_n0 = select(0, -(v_signed0 * wd_scale) / g_harm_den, mode >= 1u);
+      let wd_rate0 = select(
+        select(
+          select(2, 16, v0 > 256),
+          select(2, 24, v0 > 256),
+          mode == 1u
+        ),
+        select(select(4, 16, v0 > 64), 48, v0 > 256),
+        mode == 3u
+      );
+      let wd_n0 = select(0, -((v_signed0 * wd_unit) / 128) * wd_rate0 - (v_signed0 * harm_scale) / g_harm_den, mode >= 1u);
       let den0 = max(1, lr_div * dw0);
       let max_r0 = max(1, phys_q6 / dw0);
       let rem_cap0 = min(200000000, den0 * 4);
@@ -4713,7 +4724,16 @@ fn kernel_step_packed_weights(
       let v1 = decode_g16_sram(a1);
       let dw1 = max(1, decode_g16_sram(a1 + 1) - v1);
       let v_signed1 = select(v1, -v1, s_hi < 0);
-      let wd_n1 = select(0, -(v_signed1 * wd_scale) / g_harm_den, mode >= 1u);
+      let wd_rate1 = select(
+        select(
+          select(2, 16, v1 > 256),
+          select(2, 24, v1 > 256),
+          mode == 1u
+        ),
+        select(select(4, 16, v1 > 64), 48, v1 > 256),
+        mode == 3u
+      );
+      let wd_n1 = select(0, -((v_signed1 * wd_unit) / 128) * wd_rate1 - (v_signed1 * harm_scale) / g_harm_den, mode >= 1u);
       let den1 = max(1, lr_div * dw1);
       let max_r1 = max(1, phys_q6 / dw1);
       let rem_cap1 = min(200000000, den1 * 4);
@@ -6799,6 +6819,88 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 if (s.name === 'bOut') this.bOut = new Int32Array(arr);
             }
         }
+    }
+
+    /**
+     * Pure-integer per-stream Banach readout equilibrium guard on `wTileProjPacked` (Gloat16).
+     * Because `kernel_tile_norm` L1-normalizes the cross-stream sum while backward `d_dec_buf = W_tp^T * d_z_hat`
+     * scales linearly with each stream's `W_tp[:, p]` column norm, a single hot stream (e.g. DC Macro-4 band p%4==0)
+     * can silently grow 10x hotter than other streams while the global mean looks small. Rescaling ONLY streams whose
+     * per-stream Q6 mean exceeds `hiStreamMeanQ6` back to `targetStreamMeanQ6` keeps all streams balanced forever
+     * while leaving healthy streams bit-for-bit untouched.
+     */
+    async normalizeTileProjPerStreamGPU({ hiStreamMeanQ6 = 22, targetStreamMeanQ6 = 14 } = {}) {
+        const arena = this._gpuArena;
+        const dev = this.device;
+        if (!arena || !dev || this.weightFormat !== 'gloat16' || !this.g16) {
+            return { scaledCount: 0, maxStreamQ6: 0, minStreamQ6: 0, rescaledStreams: [] };
+        }
+        const bytes = arena.wTileProjBuf.size;
+        const st = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = dev.createCommandEncoder();
+        enc.copyBufferToBuffer(arena.wTileProjBuf, 0, st, 0, bytes);
+        dev.queue.submit([enc.finish()]);
+        await st.mapAsync(GPUMapMode.READ, 0, bytes);
+        const u32 = new Uint32Array(st.getMappedRange(0, bytes).slice(0));
+        st.unmap();
+        st.destroy();
+
+        const M = this.tileCodeDim;
+        const P = this.numStreams;
+        const Ds = this.streamDim;
+        const rowU32 = (P * Ds) >> 1;
+        const streamU32 = Ds >> 1;
+        const decQ6 = this.g16.decodeQ6;
+        const packP = this.g16.packPairG16Q;
+
+        const streamMeans = new Array(P);
+        const rescaledStreams = [];
+        let maxStreamQ6 = 0;
+        let minStreamQ6 = Infinity;
+
+        for (let p = 0; p < P; p++) {
+            const cStart = p * streamU32;
+            const cEnd = cStart + streamU32;
+            let sumAbs = 0;
+            let cnt = 0;
+            for (let m = 0; m < M; m += 4) {
+                const rOff = m * rowU32;
+                for (let c = cStart; c < cEnd; c += 2) {
+                    const w = u32[rOff + c];
+                    sumAbs += Math.abs(decQ6((w << 16) >> 16)) + Math.abs(decQ6(w >> 16));
+                    cnt += 2;
+                }
+            }
+            const meanQ6 = sumAbs / Math.max(1, cnt);
+            streamMeans[p] = meanQ6;
+            if (meanQ6 > maxStreamQ6) maxStreamQ6 = meanQ6;
+            if (meanQ6 < minStreamQ6) minStreamQ6 = meanQ6;
+
+            if (meanQ6 > hiStreamMeanQ6) {
+                const scaleNum = Math.max(1, Math.round((targetStreamMeanQ6 / meanQ6) * 256));
+                for (let m = 0; m < M; m++) {
+                    const rOff = m * rowU32;
+                    for (let c = cStart; c < cEnd; c++) {
+                        const w = u32[rOff + c];
+                        const a = Math.trunc((decQ6((w << 16) >> 16) * scaleNum) / 256);
+                        const b = Math.trunc((decQ6(w >> 16) * scaleNum) / 256);
+                        u32[rOff + c] = packP(a, b);
+                    }
+                }
+                rescaledStreams.push({ stream: p, beforeQ6: +meanQ6.toFixed(2), afterQ6: +((meanQ6 * scaleNum) / 256).toFixed(2) });
+            }
+        }
+
+        if (rescaledStreams.length > 0) {
+            dev.queue.writeBuffer(arena.wTileProjBuf, 0, u32);
+            await dev.queue.onSubmittedWorkDone();
+        }
+        return {
+            scaledCount: rescaledStreams.length,
+            maxStreamQ6: +maxStreamQ6.toFixed(2),
+            minStreamQ6: +(minStreamQ6 === Infinity ? 0 : minStreamQ6).toFixed(2),
+            rescaledStreams
+        };
     }
 
     _snapshotCurrentWeightsToBestGPU() {
