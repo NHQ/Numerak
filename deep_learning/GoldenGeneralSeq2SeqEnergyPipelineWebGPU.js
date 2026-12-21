@@ -10401,7 +10401,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         });
 
         const globalMaxSteps = sentBeams.reduce((mx, sb) => Math.max(mx, sb.maxSteps), 0);
-        const chunkCap = Math.max(1, arena.computeBatchCap | 0);
+        const chunkCap = Math.max(1, Math.floor((arena.computeBatchCap | 0) / M));
         const stepSrcWin = new Int32Array(chunkCap * SrcWSlots);
         const stepEncMeta = new Int32Array(chunkCap * MetaD);
         const stepDecWin = new Int32Array(chunkCap * DecWSlots);
@@ -10631,7 +10631,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
 
         const bestChoiceByJobSlot = new Int32Array(totalJobs * M).fill(-1);
-        const chunkCap = Math.max(1, Math.min(256, arena.computeBatchCap | 0));
+        const chunkCap = Math.max(1, Math.min(256, Math.floor((arena.computeBatchCap | 0) / M)));
         const pSrc = new Int32Array(chunkCap * SrcWSlots);
         const pEM = new Int32Array(chunkCap * MetaD);
         const pDec = new Int32Array(chunkCap * DecWSlots);
@@ -10788,7 +10788,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
 
         const perJobExcess = new Float64Array(tileJobs.length);
-        const chunkCap = Math.max(1, Math.min(256, arena.computeBatchCap | 0));
+        const chunkCap = Math.max(1, Math.min(256, Math.floor((arena.computeBatchCap | 0) / M)));
         const pSrc = new Int32Array(chunkCap * SrcWSlots);
         const pEM = new Int32Array(chunkCap * MetaD);
         const pDec = new Int32Array(chunkCap * DecWSlots);
