@@ -4673,7 +4673,7 @@ fn kernel_step_packed_weights(
   let batch_scale: i32 = 16;
   let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
   let lr_div = max(1, base_lr * loop_mult * batch_scale);
-  let loop_cap_safe = select(uni.weight_cap_loop, min(uni.weight_cap_loop, 1536), mode == 1u);
+  let loop_cap_safe = select(uni.weight_cap_loop, min(uni.weight_cap_loop, 1024), mode == 1u);
   let s_cap = select(uni.weight_cap_code, loop_cap_safe, mode >= 1u);
 
   let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
@@ -4690,7 +4690,9 @@ fn kernel_step_packed_weights(
     var s_lo = unpack_lo_i16(old_pw);
     var s_hi = unpack_hi_i16(old_pw);
 
-    let wd_scale = clamp(lr_div >> 3u, 1, 8192);
+    // Mode-aware Banach decay: linear readout (mode 3) uses lr_div-invariant harm_scale*2 (no annealing erasure),
+    // while recurrent loops/inputs (mode 1/2) enforce stronger contraction decay to prevent +233 rail saturation!
+    let wd_scale = select(clamp(lr_div >> 6u, harm_scale * 4, 256), harm_scale * 2, mode == 3u);
     if (g0 != 0) {
       let a0 = abs(s_lo);
       let v0 = decode_g16_sram(a0);
@@ -4796,8 +4798,9 @@ fn kernel_step_biases(@builtin(global_invocation_id) gid: vec3<u32>) {
     uni.lr_div_in * batch_scale * loop_mult * 2,
     mode == 2u
   );
-  let b_cap = select(select(144, 13, mode >= 1u), 42, mode == 3u);
-  let b_min = select(select(-34, -2, mode >= 1u), -42, mode == 3u);
+  let mode3_cap = select(42, 16, total_b > 64u);
+  let b_cap = select(select(144, 13, mode >= 1u), mode3_cap, mode == 3u);
+  let b_min = select(select(-34, -2, mode >= 1u), -mode3_cap, mode == 3u);
   let cur_b = b_target[idx];
   let b_harm_num = select(8, 13, mode >= 1u);
   let wd_b = -(cur_b * b_harm_num) / g_harm_den;
@@ -6369,24 +6372,31 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const bgBwdFwhtDecA = this.enableCrossStreamFwht ? mkBwdFwhtBG(decStatesBuf, dDecBufA, wFwhtDecBuf, gradWFwhtDecBuf) : null;
         const bgBwdFwhtDecB = this.enableCrossStreamFwht ? mkBwdFwhtBG(decStatesBuf, dDecBufB, wFwhtDecBuf, gradWFwhtDecBuf) : null;
 
-        const mkStepWBG = (wBuf, remBuf, gradBuf) => dev.createBindGroup({
-            layout: pipeStepWeights.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: uniBuf } },
-                { binding: 22, resource: { buffer: wBuf } },
-                { binding: 23, resource: { buffer: remBuf } },
-                { binding: 24, resource: { buffer: gradBuf } }
-            ]
-        });
-        const mkStepBBG = (bBuf, remBuf, gradBuf) => dev.createBindGroup({
-            layout: pipeStepBiases.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: uniBuf } },
-                { binding: 4, resource: { buffer: gradBuf } },
-                { binding: 25, resource: { buffer: bBuf } },
-                { binding: 26, resource: { buffer: remBuf } }
-            ]
-        });
+        const remBufSet = new Set();
+        const mkStepWBG = (wBuf, remBuf, gradBuf) => {
+            remBufSet.add(remBuf);
+            return dev.createBindGroup({
+                layout: pipeStepWeights.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: { buffer: uniBuf } },
+                    { binding: 22, resource: { buffer: wBuf } },
+                    { binding: 23, resource: { buffer: remBuf } },
+                    { binding: 24, resource: { buffer: gradBuf } }
+                ]
+            });
+        };
+        const mkStepBBG = (bBuf, remBuf, gradBuf) => {
+            remBufSet.add(remBuf);
+            return dev.createBindGroup({
+                layout: pipeStepBiases.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: { buffer: uniBuf } },
+                    { binding: 4, resource: { buffer: gradBuf } },
+                    { binding: 25, resource: { buffer: bBuf } },
+                    { binding: 26, resource: { buffer: remBuf } }
+                ]
+            });
+        };
 
         const loopStageWeightJobs = [];
         const loopStageBiasJobs = [];
@@ -6514,6 +6524,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             bgBwdEncInPrepA, bgBwdEncInPrepB, bgBwdEncInDxGemm, bgBwdEncInputCodebook,
             bgBwdSeam,
             stepWeightJobs, stepBiasJobs,
+            remBufs: Array.from(remBufSet),
             uniBuf, srcWinIdsBuf, seamWeightsBuf, goldSeamSlotsBuf, activeStreamIdsBuf, streamUsageBuf,
             encMetaBuf, decWinIdsBuf, decMetaBuf, encCtxBuf, decCtxBuf, dCtxCodeBuf,
             loopConvBuf, loopConvReadBuf,
@@ -7018,6 +7029,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 0,
                 new Int32Array([0, 0, 0, this.mlpDiv, 0])
             );
+            if (Array.isArray(arena.remBufs) && arena.remBufs.length > 0) {
+                const clrEnc = this.device.createCommandEncoder();
+                for (const rb of arena.remBufs) {
+                    if (rb) clrEnc.clearBuffer(rb);
+                }
+                this.device.queue.submit([clrEnc.finish()]);
+            }
         }
 
         return {
