@@ -2771,16 +2771,16 @@ fn kernel_tile_proj_gemm_16x16(
     let sh_out = ${isG8 ? '(8u + qs)' : isG16 ? '10u' : '8u'};
     let b_bias = b_tile_proj[m] << sh_out;
     if (macro_slots == 1u) {
-      z_hat_tiles[b * tile_d + m] = clamp((b_bias + acc0) >> sh_out, -1597, 1597);
+      z_hat_tiles[b * tile_d + m] = clamp((b_bias + acc0) >> sh_out, -16384, 16384);
     } else {
       let bs1 = select(1, -1, (m & 1u) == 1u);
       let bs2 = select(1, -1, (m & 2u) == 2u);
       let bs3 = bs1 * bs2;
       let ob0 = (b * macro_slots) * tile_d + m;
-      z_hat_tiles[ob0] = clamp((b_bias + (acc0 + acc1 + acc2 + acc3)) >> sh_out, -1597, 1597);
-      if (macro_slots > 1u) { z_hat_tiles[ob0 + tile_d] = clamp((b_bias * bs1 + (acc0 - acc1 + acc2 - acc3)) >> sh_out, -1597, 1597); }
-      if (macro_slots > 2u) { z_hat_tiles[ob0 + tile_d * 2u] = clamp((b_bias * bs2 + (acc0 + acc1 - acc2 - acc3)) >> sh_out, -1597, 1597); }
-      if (macro_slots > 3u) { z_hat_tiles[ob0 + tile_d * 3u] = clamp((b_bias * bs3 + (acc0 - acc1 - acc2 + acc3)) >> sh_out, -1597, 1597); }
+      z_hat_tiles[ob0] = clamp((b_bias + (acc0 + acc1 + acc2 + acc3)) >> sh_out, -16384, 16384);
+      if (macro_slots > 1u) { z_hat_tiles[ob0 + tile_d] = clamp((b_bias * bs1 + (acc0 - acc1 + acc2 - acc3)) >> sh_out, -16384, 16384); }
+      if (macro_slots > 2u) { z_hat_tiles[ob0 + tile_d * 2u] = clamp((b_bias * bs2 + (acc0 + acc1 - acc2 - acc3)) >> sh_out, -16384, 16384); }
+      if (macro_slots > 3u) { z_hat_tiles[ob0 + tile_d * 3u] = clamp((b_bias * bs3 + (acc0 - acc1 - acc2 + acc3)) >> sh_out, -16384, 16384); }
     }
   }
 }
@@ -4668,13 +4668,15 @@ fn kernel_step_packed_weights(
   let mode = uni.loop_ctrl & 3u;
   let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
   let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
-  // Strict Banach contraction invariant: codebook (mode 0) uses raw_quantum*64, readout wTileProj (mode 3) uses raw_quantum*16,
+  // Strict Banach contraction invariant: codebook (mode 0) uses raw_quantum*64, readout wTileProj (mode 3) uses raw_quantum*32,
   // and recurrent loops / input projections (mode 1/2) stay strictly clamped at +-0.25 physical unit (+-16 Q6 rungs)!
-  let phys_q6 = select(select(16, raw_quantum * 16, mode == 3u), raw_quantum * 64, mode == 0u);
+  let phys_q6 = select(select(16, raw_quantum * 32, mode == 3u), raw_quantum * 64, mode == 0u);
   let batch_scale: i32 = 16;
   let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
   let lr_div = max(1, base_lr * loop_mult * batch_scale);
-  let loop_cap_safe = select(min(uni.weight_cap_loop, 2304), min(uni.weight_cap_loop, 1024), mode == 1u || mode == 3u);
+  // Sparse-init-preserving caps: loops <= 1024 (init +-832), wTileProj <= 1280 (init +-1152), inputs <= 2304 (init +-2112).
+  let cap_m13 = select(min(uni.weight_cap_loop, 1280), min(uni.weight_cap_loop, 1024), mode == 1u);
+  let loop_cap_safe = select(min(uni.weight_cap_loop, 2304), cap_m13, mode == 1u || mode == 3u);
   let s_cap = select(uni.weight_cap_code, loop_cap_safe, mode >= 1u);
 
   let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
@@ -4691,25 +4693,16 @@ fn kernel_step_packed_weights(
     var s_lo = unpack_lo_i16(old_pw);
     var s_hi = unpack_hi_i16(old_pw);
 
-    // True lr_div-proportional decoupled Banach weight decay + piecewise soft-wall:
-    // keeps small healthy weights intact (~0.05%-0.1%/step) while restoring runaway wTileProj (>64/>256 Q6)
-    // and recurrent loops (>256 Q6) before per-stream Riccati feedback can saturate recurrent blocks!
-    let wd_unit = clamp(lr_div >> 5u, 1, 8192);
+    // Pure coupled G-harmonic L2 decay (strictly lr_div-independent numerator):
+    // - Never erases converged 98% weights or sparse high-amplitude Fibonacci channels (+-832..1152) during LR annealing!
+    // - Per-stream norm equilibrium on wTileProj is maintained multiplicatively (SNR-preserving) via normalizeTileProjPerStreamGPU.
+    let wd_mult = select(harm_scale * 2, harm_scale * 4, mode == 1u);
     if (g0 != 0) {
       let a0 = abs(s_lo);
       let v0 = decode_g16_sram(a0);
       let dw0 = max(1, decode_g16_sram(a0 + 1) - v0);
       let v_signed0 = select(v0, -v0, s_lo < 0);
-      let wd_rate0 = select(
-        select(
-          select(2, 16, v0 > 256),
-          select(2, 24, v0 > 256),
-          mode == 1u
-        ),
-        select(select(4, 16, v0 > 64), 48, v0 > 256),
-        mode == 3u
-      );
-      let wd_n0 = select(0, -((v_signed0 * wd_unit) / 128) * wd_rate0 - (v_signed0 * harm_scale) / g_harm_den, mode >= 1u);
+      let wd_n0 = select(0, -(v_signed0 * wd_mult) / g_harm_den, mode >= 1u);
       let den0 = max(1, lr_div * dw0);
       let max_r0 = max(1, phys_q6 / dw0);
       let rem_cap0 = min(200000000, den0 * 4);
@@ -4724,16 +4717,7 @@ fn kernel_step_packed_weights(
       let v1 = decode_g16_sram(a1);
       let dw1 = max(1, decode_g16_sram(a1 + 1) - v1);
       let v_signed1 = select(v1, -v1, s_hi < 0);
-      let wd_rate1 = select(
-        select(
-          select(2, 16, v1 > 256),
-          select(2, 24, v1 > 256),
-          mode == 1u
-        ),
-        select(select(4, 16, v1 > 64), 48, v1 > 256),
-        mode == 3u
-      );
-      let wd_n1 = select(0, -((v_signed1 * wd_unit) / 128) * wd_rate1 - (v_signed1 * harm_scale) / g_harm_den, mode >= 1u);
+      let wd_n1 = select(0, -(v_signed1 * wd_mult) / g_harm_den, mode >= 1u);
       let den1 = max(1, lr_div * dw1);
       let max_r1 = max(1, phys_q6 / dw1);
       let rem_cap1 = min(200000000, den1 * 4);

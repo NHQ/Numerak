@@ -1105,6 +1105,7 @@ export function concatenateStreamModels(workerStates, {
     subHidDim = 0,
     scaleTileProj = true,
     anchorCodebookState = null,
+    taskArithmeticAnchorState = null,
     zeroFwhtCrossGains = false
 } = {}) {
     if (!Array.isArray(workerStates) || workerStates.length < 2) {
@@ -1195,6 +1196,36 @@ export function concatenateStreamModels(workerStates, {
             // Shared global section (cTokPacked, cSrcPacked, bOut, bTileProj, wSeamPacked, bSeamStruct)
             if (anchorCodebookState?.sections?.[name] && (name === 'cTokPacked' || name === 'cSrcPacked')) {
                 outSections[name] = new Int32Array(anchorCodebookState.sections[name]);
+            } else if (taskArithmeticAnchorState?.sections?.[name] && (name === 'cTokPacked' || name === 'cSrcPacked')) {
+                // Row-wise Disjoint-Aware Task-Arithmetic: preserve 100% of any vocab row specialized by a single worker!
+                const anc = taskArithmeticAnchorState.sections[name];
+                const out = new Int32Array(subLen);
+                const rows = Math.floor(subLen / M);
+                const drifts = new Array(K);
+                for (let r = 0; r < rows; r++) {
+                    const off = r * M;
+                    let totalDrift = 0;
+                    let bestK = 0;
+                    let bestDrift = -1;
+                    for (let k = 0; k < K; k++) {
+                        const wk = workerStates[k].sections[name];
+                        let d = 0;
+                        for (let m = 0; m < M; m++) d += Math.abs(wk[off + m] - anc[off + m]);
+                        drifts[k] = d;
+                        totalDrift += d;
+                        if (d > bestDrift) { bestDrift = d; bestK = k; }
+                    }
+                    if (totalDrift > 0 && bestDrift * 3 >= totalDrift * 2) {
+                        out.set(workerStates[bestK].sections[name].subarray(off, off + M), off);
+                    } else {
+                        for (let m = 0; m < M; m++) {
+                            let s = 0;
+                            for (let k = 0; k < K; k++) s += workerStates[k].sections[name][off + m];
+                            out[off + m] = s >= 0 ? Math.trunc((s + halfK) / K) : Math.trunc((s - halfK) / K);
+                        }
+                    }
+                }
+                outSections[name] = out;
             } else {
                 const out = new Int32Array(subLen);
                 for (let i = 0; i < subLen; i++) {
@@ -1288,14 +1319,20 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
     decLoops = model.decLoops,
     seed = 1597,
     normalizeCodebookEvery = 40,
-    normalizeCodebookAtEnd = false
+    normalizeCodebookAtEnd = false,
+    normalizeTileProjEvery = 0,
+    tileProjMaxStreamQ6 = 0,
+    tileProjTargetStreamQ6 = 0
 } = {}) {
     const t0 = performance.now();
     let optSteps = 0;
     let totalMacroSteps = 0;
     let totalRealToks = 0;
+    let totalTileProjRescaledStreams = 0;
     let rng = (seed >>> 0) || 1597;
     const M = model.outputMacroSlots;
+    const effHiQ6 = tileProjMaxStreamQ6 > 0 ? tileProjMaxStreamQ6 : (model.numStreams >= 64 ? 11.5 : 22);
+    const effTargetQ6 = tileProjTargetStreamQ6 > 0 ? tileProjTargetStreamQ6 : (model.numStreams >= 64 ? 9.0 : 14);
 
     for (let si = 0; si < shardList.length && optSteps < maxOptimizerSteps; si++) {
         const pk = shardList[si];
@@ -1327,6 +1364,10 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
             if (normalizeCodebookEvery > 0 && (optSteps % normalizeCodebookEvery) === 0) {
                 await model._syncTiedTileCodebookGpuToHost({ normalizeRows: true });
             }
+            if (normalizeTileProjEvery > 0 && (optSteps % normalizeTileProjEvery) === 0 && typeof model.normalizeTileProjPerStreamGPU === 'function') {
+                const nr = await model.normalizeTileProjPerStreamGPU({ hiStreamMeanQ6: effHiQ6, targetStreamMeanQ6: effTargetQ6 });
+                totalTileProjRescaledStreams += nr.scaledCount || 0;
+            }
         }
     }
     if (normalizeCodebookAtEnd) {
@@ -1338,6 +1379,7 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
         optimizerSteps: optSteps,
         macroStepsProcessed: totalMacroSteps,
         approxTokensProcessed: totalRealToks,
+        tileProjRescaledStreams: totalTileProjRescaledStreams,
         wallS: +wallS.toFixed(2),
         tokPerSec: Math.round(totalRealToks / wallS)
     };
