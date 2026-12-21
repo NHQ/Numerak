@@ -2022,6 +2022,120 @@ fn kernel_assemble_ctx(
   }
 }
 
+// Stage 4B: Pure-Integer Sparse Energy-Gated MoE Stream Routing Bindings (0 floats!)
+@group(0) @binding(32) var<storage, read> active_stream_ids_ro: array<u32>;        // [K_act] active stream indices in 0..P-1
+@group(0) @binding(33) var<storage, read_write> active_stream_ids_rw: array<u32>;  // [K_act] router output buffer
+@group(0) @binding(34) var<storage, read_write> stream_usage_rw: array<u32>;       // [P] aux-free pure-integer load-balance counter
+
+var<workgroup> sh_route_score: array<i32, 128>;
+var<workgroup> sh_route_picked: array<u32, 128>;
+
+// --- KERNEL 1A_ROUTE: Pure-Integer Top-K_active Energy-Gated MoE Stream Router (<= 3 storage buffers, 0 floats!) ---
+@compute @workgroup_size(128, 1, 1)
+fn kernel_route_topk_streams(
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let tid = lid.x;
+  let total_p = min(128u, uni.num_streams);
+  let ds = uni.stream_dim;
+  var e_sum: i32 = 0;
+  if (tid < total_p) {
+    let p_off = tid * ds;
+    for (var b: u32 = 0u; b < uni.batch_size; b = b + 1u) {
+      let row_base = b * uni.hid_dim + p_off;
+      var i: u32 = 0u;
+      loop {
+        if (i >= ds) { break; }
+        e_sum = e_sum + abs(state_all[row_base + i]);
+        i = i + 8u;
+      }
+    }
+  }
+  sh_route_score[tid] = e_sum;
+  sh_route_picked[tid] = 0u;
+  workgroupBarrier();
+
+  if (tid == 0u) {
+    let k_act = min(total_p, arrayLength(&active_stream_ids_rw));
+    let use_lb = ((uni.loop_ctrl >> 19u) & 1u) == 1u;
+    if (use_lb && total_p > 0u) {
+      var min_use: u32 = stream_usage_rw[0u];
+      var sum_e: i32 = 0;
+      for (var p: u32 = 0u; p < total_p; p = p + 1u) {
+        let u = stream_usage_rw[p];
+        if (u < min_use) { min_use = u; }
+        sum_e = sum_e + (sh_route_score[p] >> 4u);
+      }
+      let mean_e_scale = max(1, (sum_e / i32(total_p)) << 2u);
+      for (var p: u32 = 0u; p < total_p; p = p + 1u) {
+        let ex = min(64u, stream_usage_rw[p] - min_use);
+        sh_route_score[p] = sh_route_score[p] - i32(ex) * mean_e_scale;
+      }
+    }
+
+    let macro_slots = max(1u, (uni.loop_ctrl >> 12u) & 15u);
+    let balanced_4band = (macro_slots == 4u) && ((total_p & 3u) == 0u) && ((k_act & 3u) == 0u);
+    if (balanced_4band) {
+      let k_per_band = k_act >> 2u;
+      for (var band: u32 = 0u; band < 4u; band = band + 1u) {
+        for (var r: u32 = 0u; r < k_per_band; r = r + 1u) {
+          var best_p: u32 = band;
+          var best_s: i32 = -2147483647;
+          var p: u32 = band;
+          loop {
+            if (p >= total_p) { break; }
+            if (sh_route_picked[p] == 0u && sh_route_score[p] > best_s) {
+              best_s = sh_route_score[p];
+              best_p = p;
+            }
+            p = p + 4u;
+          }
+          sh_route_picked[best_p] = 1u;
+        }
+        // Emit picked streams of this band in ascending p order (preserves (slot_z & 3) == (p & 3) AND coalesces memory!)
+        var out_r: u32 = 0u;
+        var p: u32 = band;
+        loop {
+          if (p >= total_p || out_r >= k_per_band) { break; }
+          if (sh_route_picked[p] != 0u) {
+            active_stream_ids_rw[out_r * 4u + band] = p;
+            out_r = out_r + 1u;
+          }
+          p = p + 4u;
+        }
+      }
+    } else {
+      for (var r: u32 = 0u; r < k_act; r = r + 1u) {
+        var best_p: u32 = 0u;
+        var best_s: i32 = -2147483647;
+        for (var p: u32 = 0u; p < total_p; p = p + 1u) {
+          if (sh_route_picked[p] == 0u && sh_route_score[p] > best_s) {
+            best_s = sh_route_score[p];
+            best_p = p;
+          }
+        }
+        sh_route_picked[best_p] = 1u;
+      }
+      var out_r: u32 = 0u;
+      for (var p: u32 = 0u; p < total_p; p = p + 1u) {
+        if (sh_route_picked[p] != 0u && out_r < k_act) {
+          active_stream_ids_rw[out_r] = p;
+          out_r = out_r + 1u;
+        }
+      }
+    }
+
+    if (use_lb) {
+      for (var s: u32 = 0u; s < k_act; s = s + 1u) {
+        let cp = active_stream_ids_rw[s];
+        if (cp < total_p) {
+          stream_usage_rw[cp] = stream_usage_rw[cp] + 1u;
+        }
+      }
+    }
+  }
+}
+
 // --- KERNEL 1A_2: 16x16 Shared-SRAM Batch-Tiled GEMM Input Projection (W_enc_in / W_dec_in, 0 Bank Conflicts!) ---
 @compute @workgroup_size(16, 16)
 fn kernel_proj_in_gemm_16x16(
@@ -2031,16 +2145,25 @@ fn kernel_proj_in_gemm_16x16(
   let lx = lid.x;
   let ly = lid.y;
   let b = wid.y * 16u + ly;
-  let h = wid.x * 16u + lx;
+  let is_dec = ((uni.loop_ctrl >> 18u) & 1u) == 1u;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let raw_h_base = wid.x * 16u;
+  let dec_slot_p = raw_h_base / ds;
+  let dec_loc = raw_h_base - dec_slot_p * ds;
+  let valid_dec_slot = dec_slot_p < active_p;
+  let mapped_h_base = select(raw_h_base, active_stream_ids_ro[min(dec_slot_p, active_p - 1u)] * ds + dec_loc, is_dec);
+  let h = mapped_h_base + lx;
   let ctx_d = uni.tile_dim + 64u;
   let w_stride = ctx_d >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ctx_d + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
     : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
-  var acc: i32 = select(0, b_in[h] << ${isG8 ? '(6u + qs)' : isG16 ? '8u' : '6u'}, h < uni.hid_dim);
-  let w_row = wid.x * 16u + ly;
-  let has_w_row = w_row < uni.hid_dim;
+  let valid_h = select(h < uni.hid_dim, valid_dec_slot && (h < uni.hid_dim), is_dec);
+  var acc: i32 = select(0, b_in[h] << ${isG8 ? '(6u + qs)' : isG16 ? '8u' : '6u'}, valid_h);
+  let w_row = mapped_h_base + ly;
+  let has_w_row = select(w_row < uni.hid_dim, valid_dec_slot && (w_row < uni.hid_dim), is_dec);
   let has_b = b < uni.batch_size;
   let x_base = b * ctx_d;
   let w_base = w_row * w_stride;
@@ -2080,7 +2203,7 @@ fn kernel_proj_in_gemm_16x16(
     workgroupBarrier();
   }
 
-  if (has_b && h < uni.hid_dim) {
+  if (has_b && valid_h) {
     state_all[b * uni.hid_dim + h] = golden_act_i32(acc >> ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'});
   }
 }
@@ -2093,7 +2216,10 @@ fn kernel_enc_loop_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
@@ -2106,11 +2232,11 @@ fn kernel_enc_loop_gemm_16x16(
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
-  let has_b = b < uni.batch_size;
-  let has_i = i < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_i = valid_slot && (i < ds);
   let p_off = p * ds;
   let w_row = wid.x * 16u + ly;
-  let has_w_row = w_row < ds;
+  let has_w_row = valid_slot && (w_row < ds);
   let in_slot_base = cur_l * stride_bh + b * uni.hid_dim + p_off;
   let p_w_off = p * ds * w_stride;
   let w_base = p_w_off + w_row * w_stride;
@@ -2155,10 +2281,11 @@ fn kernel_enc_loop_gemm_16x16(
   if (has_b && has_i) {
     let out_slot_off = (cur_l + 1u) * stride_bh + b * uni.hid_dim + p_off;
     let anchor_slot_off = select(b * uni.hid_dim + p_off, stride_bh + b * uni.hid_dim + p_off, cur_l > 0u);
-    let ring_w = min(8u, uni.num_streams);
-    let ring_base = (p / ring_w) * ring_w;
-    let peer_p1 = ring_base + ((p + 5u) % ring_w);
-    let peer_p2 = ring_base + ((p + 13u) % ring_w);
+    let ring_w = min(8u, active_p);
+    let ring_base = (slot_z / ring_w) * ring_w;
+    let ring_span = max(1u, min(ring_w, active_p - ring_base));
+    let peer_p1 = active_stream_ids_ro[ring_base + ((slot_z - ring_base + 5u) % ring_span)];
+    let peer_p2 = active_stream_ids_ro[ring_base + ((slot_z - ring_base + 13u) % ring_span)];
     let peer_base1 = cur_l * stride_bh + b * uni.hid_dim + peer_p1 * ds;
     let peer_base2 = cur_l * stride_bh + b * uni.hid_dim + peer_p2 * ds;
 
@@ -2190,7 +2317,10 @@ fn kernel_dec_loop_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
@@ -2204,11 +2334,11 @@ fn kernel_dec_loop_gemm_16x16(
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
-  let has_b = b < uni.batch_size;
-  let has_i = i < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_i = valid_slot && (i < ds);
   let p_off = p * ds;
   let w_row = wid.x * 16u + ly;
-  let has_w_row = w_row < ds;
+  let has_w_row = valid_slot && (w_row < ds);
   let dec_in_off = cur_l * stride_bh + b * uni.hid_dim + p_off;
   let enc_top_off = enc_loops * stride_bh + b * uni.hid_dim + p_off;
   let p_w_off = p * ds * w_stride;
@@ -2265,10 +2395,11 @@ fn kernel_dec_loop_gemm_16x16(
   if (has_b && has_i) {
     let dec_out_off = (cur_l + 1u) * stride_bh + b * uni.hid_dim + p_off;
     let dec_anchor_off = select(b * uni.hid_dim + p_off, stride_bh + b * uni.hid_dim + p_off, cur_l > 0u);
-    let ring_wd = min(8u, uni.num_streams);
-    let ring_bd = (p / ring_wd) * ring_wd;
-    let peer_p1 = ring_bd + ((p + 3u) % ring_wd);
-    let peer_p2 = ring_bd + ((p + 6u) % ring_wd);
+    let ring_wd = min(8u, active_p);
+    let ring_bd = (slot_z / ring_wd) * ring_wd;
+    let ring_spand = max(1u, min(ring_wd, active_p - ring_bd));
+    let peer_p1 = active_stream_ids_ro[ring_bd + ((slot_z - ring_bd + 3u) % ring_spand)];
+    let peer_p2 = active_stream_ids_ro[ring_bd + ((slot_z - ring_bd + 6u) % ring_spand)];
     let peer_off1 = cur_l * stride_bh + b * uni.hid_dim + peer_p1 * ds;
     let peer_off2 = cur_l * stride_bh + b * uni.hid_dim + peer_p2 * ds;
 
@@ -2304,7 +2435,10 @@ fn kernel_preproj_cross_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
@@ -2315,11 +2449,11 @@ fn kernel_preproj_cross_gemm_16x16(
   ${isG8 ? 'let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
     : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
-  let has_b = b < uni.batch_size;
-  let has_i = i < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_i = valid_slot && (i < ds);
   let p_off = p * ds;
   let w_row = wid.x * 16u + ly;
-  let has_w_row = w_row < ds;
+  let has_w_row = valid_slot && (w_row < ds);
   let enc_top_off = enc_loops * stride_bh + b * uni.hid_dim + p_off;
   let w_base = p * ds * w_stride + w_row * w_stride;
 
@@ -2372,7 +2506,10 @@ fn kernel_dec_loop_preproj_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
@@ -2386,11 +2523,11 @@ fn kernel_dec_loop_preproj_gemm_16x16(
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
-  let has_b = b < uni.batch_size;
-  let has_i = i < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_i = valid_slot && (i < ds);
   let p_off = p * ds;
   let w_row = wid.x * 16u + ly;
-  let has_w_row = w_row < ds;
+  let has_w_row = valid_slot && (w_row < ds);
   let dec_in_off = cur_l * stride_bh + b * uni.hid_dim + p_off;
   let enc_top_off = enc_loops * stride_bh + b * uni.hid_dim + p_off;
   let w_base = p * ds * w_stride + w_row * w_stride;
@@ -2434,10 +2571,11 @@ fn kernel_dec_loop_preproj_gemm_16x16(
   if (has_b && has_i) {
     let dec_out_off = (cur_l + 1u) * stride_bh + b * uni.hid_dim + p_off;
     let dec_anchor_off = select(b * uni.hid_dim + p_off, stride_bh + b * uni.hid_dim + p_off, cur_l > 0u);
-    let ring_wd = min(8u, uni.num_streams);
-    let ring_bd = (p / ring_wd) * ring_wd;
-    let peer_p1 = ring_bd + ((p + 3u) % ring_wd);
-    let peer_p2 = ring_bd + ((p + 6u) % ring_wd);
+    let ring_wd = min(8u, active_p);
+    let ring_bd = (slot_z / ring_wd) * ring_wd;
+    let ring_spand = max(1u, min(ring_wd, active_p - ring_bd));
+    let peer_p1 = active_stream_ids_ro[ring_bd + ((slot_z - ring_bd + 3u) % ring_spand)];
+    let peer_p2 = active_stream_ids_ro[ring_bd + ((slot_z - ring_bd + 6u) % ring_spand)];
     let peer_off1 = cur_l * stride_bh + b * uni.hid_dim + peer_p1 * ds;
     let peer_off2 = cur_l * stride_bh + b * uni.hid_dim + peer_p2 * ds;
 
@@ -2482,30 +2620,32 @@ fn kernel_fwht_stream_mix(
   @builtin(workgroup_id) wid: vec3<u32>
 ) {
   let tid = lid.x;
-  let p_pow = fwht_pow2_u32(uni.num_streams);
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let p_pow = fwht_pow2_u32(active_p);
   let lanes_per_wg = 128u / p_pow;
   let lane = tid / p_pow;
-  let p = tid - lane * p_pow;
+  let p_slot = tid - lane * p_pow;
+  let real_p = active_stream_ids_ro[min(p_slot, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * lanes_per_wg + lane;
   let b = wid.y;
   let cur_l = uni.loop_ctrl & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let has_bi = (b < uni.batch_size) && (i < ds);
-  let out_slot_off = (cur_l + 1u) * stride_bh + b * uni.hid_dim + p * ds + i;
+  let has_bi = (b < uni.batch_size) && (i < ds) && (p_slot < active_p);
+  let out_slot_off = (cur_l + 1u) * stride_bh + b * uni.hid_dim + real_p * ds + i;
 
   let x_orig = select(0, state_all[out_slot_off], has_bi);
   sh_fwht_x[tid] = x_orig;
   workgroupBarrier();
 
-  // Forward P-point FWHT across streams (pure integer add/sub!)
+  // Forward p_pow-point FWHT across active streams (pure integer add/sub!)
   var step_h: u32 = 1u;
   loop {
     if (step_h >= p_pow) { break; }
-    let partner_tid = lane * p_pow + (p ^ step_h);
+    let partner_tid = lane * p_pow + (p_slot ^ step_h);
     let va = sh_fwht_x[tid];
     let vb = sh_fwht_x[partner_tid];
-    let v_next = select(vb - va, va + vb, (p & step_h) == 0u);
+    let v_next = select(vb - va, va + vb, (p_slot & step_h) == 0u);
     workgroupBarrier();
     sh_fwht_x[tid] = v_next;
     workgroupBarrier();
@@ -2513,18 +2653,18 @@ fn kernel_fwht_stream_mix(
   }
 
   // Learned diagonal frequency-domain spectral modulation
-  let w_f = select(0, clamp(w_fwht_ro[p * ds + i], -42, 42), has_bi);
+  let w_f = select(0, clamp(w_fwht_ro[real_p * ds + i], -42, 42), has_bi);
   sh_fwht_x[tid] = sh_fwht_x[tid] * w_f;
   workgroupBarrier();
 
-  // Inverse P-point FWHT across streams (self-adjoint!)
+  // Inverse p_pow-point FWHT across active streams (self-adjoint!)
   step_h = 1u;
   loop {
     if (step_h >= p_pow) { break; }
-    let partner_tid = lane * p_pow + (p ^ step_h);
+    let partner_tid = lane * p_pow + (p_slot ^ step_h);
     let va = sh_fwht_x[tid];
     let vb = sh_fwht_x[partner_tid];
-    let v_next = select(vb - va, va + vb, (p & step_h) == 0u);
+    let v_next = select(vb - va, va + vb, (p_slot & step_h) == 0u);
     workgroupBarrier();
     sh_fwht_x[tid] = v_next;
     workgroupBarrier();
@@ -2558,7 +2698,9 @@ fn kernel_tile_proj_gemm_16x16(
   let dec_loops = (uni.loop_ctrl >> 8u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
   let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
-  let num_tiles = (uni.hid_dim + 31u) / 32u;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let tiles_per_stream = max(1u, uni.stream_dim / 32u);
+  let num_tiles = active_p * tiles_per_stream;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
     : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
@@ -2575,7 +2717,11 @@ fn kernel_tile_proj_gemm_16x16(
   var acc3: i32 = 0;
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
-    let h0 = t * 32u + (lx << 1u);
+    let slot_p = t / tiles_per_stream;
+    let loc_t = t - slot_p * tiles_per_stream;
+    let real_p = active_stream_ids_ro[slot_p];
+    let h_tile_base = real_p * uni.stream_dim + loc_t * 32u;
+    let h0 = h_tile_base + (lx << 1u);
     if (has_b && (h0 + 1u) < uni.hid_dim) {
       sh_gemm_x[ly * 32u + (lx << 1u)] = (state_all[dec_base + h0] * 13 + enc_state_all[enc_base + h0] * 6) >> 4u;
       sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = (state_all[dec_base + h0 + 1u] * 13 + enc_state_all[enc_base + h0 + 1u] * 6) >> 4u;
@@ -2584,7 +2730,7 @@ fn kernel_tile_proj_gemm_16x16(
       sh_gemm_x[ly * 32u + (lx << 1u) + 1u] = 0;
     }
     ${isG8 ? `
-    let kq = t * 8u + (lx >> 1u);
+    let kq = (h_tile_base >> 2u) + (lx >> 1u);
     if (has_w_row && kq < w_stride) {
       let pw = w_tile_proj_packed[w_base + kq];
       sh_gemm_w[ly * 33u + (lx << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
@@ -2592,7 +2738,7 @@ fn kernel_tile_proj_gemm_16x16(
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
-    let kp = t * 16u + lx;
+    let kp = (h_tile_base >> 1u) + lx;
     if (has_w_row && kp < w_stride) {
       let pw = w_tile_proj_packed[w_base + kp];
       sh_gemm_w[ly * 33u + (lx << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
@@ -2612,7 +2758,7 @@ fn kernel_tile_proj_gemm_16x16(
     if (macro_slots == 1u) {
       acc0 = acc0 + dt_add;
     } else {
-      let q_band = ((t * 32u) / uni.stream_dim) & 3u;
+      let q_band = real_p & 3u;
       if (q_band == 0u) { acc0 = acc0 + dt_add; }
       else if (q_band == 1u) { acc1 = acc1 + dt_add; }
       else if (q_band == 2u) { acc2 = acc2 + dt_add; }
@@ -3355,6 +3501,8 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(13) var<storage, read_write> d_dec_buf: array<i32>;          // [B * H]
 @group(0) @binding(14) var<storage, read_write> d_enc_buf: array<i32>;          // [B * H]
 
+@group(0) @binding(52) var<storage, read> bwd_active_stream_ids_ro: array<u32>; // [K_act] active stream indices for Sparse-MoE BPTT!
+
 // Shared SRAM tiles for 16x32 @ 32x16 Backward-DX pure-integer transpose GEMMs (<= 6 KB per pipeline, ZERO atomics!)
 var<workgroup> sh_dx_a: array<i32, 512>;
 var<workgroup> sh_dx_b: array<i32, 512>;
@@ -3368,9 +3516,17 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
   let lx = lid.x;
   let ly = lid.y;
   let b = wid.y * 16u + ly;
-  let h = wid.x * 16u + lx;
-  let has_b = b < uni.batch_size;
-  let has_h = h < uni.hid_dim;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let raw_h_base = wid.x * 16u;
+  let slot_p = raw_h_base / ds;
+  let loc_h = raw_h_base - slot_p * ds;
+  let valid_slot = slot_p < active_p;
+  let real_p = bwd_active_stream_ids_ro[min(slot_p, active_p - 1u)];
+  let h_base = real_p * ds + loc_h;
+  let h = h_base + lx;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_h = valid_slot && (h < uni.hid_dim);
   let tile_d = uni.tile_dim;
   let macro_slots = max(1u, (uni.loop_ctrl >> 12u) & 15u);
   let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
@@ -3379,14 +3535,14 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
     : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
 
-  let q_band = ((wid.x * 16u) / uni.stream_dim) & 3u;
+  let q_band = real_p & 3u;
   let s1 = select(1, -1, (q_band & 1u) == 1u);
   let s2 = select(1, -1, (q_band & 2u) == 2u);
   let s3 = s1 * s2;
 
   let km = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let hq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let hp_col = (wid.x << 3u) + khp;'}
+  ${isG8 ? 'let hq_col = (h_base >> 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let hp_col = (h_base >> 1u) + khp;'}
 
   var sum_wt: i32 = 0;
 
@@ -3419,14 +3575,14 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
 
     let row_m = m_base + km;
     ${isG8 ? `
-    if (row_m < tile_d && hq_col < w_stride) {
+    if (valid_slot && row_m < tile_d && hq_col < w_stride) {
       let pw = w_tile_proj_packed[row_m * w_stride + hq_col];
       sh_dx_b[km * 16u + (khp << 1u)] = sh_g8_lut[(pw >> bsh) & 255u];
       sh_dx_b[km * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[km * 16u + (khp << 1u)] = 0; sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
     }` : `
-    if (row_m < tile_d && hp_col < w_stride) {
+    if (valid_slot && row_m < tile_d && hp_col < w_stride) {
       let pw = w_tile_proj_packed[row_m * w_stride + hp_col];
       sh_dx_b[km * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw))' : 'unpack_lo_i16(pw)'};
       sh_dx_b[km * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw))' : 'unpack_hi_i16(pw)'};
@@ -3463,7 +3619,13 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
 
 @compute @workgroup_size(256)
 fn kernel_bwd_loop_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let h = gid.x;
+  let raw_h = gid.x;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let active_h = active_p * ds;
+  if (raw_h >= active_h) { return; }
+  let slot_p = raw_h / ds;
+  let h = bwd_active_stream_ids_ro[slot_p] * ds + (raw_h - slot_p * ds);
   if (h >= uni.hid_dim) { return; }
 
   let cur_l = uni.loop_ctrl & 15u;
@@ -3498,12 +3660,15 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = bwd_active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let k_col = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
-  let has_b = b < uni.batch_size;
-  let has_k = k_col < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
   let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
@@ -3532,7 +3697,7 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
 
     let row_i = i_base + ki;
     ${isG8 ? `
-    if (row_i < ds && kq_col < w_stride) {
+    if (valid_slot && row_i < ds && kq_col < w_stride) {
       let w_off = p_w_off + row_i * w_stride + kq_col;
       let pw_s = w_loop_packed[w_off]; let pw_c = w_cross_packed[w_off];
       sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
@@ -3543,7 +3708,7 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
       sh_dx_c[ki * 16u + (khp << 1u)] = 0; sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
-    if (row_i < ds && kp_col < w_stride) {
+    if (valid_slot && row_i < ds && kp_col < w_stride) {
       let w_off = p_w_off + row_i * w_stride + kp_col;
       let pw_s = w_loop_packed[w_off]; let pw_c = w_cross_packed[w_off];
       sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
@@ -3582,7 +3747,13 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
 // --- KERNEL 3C_PREP_PREPROJ: Decoder Loop Prep + Race-Free Accumulation of sum_l d_delta[l] ---
 @compute @workgroup_size(256)
 fn kernel_bwd_dec_loop_prep_preproj(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let h = gid.x;
+  let raw_h = gid.x;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let active_h = active_p * ds;
+  if (raw_h >= active_h) { return; }
+  let slot_p = raw_h / ds;
+  let h = bwd_active_stream_ids_ro[slot_p] * ds + (raw_h - slot_p * ds);
   if (h >= uni.hid_dim) { return; }
 
   let cur_l = uni.loop_ctrl & 15u;
@@ -3622,12 +3793,15 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = bwd_active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let k_col = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
-  let has_b = b < uni.batch_size;
-  let has_k = k_col < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
   let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
@@ -3655,14 +3829,14 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
 
     let row_i = i_base + ki;
     ${isG8 ? `
-    if (row_i < ds && kq_col < w_stride) {
+    if (valid_slot && row_i < ds && kq_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kq_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
-    if (row_i < ds && kp_col < w_stride) {
+    if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kp_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_s))' : 'unpack_hi_i16(pw_s)'};
@@ -3698,12 +3872,15 @@ fn kernel_bwd_cross_dx_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = bwd_active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let k_col = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
-  let has_b = b < uni.batch_size;
-  let has_k = k_col < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_k = valid_slot && (k_col < ds);
   let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
@@ -3730,14 +3907,14 @@ fn kernel_bwd_cross_dx_gemm_16x16(
 
     let row_i = i_base + ki;
     ${isG8 ? `
-    if (row_i < ds && kq_col < w_stride) {
+    if (valid_slot && row_i < ds && kq_col < w_stride) {
       let pw_c = w_cross_packed[p_w_off + row_i * w_stride + kq_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_c >> bsh) & 255u];
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_c >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
-    if (row_i < ds && kp_col < w_stride) {
+    if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_c = w_cross_packed[p_w_off + row_i * w_stride + kp_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_c))' : 'unpack_lo_i16(pw_c)'};
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_c))' : 'unpack_hi_i16(pw_c)'};
@@ -3775,24 +3952,26 @@ fn fwht_bwd_pow2_u32(n: u32) -> u32 {
   return 4u;
 }
 
-// --- KERNEL 3C_FWHT_BWD: Exact Self-Adjoint P-Point FWHT Adjoint + Exact Spectral Pre-Mix Inversion (0 floats, 4 storage buffers!) ---
+// --- KERNEL 3C_FWHT_BWD: Exact Self-Adjoint P-Point FWHT Adjoint + Exact Spectral Pre-Mix Inversion (0 floats, 5 storage buffers!) ---
 @compute @workgroup_size(128, 1, 1)
 fn kernel_bwd_fwht_stream_mix(
   @builtin(local_invocation_id) lid: vec3<u32>,
   @builtin(workgroup_id) wid: vec3<u32>
 ) {
   let tid = lid.x;
-  let p_pow = fwht_bwd_pow2_u32(uni.num_streams);
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let p_pow = fwht_bwd_pow2_u32(active_p);
   let lanes_per_wg = 128u / p_pow;
   let lane = tid / p_pow;
-  let p = tid - lane * p_pow;
+  let p_slot = tid - lane * p_pow;
+  let real_p = bwd_active_stream_ids_ro[min(p_slot, active_p - 1u)];
   let ds = uni.stream_dim;
   let i = wid.x * lanes_per_wg + lane;
-  let has_i = i < ds;
+  let has_i = (i < ds) && (p_slot < active_p);
   let cur_l = uni.loop_ctrl & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
   let out_slot_base = (cur_l + 1u) * stride_bh;
-  let w_idx = p * ds + i;
+  let w_idx = real_p * ds + i;
   let w_f = select(0, clamp(w_fwht_bwd_ro[w_idx], -42, 42), has_i);
   let inv_den = 256 + w_f; // strictly in [214, 298], never zero!
   let div_fwht = i32(p_pow << 8u);
@@ -3804,23 +3983,23 @@ fn kernel_bwd_fwht_stream_mix(
   for (var db: u32 = 0u; db < 16u; db = db + 1u) {
     let b = b_start + db;
     let valid_bi = (b < uni.batch_size) && has_i;
-    let bh_off = b * uni.hid_dim + p * ds + i;
+    let bh_off = b * uni.hid_dim + real_p * ds + i;
     let dy_orig = select(0, d_prev_buf[bh_off], valid_bi);
     let y_post = select(0, dec_state_all[out_slot_base + bh_off], valid_bi);
     sh_bwd_fwht_d[tid] = dy_orig;
     sh_bwd_fwht_y[tid] = y_post;
     workgroupBarrier();
 
-    // Joint Forward FWHT on dy and post-mix y
+    // Joint Forward FWHT on dy and post-mix y across active streams
     var step_h: u32 = 1u;
     loop {
       if (step_h >= p_pow) { break; }
-      let partner_tid = lane * p_pow + (p ^ step_h);
+      let partner_tid = lane * p_pow + (p_slot ^ step_h);
       let da = sh_bwd_fwht_d[tid];
       let dbv = sh_bwd_fwht_d[partner_tid];
       let ya = sh_bwd_fwht_y[tid];
       let yb = sh_bwd_fwht_y[partner_tid];
-      let is_lo = (p & step_h) == 0u;
+      let is_lo = (p_slot & step_h) == 0u;
       let dn = select(dbv - da, da + dbv, is_lo);
       let yn = select(yb - ya, ya + yb, is_lo);
       workgroupBarrier();
@@ -3845,10 +4024,10 @@ fn kernel_bwd_fwht_stream_mix(
     step_h = 1u;
     loop {
       if (step_h >= p_pow) { break; }
-      let partner_tid = lane * p_pow + (p ^ step_h);
+      let partner_tid = lane * p_pow + (p_slot ^ step_h);
       let da = sh_bwd_fwht_d[tid];
       let dbv = sh_bwd_fwht_d[partner_tid];
-      let dn = select(dbv - da, da + dbv, (p & step_h) == 0u);
+      let dn = select(dbv - da, da + dbv, (p_slot & step_h) == 0u);
       workgroupBarrier();
       sh_bwd_fwht_d[tid] = dn;
       workgroupBarrier();
@@ -3875,12 +4054,15 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
 ) {
   let lx = lid.x;
   let ly = lid.y;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let valid_slot = slot_z < active_p;
+  let p = bwd_active_stream_ids_ro[min(slot_z, active_p - 1u)];
   let ds = uni.stream_dim;
   let k_col = wid.x * 16u + lx;
   let b = wid.y * 16u + ly;
-  let has_b = b < uni.batch_size;
-  let has_k = k_col < ds;
+  let has_b = valid_slot && (b < uni.batch_size);
+  let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
   let w_stride = ds >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ds + 31u) / 32u;
@@ -3908,14 +4090,14 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
 
     let row_i = i_base + ki;
     ${isG8 ? `
-    if (row_i < ds && kq_col < w_stride) {
+    if (valid_slot && row_i < ds && kq_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kq_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = sh_g8_lut[(pw_s >> bsh) & 255u];
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
-    if (row_i < ds && kp_col < w_stride) {
+    if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kp_col];
       sh_dx_b[ki * 16u + (khp << 1u)] = ${isG16 ? 'decode_g16_sram(unpack_lo_i16(pw_s))' : 'unpack_lo_i16(pw_s)'};
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = ${isG16 ? 'decode_g16_sram(unpack_hi_i16(pw_s))' : 'unpack_hi_i16(pw_s)'};
@@ -3944,7 +4126,13 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
 
 @compute @workgroup_size(256)
 fn kernel_bwd_proj_in_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let h = gid.x;
+  let raw_h = gid.x;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let active_h = active_p * ds;
+  if (raw_h >= active_h) { return; }
+  let slot_p = raw_h / ds;
+  let h = bwd_active_stream_ids_ro[slot_p] * ds + (raw_h - slot_p * ds);
   if (h >= uni.hid_dim) { return; }
 
   var b_acc: i32 = 0;
@@ -3981,7 +4169,9 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
   let d_in = tile_d + 64u;
   let w_tile = tile_d >> ${isG8 ? '2u' : '1u'};
   let w_d = d_in >> ${isG8 ? '2u' : '1u'};
-  let num_tiles = (uni.hid_dim + 31u) / 32u;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let tiles_per_stream = max(1u, uni.stream_dim / 32u);
+  let num_tiles = active_p * tiles_per_stream;
   let b_h_base = b * uni.hid_dim;
 
   let tid = ly * 16u + lx;
@@ -3994,7 +4184,10 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
   var sum_wt: i32 = 0;
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
-    let h_base = t * 32u;
+    let slot_p = t / tiles_per_stream;
+    let loc_t = t - slot_p * tiles_per_stream;
+    let real_p = bwd_active_stream_ids_ro[slot_p];
+    let h_base = real_p * uni.stream_dim + loc_t * 32u;
     let h0 = h_base + (lx << 1u);
     if (has_b && (h0 + 1u) < uni.hid_dim) {
       sh_dx_a[ly * 32u + (lx << 1u)] = d_delta_buf[b_h_base + h0];
@@ -4054,16 +4247,28 @@ fn kernel_bwd_rect_dw_16x16(
   let rows = select(uni.hid_dim, uni.tile_dim, rect_kind == 0u);
   let cols = select(uni.tile_dim + 64u, uni.hid_dim, rect_kind == 0u);
   let div_scale = select(8, 16, rect_kind == 0u);
-  // Every 16-column tile of W_tile_proj lies strictly inside one stream_dim multiple (16 | 256, 16 | 640), so q_band is uniform across wid.x!
-  let q_band = ((wid.x * 16u) / uni.stream_dim) & 3u;
+  let ds = uni.stream_dim;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  let raw_x_base = wid.x * 16u;
+  let raw_y_base = wid.y * 16u;
+  let slot_x = raw_x_base / ds;
+  let loc_x = raw_x_base - slot_x * ds;
+  let real_px = bwd_active_stream_ids_ro[min(slot_x, active_p - 1u)];
+  let slot_y = raw_y_base / ds;
+  let loc_y = raw_y_base - slot_y * ds;
+  let real_py = bwd_active_stream_ids_ro[min(slot_y, active_p - 1u)];
+
+  let q_band = real_px & 3u;
   let s1 = select(1, -1, (q_band & 1u) == 1u);
   let s2 = select(1, -1, (q_band & 2u) == 2u);
   let s3 = s1 * s2;
 
-  let row_base = wid.y * 16u;
+  let row_base = select(real_py * ds + loc_y, raw_y_base, rect_kind == 0u);
+  let col_base = select(raw_x_base, real_px * ds + loc_x, rect_kind == 0u);
+  let valid_stream = select(slot_y < active_p, slot_x < active_p, rect_kind == 0u);
   let row = row_base + ly;
   let row_load = row_base + lx;
-  let col = wid.x * 16u + lx;
+  let col = col_base + lx;
   var acc: i32 = 0;
 
   var b0: u32 = 0u;
@@ -4072,7 +4277,7 @@ fn kernel_bwd_rect_dw_16x16(
     // Coalesced 4-byte-stride load along row_load = row_base + lx! sh_tile_dy[ly_b * 16 + lx_r]
     let b_dy = b0 + ly;
     var dy_loaded: i32 = 0;
-    if (b_dy < uni.batch_size && row_load < rows) {
+    if (valid_stream && b_dy < uni.batch_size && row_load < rows) {
       if (macro_slots == 1u) {
         dy_loaded = rect_dy[b_dy * rows + row_load];
       } else {
@@ -4087,7 +4292,7 @@ fn kernel_bwd_rect_dw_16x16(
     sh_tile_dy[ly * 16u + lx] = dy_loaded;
 
     // Coalesced load sh_tile_x[ly_b * 16 + lx_c] = rect_x[(b0 + ly) * cols + col]
-    sh_tile_x[ly * 16u + lx] = select(0, rect_x[b_dy * cols + col], b_dy < uni.batch_size && col < cols);
+    sh_tile_x[ly * 16u + lx] = select(0, rect_x[b_dy * cols + col], valid_stream && b_dy < uni.batch_size && col < cols);
     workgroupBarrier();
 
     for (var kb: u32 = 0u; kb < 16u; kb = kb + 1u) {
@@ -4098,7 +4303,7 @@ fn kernel_bwd_rect_dw_16x16(
   }
 
   let g_delta = acc / div_scale;
-  if (row < rows && col < cols && g_delta != 0) {
+  if (valid_stream && row < rows && col < cols && g_delta != 0) {
     let g_idx = row * cols + col;
     grad_rect_w[g_idx] = grad_rect_w[g_idx] + g_delta;
   }
@@ -4116,7 +4321,10 @@ fn kernel_bwd_stream_dw_16x16(
   let lx = lid.x;
   let ly = lid.y;
   let ds = uni.stream_dim;
-  let p = wid.z;
+  let slot_z = wid.z;
+  let active_p = arrayLength(&bwd_active_stream_ids_ro);
+  if (slot_z >= active_p) { return; }
+  let p = bwd_active_stream_ids_ro[slot_z];
   if (p >= uni.num_streams) { return; }
 
   let row_base = wid.y * 32u;
@@ -4628,7 +4836,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         preprojectCrossEnc = false,
         numUntiedLoopStages = 1,
         enableCrossStreamFwht = false,
-        enableGlobalSentenceHorizon = false
+        enableGlobalSentenceHorizon = false,
+        activeStreamsPerStep = 0
     } = {}) {
         this.device = device;
         this.outputMacroSlots = (outputMacroSlots | 0) >= 4 ? 4 : 1;
@@ -4660,6 +4869,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.numStreams = Math.max(4, parallelStreams | 0);
         this.streamDim = Math.max(64, Math.min(640, Math.ceil((streamDim | 0) / 32) * 32));
         this.hidDim = this.numStreams * this.streamDim;
+        const reqActiveP = activeStreamsPerStep | 0;
+        this.activeStreamsPerStep = (reqActiveP > 0 && reqActiveP < this.numStreams)
+            ? Math.max(4, Math.min(this.numStreams, reqActiveP))
+            : this.numStreams;
+        this.isSparseStreamMoE = this.activeStreamsPerStep < this.numStreams;
         this.initialHidDim = this.hidDim;
         this.maxSproutedHidDim = this.hidDim;
 
@@ -5278,7 +5492,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             this._gpuArena.tieBilingualCodebook === this.effectiveTieCodebook &&
             this._gpuArena.preprojectCrossEnc === this.preprojectCrossEnc &&
             this._gpuArena.numUntiedLoopStages === this.numUntiedLoopStages &&
-            this._gpuArena.enableCrossStreamFwht === this.enableCrossStreamFwht
+            this._gpuArena.enableCrossStreamFwht === this.enableCrossStreamFwht &&
+            this._gpuArena.activeStreamsPerStep === this.activeStreamsPerStep
         ) {
             return this._gpuArena;
         }
@@ -5292,6 +5507,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
         const pipeSeamRoute = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_intercoder_seam_route' } });
         const pipeAssembleCtx = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_assemble_ctx' } });
+        const pipeRouteTopkStreams = this.isSparseStreamMoE
+            ? dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_route_topk_streams' } })
+            : null;
         const pipeProjInGemm = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_proj_in_gemm_16x16' } });
         const pipeEncLoop = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_enc_loop_gemm_16x16' } });
         const pipeDecLoop = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_dec_loop_gemm_16x16' } });
@@ -5349,7 +5567,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const S_RW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
         const S_DST = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
 
-        const computeBatchCap = 1024;
+        const defaultBatchCap = H > 40960 ? 256 : 1024;
+        const computeBatchCap = Math.max(64, Math.min(1024, defaultBatchCap));
         const uniBuf = mk(1088, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         const srcWinIdsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);  // [B * 16] packed descriptors!
         const seamWeightsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);// [B * 16] GPU Inter-Coder Seam routing weights!
@@ -5643,6 +5862,17 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         dev.queue.writeBuffer(draftCurrIdsBuf, 0, new Int32Array(computeBatchCap).fill(-1));
         dev.queue.writeBuffer(goldSeamSlotsBuf, 0, new Int32Array(computeBatchCap).fill(-1));
 
+        const activeP = this.activeStreamsPerStep;
+        const activeIdsBytes = Math.max(4, activeP * 4);
+        totalMetalBytes += activeIdsBytes;
+        const activeStreamIdsBuf = dev.createBuffer({ size: activeIdsBytes, usage: S_RW });
+        allBufs.push(activeStreamIdsBuf);
+        const streamUsageBuf = mk(P * 4, S_RW);
+        const initActiveIds = new Uint32Array(activeP);
+        for (let s = 0; s < activeP; s++) initActiveIds[s] = s;
+        dev.queue.writeBuffer(activeStreamIdsBuf, 0, initActiveIds);
+        dev.queue.writeBuffer(streamUsageBuf, 0, new Uint32Array(P));
+
         const alphaInit = new Int32Array(16 + PHI_PLUS_SUB252.length);
         alphaInit[0] = 0;
         alphaInit[1] = 0;
@@ -5667,6 +5897,15 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 27, resource: { buffer: seamWeightsBuf } }
             ]
         });
+        const bgRouteTopkStreams = this.isSparseStreamMoE ? dev.createBindGroup({
+            layout: pipeRouteTopkStreams.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: uniBuf } },
+                { binding: 4, resource: { buffer: encStatesBuf } },
+                { binding: 33, resource: { buffer: activeStreamIdsBuf } },
+                { binding: 34, resource: { buffer: streamUsageBuf } }
+            ]
+        }) : null;
         const bgEncAssemble = dev.createBindGroup({
             layout: pipeAssembleCtx.getBindGroupLayout(0),
             entries: [
@@ -5685,7 +5924,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 2, resource: { buffer: wEncInBuf } },
                 { binding: 3, resource: { buffer: bEncInBuf } },
                 { binding: 4, resource: { buffer: encStatesBuf } },
-                { binding: 20, resource: { buffer: encCtxBuf } }
+                { binding: 20, resource: { buffer: encCtxBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgEncStage1 = dev.createBindGroup({
@@ -5695,7 +5935,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 4, resource: { buffer: encStatesBuf } },
                 { binding: 5, resource: { buffer: wEncStage1Buf } },
                 { binding: 6, resource: { buffer: bEncStage1Buf } },
-                { binding: 21, resource: { buffer: loopConvBuf } }
+                { binding: 21, resource: { buffer: loopConvBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgEncLoops = [];
@@ -5707,7 +5948,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     { binding: 4, resource: { buffer: encStatesBuf } },
                     { binding: 5, resource: { buffer: wEncLoopBufs[k] } },
                     { binding: 6, resource: { buffer: bEncLoopBufs[k] } },
-                    { binding: 21, resource: { buffer: loopConvBuf } }
+                    { binding: 21, resource: { buffer: loopConvBuf } },
+                    { binding: 32, resource: { buffer: activeStreamIdsBuf } }
                 ]
             }));
         }
@@ -5730,7 +5972,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 2, resource: { buffer: wDecInBuf } },
                 { binding: 3, resource: { buffer: bDecInBuf } },
                 { binding: 4, resource: { buffer: decStatesBuf } },
-                { binding: 20, resource: { buffer: decCtxBuf } }
+                { binding: 20, resource: { buffer: decCtxBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgDecStage1 = this.preprojectCrossEnc ? null : dev.createBindGroup({
@@ -5742,7 +5985,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 6, resource: { buffer: bDecStage1Buf } },
                 { binding: 7, resource: { buffer: wCrossStage1Buf } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
-                { binding: 21, resource: { buffer: loopConvBuf } }
+                { binding: 21, resource: { buffer: loopConvBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgDecLoops = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => dev.createBindGroup({
@@ -5754,7 +5998,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 6, resource: { buffer: bDecLoopBufs[k] } },
                 { binding: 7, resource: { buffer: wCrossLoopBufs[k] } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
-                { binding: 21, resource: { buffer: loopConvBuf } }
+                { binding: 21, resource: { buffer: loopConvBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         }));
         const bgDecLoop = bgDecLoops ? bgDecLoops[0] : null;
@@ -5764,7 +6009,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 7, resource: { buffer: wCrossLoopBuf } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
-                { binding: 29, resource: { buffer: crossProjBuf } }
+                { binding: 29, resource: { buffer: crossProjBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         }) : null;
         const bgDecStage1Preproj = this.preprojectCrossEnc ? dev.createBindGroup({
@@ -5776,7 +6022,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 6, resource: { buffer: bDecStage1Buf } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
                 { binding: 21, resource: { buffer: loopConvBuf } },
-                { binding: 30, resource: { buffer: crossProjBuf } }
+                { binding: 30, resource: { buffer: crossProjBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         }) : null;
         const bgDecLoopPreprojs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => dev.createBindGroup({
@@ -5788,7 +6035,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 6, resource: { buffer: bDecLoopBufs[k] } },
                 { binding: 8, resource: { buffer: encStatesBuf } },
                 { binding: 21, resource: { buffer: loopConvBuf } },
-                { binding: 30, resource: { buffer: crossProjBuf } }
+                { binding: 30, resource: { buffer: crossProjBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         })) : null;
         const bgDecLoopPreproj = bgDecLoopPreprojs ? bgDecLoopPreprojs[0] : null;
@@ -5800,7 +6048,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 8, resource: { buffer: encStatesBuf } },
                 { binding: 9, resource: { buffer: wTileProjBuf } },
                 { binding: 10, resource: { buffer: bTileProjBuf } },
-                { binding: 11, resource: { buffer: zHatTilesBuf } }
+                { binding: 11, resource: { buffer: zHatTilesBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgTileNorm = dev.createBindGroup({
@@ -5872,7 +6121,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 11, resource: { buffer: wTileProjBuf } },
                 { binding: 12, resource: { buffer: dDeltaBuf } },
                 { binding: 13, resource: { buffer: dDecBufA } },
-                { binding: 14, resource: { buffer: dEncBufA } }
+                { binding: 14, resource: { buffer: dEncBufA } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
 
@@ -5882,7 +6132,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 38, resource: { buffer: dyBuf } },
                 { binding: 39, resource: { buffer: xBuf } },
-                { binding: 40, resource: { buffer: gradWBuf } }
+                { binding: 40, resource: { buffer: gradWBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdTileProjDw = mkRectDwBG(dZHatBuf, dDeltaBuf, gradWTileProjBuf);
@@ -5896,7 +6147,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 4, resource: { buffer: gradB } },
                 { binding: 9, resource: { buffer: statesBuf } },
                 { binding: 12, resource: { buffer: dDeltaBuf } },
-                { binding: 13, resource: { buffer: dIn } }
+                { binding: 13, resource: { buffer: dIn } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecLoopPrepAs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdLoopPrepBG(dDecBufA, decStatesBuf, gradBDecLoopBufs[k]));
@@ -5913,7 +6165,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 9, resource: { buffer: decStatesBuf } },
                 { binding: 12, resource: { buffer: dDeltaBuf } },
                 { binding: 13, resource: { buffer: dIn } },
-                { binding: 48, resource: { buffer: dCrossSumBuf } }
+                { binding: 48, resource: { buffer: dCrossSumBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecLoopPrepPreprojAs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecLoopPrepPreprojBG(dDecBufA, gradBDecLoopBufs[k])) : null;
@@ -5938,7 +6191,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 14, resource: { buffer: dEncBufA } },
                 { binding: 15, resource: { buffer: wSelf } },
                 { binding: 16, resource: { buffer: wCross } },
-                { binding: 17, resource: { buffer: dOut } }
+                { binding: 17, resource: { buffer: dOut } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecLoopDxAtoBs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdDecDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k], wCrossLoopBufs[k]));
@@ -5956,7 +6210,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 13, resource: { buffer: dIn } },
                 { binding: 14, resource: { buffer: dEncBufA } },
                 { binding: 15, resource: { buffer: wSelf } },
-                { binding: 17, resource: { buffer: dOut } }
+                { binding: 17, resource: { buffer: dOut } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecLoopSelfDxAtoBs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecSelfDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k])) : null;
@@ -5971,7 +6226,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 14, resource: { buffer: dEncBufA } },
                 { binding: 16, resource: { buffer: wCrossLoopBuf } },
-                { binding: 49, resource: { buffer: dCrossSumBuf } }
+                { binding: 49, resource: { buffer: dCrossSumBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         }) : null;
 
@@ -5982,7 +6238,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 12, resource: { buffer: dDeltaBuf } },
                 { binding: 14, resource: { buffer: dIn } },
                 { binding: 15, resource: { buffer: wSelf } },
-                { binding: 17, resource: { buffer: dOut } }
+                { binding: 17, resource: { buffer: dOut } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdEncLoopDxAtoBs = Array.from({ length: KLoop }, (_, k) => mkBwdEncDxBG(dEncBufA, dEncBufB, wEncLoopBufs[k]));
@@ -6000,7 +6257,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 10, resource: { buffer: encTopBuf } },
                 { binding: 12, resource: { buffer: deltaBuf } },
                 { binding: 41, resource: { buffer: gradW1 } },
-                { binding: 42, resource: { buffer: gradW2 } }
+                { binding: 42, resource: { buffer: gradW2 } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecLoopDws = Array.from({ length: KLoop }, (_, k) => mkStreamDwBG(decStatesBuf, encStatesBuf, gradWDecLoopBufs[k], this.preprojectCrossEnc ? dummyStreamRwBuf : gradWCrossLoopBufs[k]));
@@ -6020,7 +6278,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 4, resource: { buffer: gradBBuf } },
                 { binding: 9, resource: { buffer: stateZeroBuf } },
                 { binding: 12, resource: { buffer: dDeltaBuf } },
-                { binding: 17, resource: { buffer: dZeroBuf } }
+                { binding: 17, resource: { buffer: dZeroBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecInPrepA = mkBwdProjInPrepBG(dDecBufA, decStatesBuf, gradBDecInBuf);
@@ -6034,7 +6293,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 12, resource: { buffer: dDeltaBuf } },
                 { binding: 28, resource: { buffer: wInBuf } },
-                { binding: 29, resource: { buffer: dCtxCodeBuf } }
+                { binding: 29, resource: { buffer: dCtxCodeBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdDecInDxGemm = mkBwdProjDxGemmBG(wDecInBuf);
@@ -6080,7 +6340,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             entries: [
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 4, resource: { buffer: encStatesBuf } },
-                { binding: 31, resource: { buffer: wFwhtEncBuf } }
+                { binding: 31, resource: { buffer: wFwhtEncBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         }) : null;
         const bgFwhtDec = this.enableCrossStreamFwht ? dev.createBindGroup({
@@ -6088,7 +6349,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             entries: [
                 { binding: 0, resource: { buffer: uniBuf } },
                 { binding: 4, resource: { buffer: decStatesBuf } },
-                { binding: 31, resource: { buffer: wFwhtDecBuf } }
+                { binding: 31, resource: { buffer: wFwhtDecBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
             ]
         }) : null;
         const mkBwdFwhtBG = (stateBuf, errBuf, wBuf, gradBuf) => dev.createBindGroup({
@@ -6098,7 +6360,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 9, resource: { buffer: stateBuf } },
                 { binding: 17, resource: { buffer: errBuf } },
                 { binding: 50, resource: { buffer: wBuf } },
-                { binding: 51, resource: { buffer: gradBuf } }
+                { binding: 51, resource: { buffer: gradBuf } },
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
             ]
         });
         const bgBwdFwhtEncA = this.enableCrossStreamFwht ? mkBwdFwhtBG(encStatesBuf, dEncBufA, wFwhtEncBuf, gradWFwhtEncBuf) : null;
@@ -6214,6 +6477,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             preprojectCrossEnc: this.preprojectCrossEnc,
             numUntiedLoopStages: this.numUntiedLoopStages,
             enableCrossStreamFwht: this.enableCrossStreamFwht,
+            activeStreamsPerStep: this.activeStreamsPerStep,
+            isSparseStreamMoE: this.isSparseStreamMoE,
             srcCodePackedBytes,
             codePackedBytes,
             totalCkptBytes,
@@ -6221,7 +6486,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             totalMetalBytes,
             totalArenaBytes: totalMetalBytes,
             totalMetalMB: +(totalMetalBytes / (1024 * 1024)).toFixed(2),
-            pipeSeamRoute, pipeAssembleCtx, pipeProjInGemm, pipeEncLoop, pipeDecLoop,
+            pipeSeamRoute, pipeAssembleCtx, pipeRouteTopkStreams, pipeProjInGemm, pipeEncLoop, pipeDecLoop,
             pipePreprojCross, pipeDecLoopPreproj, pipeFwhtStreamMix,
             pipeTileProj, pipeTileNorm, pipeReadout,
             pipeRivals, pipeSelectTopkDecode, pipeBwdCodebook, pipeBwdTileProjDx,
@@ -6230,7 +6495,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pipeBwdEncLoopDx, pipeBwdProjInPrep, pipeBwdProjInDx,
             pipeBwdRectDw, pipeBwdStreamDw, pipeBwdInputCodebook, pipeBwdSeam,
             pipeStepWeights, pipeStepBiases,
-            bgSeamRoute, bgEncAssemble, bgEncProjGemm, bgEncStage1, bgEncLoop, bgEncLoops,
+            bgSeamRoute, bgRouteTopkStreams, bgEncAssemble, bgEncProjGemm, bgEncStage1, bgEncLoop, bgEncLoops,
             bgDecAssemble, bgDecProjGemm, bgDecStage1, bgDecLoop, bgDecLoops,
             bgPreprojCross, bgDecStage1Preproj, bgDecLoopPreproj, bgDecLoopPreprojs,
             bgFwhtEnc, bgFwhtDec, bgBwdFwhtEncA, bgBwdFwhtEncB, bgBwdFwhtDecA, bgBwdFwhtDecB,
@@ -6249,7 +6514,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             bgBwdEncInPrepA, bgBwdEncInPrepB, bgBwdEncInDxGemm, bgBwdEncInputCodebook,
             bgBwdSeam,
             stepWeightJobs, stepBiasJobs,
-            uniBuf, srcWinIdsBuf, seamWeightsBuf, goldSeamSlotsBuf,
+            uniBuf, srcWinIdsBuf, seamWeightsBuf, goldSeamSlotsBuf, activeStreamIdsBuf, streamUsageBuf,
             encMetaBuf, decWinIdsBuf, decMetaBuf, encCtxBuf, decCtxBuf, dCtxCodeBuf,
             loopConvBuf, loopConvReadBuf,
             tgtIdsBuf, smtRivalsBuf, stepSyntaxStateBuf, vocabSyntaxBuf,
@@ -6638,7 +6903,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 preprojectCrossEnc: this.preprojectCrossEnc,
                 numUntiedLoopStages: this.numUntiedLoopStages,
                 enableCrossStreamFwht: this.enableCrossStreamFwht,
-                enableGlobalSentenceHorizon: this.enableGlobalSentenceHorizon
+                enableGlobalSentenceHorizon: this.enableGlobalSentenceHorizon,
+                activeStreamsPerStep: this.activeStreamsPerStep,
+                isSparseStreamMoE: this.isSparseStreamMoE
             },
             ghilDiffusedGenomes: {
                 precedenceGenome: syn.precedenceGenome,
@@ -6848,28 +7115,37 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
     async _runForwardEncDecGPU(B, {
         encLoops = this.encLoops,
         decLoops = this.decLoops,
-        useExactHalting = true
+        useExactHalting = true,
+        useMoeLoadBalance = false
     } = {}) {
         const arena = this._gpuArena;
         const dev = this.device;
         const H = this.hidDim;
         const M = this.tileCodeDim;
         const P = this.numStreams;
+        const activeP = this.activeStreamsPerStep;
         const Ds = this.streamDim;
         const tilesB = Math.max(1, Math.ceil(B / 16));
         const tilesH = Math.max(1, Math.ceil(H / 16));
         const tilesDs = Math.max(1, Math.ceil(Ds / 16));
+        const tilesActiveH = activeP * tilesDs;
         const tilesM = Math.max(1, Math.ceil(M / 16));
-        const fwhtP = P >= 128 ? 128 : P >= 64 ? 64 : P >= 32 ? 32 : P >= 16 ? 16 : P >= 8 ? 8 : 4;
+        const fwhtP = activeP >= 128 ? 128 : activeP >= 64 ? 64 : activeP >= 32 ? 32 : activeP >= 16 ? 16 : activeP >= 8 ? 8 : 4;
         const fwhtWgX = Math.max(1, Math.ceil(Ds / Math.floor(128 / fwhtP)));
         const maxEncL = Math.max(2, Math.min(this.maxDynamicLoops, encLoops | 0));
         const maxDecL = Math.max(2, Math.min(this.maxDynamicLoops, decLoops | 0));
         const zeroConv16 = new Uint32Array(16);
         dev.queue.writeBuffer(arena.loopConvBuf, 0, zeroConv16);
 
-        // 0. Unblinded 16-Slot GPU Inter-Coder Alignment & GHIL Precedence Seam + 1. Encoder Assembly & 16x16 GEMM Input Projection
+        // 0. Unblinded 16-Slot GPU Inter-Coder Alignment & GHIL Precedence Seam + 1. Encoder Assembly & 16x16 GEMM Input Projection (+ MoE Top-K Router!)
         {
-            const uni0 = this._buildUniformWords(B, { curLoop: 0, encLoops: maxEncL, decLoops: maxDecL, isDecSide: false });
+            const uni0 = this._buildUniformWords(B, {
+                curLoop: 0,
+                encLoops: maxEncL,
+                decLoops: maxDecL,
+                isDecSide: false,
+                recordTelemetry: Boolean(useMoeLoadBalance)
+            });
             dev.queue.writeBuffer(arena.uniBuf, 0, uni0);
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
@@ -6884,6 +7160,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pass.setPipeline(arena.pipeProjInGemm);
             pass.setBindGroup(0, arena.bgEncProjGemm);
             pass.dispatchWorkgroups(tilesH, tilesB, 1);
+
+            if (this.isSparseStreamMoE) {
+                pass.setPipeline(arena.pipeRouteTopkStreams);
+                pass.setBindGroup(0, arena.bgRouteTopkStreams);
+                pass.dispatchWorkgroups(1, 1, 1);
+            }
             pass.end();
             dev.queue.submit([enc.finish()]);
         }
@@ -6898,7 +7180,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const pass = enc.beginComputePass();
             pass.setPipeline(arena.pipeEncLoop);
             pass.setBindGroup(0, l === 0 ? arena.bgEncStage1 : arena.bgEncLoops[Math.min(l - 1, KLoop - 1)]);
-            pass.dispatchWorkgroups(tilesDs, tilesB, P);
+            pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
             if (this.enableCrossStreamFwht) {
                 pass.setPipeline(arena.pipeFwhtStreamMix);
                 pass.setBindGroup(0, arena.bgFwhtEnc);
@@ -6936,12 +7218,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
             pass.setPipeline(arena.pipeProjInGemm);
             pass.setBindGroup(0, arena.bgDecProjGemm);
-            pass.dispatchWorkgroups(tilesH, tilesB, 1);
+            pass.dispatchWorkgroups(tilesActiveH, tilesB, 1);
 
             if (this.preprojectCrossEnc) {
                 pass.setPipeline(arena.pipePreprojCross);
                 pass.setBindGroup(0, arena.bgPreprojCross);
-                pass.dispatchWorkgroups(tilesDs, tilesB, P);
+                pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
             }
             pass.end();
             dev.queue.submit([enc.finish()]);
@@ -6962,7 +7244,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 pass.setPipeline(arena.pipeDecLoop);
                 pass.setBindGroup(0, l === 0 ? arena.bgDecStage1 : arena.bgDecLoops[decStageIdx]);
             }
-            pass.dispatchWorkgroups(tilesDs, tilesB, P);
+            pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
             if (this.enableCrossStreamFwht) {
                 pass.setPipeline(arena.pipeFwhtStreamMix);
                 pass.setBindGroup(0, arena.bgFwhtDec);
@@ -7078,6 +7360,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const H = this.hidDim;
         const M = this.tileCodeDim;
         const P = this.numStreams;
+        const activeP = this.activeStreamsPerStep;
         const Ds = this.streamDim;
         const CtxD = M + this.metaDim; // 704
         const tilesB = Math.max(1, Math.ceil(B / 16));
@@ -7086,8 +7369,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const tilesCtx = Math.max(1, Math.ceil(CtxD / 16));  // 44
         const tilesDs = Math.max(1, Math.ceil(Ds / 16));     // 40
         const tilesDs32 = Math.max(1, Math.ceil(Ds / 32));   // 20 (32x32 2x2-blocked stream DW!)
-        const groupsH256 = Math.max(1, Math.ceil(H / 256));
-        const fwhtP = P >= 128 ? 128 : P >= 64 ? 64 : P >= 32 ? 32 : P >= 16 ? 16 : P >= 8 ? 8 : 4;
+        const tilesActiveH = activeP * tilesDs;
+        const groupsActiveH256 = Math.max(1, Math.ceil((activeP * Ds) / 256));
+        const fwhtP = activeP >= 128 ? 128 : activeP >= 64 ? 64 : activeP >= 32 ? 32 : activeP >= 16 ? 16 : activeP >= 8 ? 8 : 4;
         const fwhtWgX = Math.max(1, Math.ceil(Ds / Math.floor(128 / fwhtP)));
         const macroSlots = this.outputMacroSlots;
         const BOut = B * macroSlots;
@@ -7118,11 +7402,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
             pass.setPipeline(arena.pipeBwdTileProjDx);
             pass.setBindGroup(0, arena.bgBwdTileProjDx);
-            pass.dispatchWorkgroups(tilesH, tilesB, 1);
+            pass.dispatchWorkgroups(tilesActiveH, tilesB, 1);
 
             pass.setPipeline(arena.pipeBwdRectDw);
             pass.setBindGroup(0, arena.bgBwdTileProjDw);
-            pass.dispatchWorkgroups(tilesH, tilesM, 1);
+            pass.dispatchWorkgroups(tilesActiveH, tilesM, 1);
             pass.end();
             dev.queue.submit([enc.finish()]);
         } else {
@@ -7166,16 +7450,16 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const pass2 = enc2.beginComputePass();
             pass2.setPipeline(arena.pipeBwdTileProjDx);
             pass2.setBindGroup(0, arena.bgBwdTileProjDx);
-            pass2.dispatchWorkgroups(tilesH, tilesB, 1);
+            pass2.dispatchWorkgroups(tilesActiveH, tilesB, 1);
 
             pass2.setPipeline(arena.pipeBwdRectDw);
             pass2.setBindGroup(0, arena.bgBwdTileProjDw);
-            pass2.dispatchWorkgroups(tilesH, tilesM, 1);
+            pass2.dispatchWorkgroups(tilesActiveH, tilesM, 1);
             pass2.end();
             dev.queue.submit([enc2.finish()]);
         }
 
-        // 2. Unroll 32-Stream Decoder Backward (1-Matrix Self-Only + 1-Shot Cross BPTT when preprojectCrossEnc is enabled!)
+        // 2. Unroll Decoder Backward (1-Matrix Self-Only + 1-Shot Cross BPTT when preprojectCrossEnc is enabled!)
         const KLoop = this.numUntiedLoopStages;
         let decErrInA = true;
         for (let l = decLoops - 1; l >= 0; l--) {
@@ -7205,33 +7489,33 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     ? (decErrInA ? arena.bgBwdDecStage1PrepPreprojA : arena.bgBwdDecStage1PrepPreprojB)
                     : (decErrInA ? arena.bgBwdDecLoopPrepPreprojAs[decStageIdx] : arena.bgBwdDecLoopPrepPreprojBs[decStageIdx]);
                 pass.setBindGroup(0, bgDecPrep);
-                pass.dispatchWorkgroups(groupsH256, 1, 1);
+                pass.dispatchWorkgroups(groupsActiveH256, 1, 1);
 
                 pass.setPipeline(arena.pipeBwdDecSelfDx);
                 const bgDecDx = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1SelfDxAtoB : arena.bgBwdDecStage1SelfDxBtoA)
                     : (decErrInA ? arena.bgBwdDecLoopSelfDxAtoBs[decStageIdx] : arena.bgBwdDecLoopSelfDxBtoAs[decStageIdx]);
                 pass.setBindGroup(0, bgDecDx);
-                pass.dispatchWorkgroups(tilesDs, tilesB, P);
+                pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
             } else {
                 pass.setPipeline(arena.pipeBwdLoopPrep);
                 const bgDecPrep = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1PrepA : arena.bgBwdDecStage1PrepB)
                     : (decErrInA ? arena.bgBwdDecLoopPrepAs[decStageIdx] : arena.bgBwdDecLoopPrepBs[decStageIdx]);
                 pass.setBindGroup(0, bgDecPrep);
-                pass.dispatchWorkgroups(groupsH256, 1, 1);
+                pass.dispatchWorkgroups(groupsActiveH256, 1, 1);
 
                 pass.setPipeline(arena.pipeBwdDecLoopDx);
                 const bgDecDx = l === 0
                     ? (decErrInA ? arena.bgBwdDecStage1DxAtoB : arena.bgBwdDecStage1DxBtoA)
                     : (decErrInA ? arena.bgBwdDecLoopDxAtoBs[decStageIdx] : arena.bgBwdDecLoopDxBtoAs[decStageIdx]);
                 pass.setBindGroup(0, bgDecDx);
-                pass.dispatchWorkgroups(tilesDs, tilesB, P);
+                pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
             }
 
             pass.setPipeline(arena.pipeBwdStreamDw);
             pass.setBindGroup(0, l === 0 ? arena.bgBwdDecStage1Dw : arena.bgBwdDecLoopDws[decStageIdx]);
-            pass.dispatchWorkgroups(tilesDs32, tilesDs32, P);
+            pass.dispatchWorkgroups(tilesDs32, tilesDs32, activeP);
             pass.end();
             dev.queue.submit([enc.finish()]);
             decErrInA = !decErrInA;
@@ -7254,11 +7538,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const pass = enc.beginComputePass();
             pass.setPipeline(arena.pipeBwdCrossDx);
             pass.setBindGroup(0, arena.bgBwdCrossOnceDx);
-            pass.dispatchWorkgroups(tilesDs, tilesB, P);
+            pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
 
             pass.setPipeline(arena.pipeBwdStreamDw);
             pass.setBindGroup(0, arena.bgBwdCrossOnceDw);
-            pass.dispatchWorkgroups(tilesDs32, tilesDs32, P);
+            pass.dispatchWorkgroups(tilesDs32, tilesDs32, activeP);
             pass.end();
             dev.queue.submit([enc.finish()]);
         }
@@ -7277,7 +7561,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const pass = enc.beginComputePass();
             pass.setPipeline(arena.pipeBwdProjInPrep);
             pass.setBindGroup(0, decErrInA ? arena.bgBwdDecInPrepA : arena.bgBwdDecInPrepB);
-            pass.dispatchWorkgroups(groupsH256, 1, 1);
+            pass.dispatchWorkgroups(groupsActiveH256, 1, 1);
 
             pass.setPipeline(arena.pipeBwdProjInDx);
             pass.setBindGroup(0, arena.bgBwdDecInDxGemm);
@@ -7285,7 +7569,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
             pass.setPipeline(arena.pipeBwdRectDw);
             pass.setBindGroup(0, arena.bgBwdDecInDw);
-            pass.dispatchWorkgroups(tilesCtx, tilesH, 1);
+            pass.dispatchWorkgroups(tilesCtx, tilesActiveH, 1);
 
             pass.setPipeline(arena.pipeBwdInputCodebook);
             pass.setBindGroup(0, arena.bgBwdDecInputCodebook);
@@ -7294,7 +7578,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.submit([enc.finish()]);
         }
 
-        // 4. Unroll 32-Stream Encoder Backward (Zero-Contention Prep + 16x16 DX GEMM + 32x32 2x2-Blocked Stream DW!)
+        // 4. Unroll Encoder Backward (Zero-Contention Prep + 16x16 DX GEMM + 32x32 2x2-Blocked Stream DW!)
         let encErrInA = true;
         for (let l = encLoops - 1; l >= 0; l--) {
             const encStageIdx = Math.min(Math.max(0, l - 1), KLoop - 1);
@@ -7321,18 +7605,18 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 ? (encErrInA ? arena.bgBwdEncStage1PrepA : arena.bgBwdEncStage1PrepB)
                 : (encErrInA ? arena.bgBwdEncLoopPrepAs[encStageIdx] : arena.bgBwdEncLoopPrepBs[encStageIdx]);
             pass.setBindGroup(0, bgEncPrep);
-            pass.dispatchWorkgroups(groupsH256, 1, 1);
+            pass.dispatchWorkgroups(groupsActiveH256, 1, 1);
 
             pass.setPipeline(arena.pipeBwdEncLoopDx);
             const bgEncDx = l === 0
                 ? (encErrInA ? arena.bgBwdEncStage1DxAtoB : arena.bgBwdEncStage1DxBtoA)
                 : (encErrInA ? arena.bgBwdEncLoopDxAtoBs[encStageIdx] : arena.bgBwdEncLoopDxBtoAs[encStageIdx]);
             pass.setBindGroup(0, bgEncDx);
-            pass.dispatchWorkgroups(tilesDs, tilesB, P);
+            pass.dispatchWorkgroups(tilesDs, tilesB, activeP);
 
             pass.setPipeline(arena.pipeBwdStreamDw);
             pass.setBindGroup(0, l === 0 ? arena.bgBwdEncStage1Dw : arena.bgBwdEncLoopDws[encStageIdx]);
-            pass.dispatchWorkgroups(tilesDs32, tilesDs32, P);
+            pass.dispatchWorkgroups(tilesDs32, tilesDs32, activeP);
             pass.end();
             dev.queue.submit([enc.finish()]);
             encErrInA = !encErrInA;
@@ -7352,7 +7636,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             const pass = enc.beginComputePass();
             pass.setPipeline(arena.pipeBwdProjInPrep);
             pass.setBindGroup(0, encErrInA ? arena.bgBwdEncInPrepA : arena.bgBwdEncInPrepB);
-            pass.dispatchWorkgroups(groupsH256, 1, 1);
+            pass.dispatchWorkgroups(groupsActiveH256, 1, 1);
 
             pass.setPipeline(arena.pipeBwdProjInDx);
             pass.setBindGroup(0, arena.bgBwdEncInDxGemm);
@@ -7360,7 +7644,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
             pass.setPipeline(arena.pipeBwdRectDw);
             pass.setBindGroup(0, arena.bgBwdEncInDw);
-            pass.dispatchWorkgroups(tilesCtx, tilesH, 1);
+            pass.dispatchWorkgroups(tilesCtx, tilesActiveH, 1);
 
             pass.setPipeline(arena.pipeBwdInputCodebook);
             pass.setBindGroup(0, arena.bgBwdEncInputCodebook);
@@ -8513,7 +8797,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 const haltInfo = await this._runForwardEncDecGPU(B, {
                     encLoops: this.maxDynamicLoops,
                     decLoops: this.maxDynamicLoops,
-                    useExactHalting: true
+                    useExactHalting: true,
+                    useMoeLoadBalance: true
                 });
                 epEncLoopsSum += haltInfo.actualEncLoops;
                 epDecLoopsSum += haltInfo.actualDecLoops;

@@ -1092,6 +1092,145 @@ export class GoldenDistributedGloatMerger {
 }
 
 /**
+ * Stage 4A — Lossless Pure-Integer Stream-Axis Concatenation (`K x P_sub -> (K * P_sub)` streams, 0% weight interference!).
+ *
+ * Combines `K` independently trained sub-models sharing a vocabulary/codebook space into a single wider
+ * model (`H_total = K * H_sub`, `P_total = K * P_sub`) where EVERY worker's learned `[P_sub x Ds x Ds]`
+ * recurrent blocks, `[H_sub x CtxD]` input projections, `[H_sub]` biases/FWHT gains, and `[M x H_sub]`
+ * readout columns sit disjointly along the stream axis without destructive weight averaging.
+ * Preserves Macro-4 Walsh-Hadamard 4-band parity (`(k * P_sub + p) & 3 === p & 3`) whenever `P_sub % 4 === 0`.
+ */
+export function concatenateStreamModels(workerStates, {
+    tileCodeDim = 0,
+    subHidDim = 0,
+    scaleTileProj = true,
+    anchorCodebookState = null,
+    zeroFwhtCrossGains = false
+} = {}) {
+    if (!Array.isArray(workerStates) || workerStates.length < 2) {
+        throw new Error('concatenateStreamModels requires at least 2 worker decoded states');
+    }
+    const t0 = performance.now();
+    const K = workerStates.length;
+    const first = workerStates[0];
+    const weightFormat = first.weightFormat;
+    const qScale = first.qScale || 1;
+    const secNames = Object.keys(first.sections || {});
+    const M = (tileCodeDim | 0) > 0 ? (tileCodeDim | 0) : (first.sections.bTileProj?.length || 0);
+    const HSub = (subHidDim | 0) > 0 ? (subHidDim | 0) : (first.sections.bEncIn?.length || 0);
+    if (M <= 0 || HSub <= 0) {
+        throw new Error(`Unable to infer valid tileCodeDim (${M}) and subHidDim (${HSub}) from worker state`);
+    }
+    const HTotal = K * HSub;
+    const halfK = K >> 1;
+
+    for (let k = 1; k < K; k++) {
+        if (workerStates[k].weightFormat !== weightFormat) {
+            throw new Error(`Worker ${k} weightFormat (${workerStates[k].weightFormat}) !== worker 0 (${weightFormat})`);
+        }
+        for (const name of secNames) {
+            const a = workerStates[k].sections?.[name];
+            if (!a || a.length !== first.sections[name].length) {
+                throw new Error(`Worker ${k} section ${name} length mismatch (${a?.length} vs ${first.sections[name].length})`);
+            }
+        }
+    }
+
+    const isStreamStackedSection = (name) => (
+        name === 'wEncInPacked' || name === 'bEncIn' ||
+        name === 'wDecInPacked' || name === 'bDecIn' ||
+        name === 'wEncStage1Packed' || name === 'bEncStage1' ||
+        name === 'wDecStage1Packed' || name === 'bDecStage1' ||
+        name === 'wCrossStage1Packed' ||
+        name === 'wFwhtEnc' || name === 'wFwhtDec' ||
+        /^w(Enc|Dec|Cross)Loop(Stage\d+)?Packed$/.test(name) ||
+        /^b(Enc|Dec)Loop(Stage\d+)?$/.test(name)
+    );
+
+    const outSections = {};
+    let totalParams = 0;
+    const stackedSections = [];
+    const averagedSections = [];
+
+    for (const name of secNames) {
+        const subLen = first.sections[name].length;
+        if (name === 'wTileProjPacked') {
+            // Horizontal column-concatenation [M x H_sub] -> [M x (K * H_sub)]
+            if (subLen !== M * HSub) {
+                throw new Error(`wTileProjPacked length ${subLen} !== M*H_sub (${M * HSub})`);
+            }
+            const out = new Int32Array(M * HTotal);
+            for (let m = 0; m < M; m++) {
+                const dstRow = m * HTotal;
+                const srcRow = m * HSub;
+                for (let k = 0; k < K; k++) {
+                    const src = workerStates[k].sections[name];
+                    const colOff = dstRow + k * HSub;
+                    if (scaleTileProj) {
+                        for (let h = 0; h < HSub; h++) {
+                            const v = src[srcRow + h];
+                            out[colOff + h] = v >= 0
+                                ? Math.trunc((v + halfK) / K)
+                                : Math.trunc((v - halfK) / K);
+                        }
+                    } else {
+                        out.set(src.subarray(srcRow, srcRow + HSub), colOff);
+                    }
+                }
+            }
+            outSections[name] = out;
+            totalParams += out.length;
+            stackedSections.push(name);
+        } else if (isStreamStackedSection(name)) {
+            const out = new Int32Array(K * subLen);
+            if (!(zeroFwhtCrossGains && (name === 'wFwhtEnc' || name === 'wFwhtDec'))) {
+                for (let k = 0; k < K; k++) {
+                    out.set(workerStates[k].sections[name], k * subLen);
+                }
+            }
+            outSections[name] = out;
+            totalParams += out.length;
+            stackedSections.push(name);
+        } else {
+            // Shared global section (cTokPacked, cSrcPacked, bOut, bTileProj, wSeamPacked, bSeamStruct)
+            if (anchorCodebookState?.sections?.[name] && (name === 'cTokPacked' || name === 'cSrcPacked')) {
+                outSections[name] = new Int32Array(anchorCodebookState.sections[name]);
+            } else {
+                const out = new Int32Array(subLen);
+                for (let i = 0; i < subLen; i++) {
+                    let s = 0;
+                    for (let k = 0; k < K; k++) s += workerStates[k].sections[name][i];
+                    out[i] = s >= 0 ? Math.trunc((s + halfK) / K) : Math.trunc((s - halfK) / K);
+                }
+                outSections[name] = out;
+            }
+            totalParams += subLen;
+            averagedSections.push(name);
+        }
+    }
+
+    return {
+        concatenatedState: {
+            weightFormat,
+            qScale,
+            sections: outSections
+        },
+        telemetry: {
+            numWorkers: K,
+            tileCodeDim: M,
+            subHidDim: HSub,
+            totalHidDim: HTotal,
+            totalParams,
+            scaleTileProj: Boolean(scaleTileProj),
+            anchoredCodebook: Boolean(anchorCodebookState),
+            stackedSectionCount: stackedSections.length,
+            averagedSectionCount: averagedSections.length,
+            wallMs: +(performance.now() - t0).toFixed(1)
+        }
+    };
+}
+
+/**
  * Pure-Integer Q-Preserving Soft L1 Codebook Row Normalizer:
  * Unlike coarse Int16 truncation, normalizes drifted rows directly in native Q6/Q2 lattice units
  * (`[0.65 * targetL1, 1.35 * targetL1]`) while keeping row means centered and preserving all
@@ -1173,7 +1312,7 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
             const s0 = starts[bi];
             const cnt = Math.min(miniBatchSteps, N - s0);
             uploadPackedRangeToGPU(device, model, pk, s0, cnt);
-            const h = await model._runForwardEncDecGPU(cnt, { encLoops, decLoops, useExactHalting: true });
+            const h = await model._runForwardEncDecGPU(cnt, { encLoops, decLoops, useExactHalting: true, useMoeLoadBalance: true });
             model._runEndToEndBackwardAndStepGPU(cnt, {
                 encLoops: h.actualEncLoops,
                 decLoops: h.actualDecLoops,
