@@ -1914,12 +1914,22 @@ fn walsh_slot_sign(m: u32, phase_id: u32) -> i32 {
   return select(1, -1, parity == 1u);
 }
 
+// Extended 64-phase orthogonal Walsh-Hadamard +-1 sign across 640d (= 10 * 64) lanes.
+// Upper phases 32..47 are strictly orthogonal to all 32 local window phases 0..31 and to each other!
+fn walsh_slot_sign64(m: u32, phase_id: u32) -> i32 {
+  let parity = countOneBits((m & 63u) & (phase_id & 63u)) & 1u;
+  return select(1, -1, parity == 1u);
+}
+
 // Deterministic Zero-Mean Orthogonal Cold-Stub Boundary Tile (+-24 L1-matched insulating wall for empty/padded slots!)
 fn cold_stub_lane(m: u32, slot_id: u32) -> i32 {
   let stub_phase = 19u + (slot_id * 7u);
   let p = countOneBits(((m + slot_id * 13u) & 63u) & (stub_phase & 63u)) & 1u;
   return select(24, -24, p == 1u);
 }
+
+// Opt-in 640d Learned Quantized Codebook Far-Field Token IDs ([B * 16], -1 padded; <= 6 storage buffers in kernel_assemble_ctx!)
+@group(0) @binding(35) var<storage, read> far_field_ids_ro: array<i32>;
 
 // Shared SRAM tiles for 16x16 batch-tiled pure-integer Forward GEMMs (stride 33 on W eliminates 16-way SRAM bank conflicts, <= 8.4 KB!)
 var<workgroup> sh_gemm_x: array<i32, 512>;
@@ -1940,8 +1950,9 @@ fn kernel_assemble_ctx(
   if (b >= uni.batch_size) { return; }
 
   let is_dec = ((uni.loop_ctrl >> 18u) & 1u) == 1u;
+  let use_ff = ((uni.loop_ctrl >> 30u) & 1u) == 1u;
   let tile_d = uni.tile_dim;
-  let ctx_d = tile_d + 64u;
+  let ctx_d = uni.enc_ctx_dim;
   let c_out_base = b * ctx_d;
   let c_words = arrayLength(&c_in_packed);
   let c_stride = tile_d >> ${isG8 ? '2u' : '1u'};
@@ -2019,6 +2030,42 @@ fn kernel_assemble_ctx(
   }
   if (lx < 64u) {
     ctx_assembled[c_out_base + tile_d + lx] = clamp(meta_in[b * 64u + lx], -89, 89);
+  }
+  // Dedicated Zero-Interference Learned Quantized 640d Far-Field Channel (ctx_assembled[tile_d+64 .. enc_ctx_dim-1]):
+  // 0.00% local focal SNR dilution; 16 orthogonal Walsh-phased learned cTok vectors when out-of-window tokens exist, 0 otherwise!
+  let ff_off = tile_d + 64u;
+  if (use_ff && ctx_d > ff_off) {
+    let ff_dim = min(tile_d, ctx_d - ff_off);
+    let ff_base = b * 16u;
+    var n_far: i32 = 0;
+    for (var f: u32 = 0u; f < 16u; f = f + 1u) {
+      let fid = far_field_ids_ro[ff_base + f];
+      if (fid >= 0 && fid < v_cap) { n_far = n_far + 1; }
+    }
+    let ff_norm_div = max(4, (n_far * 3) / 5) * q_mul;
+    var m: u32 = lx;
+    loop {
+      if (m >= ff_dim) { break; }
+      if (n_far == 0) {
+        ctx_assembled[c_out_base + ff_off + m] = 0;
+      } else {
+        ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
+        var acc_ff: i32 = 0;
+        for (var f: u32 = 0u; f < 16u; f = f + 1u) {
+          let fid = far_field_ids_ro[ff_base + f];
+          if (fid >= 0 && fid < v_cap) {
+            ${isG8
+              ? 'acc_ff = acc_ff + sh_g8_lut[(c_in_packed[u32(fid) * c_stride + mq] >> bsh) & 255u] * walsh_slot_sign64(m, 32u + f);'
+              : isG16
+                ? 'let fpw = c_in_packed[u32(fid) * c_stride + mp]; acc_ff = acc_ff + decode_g16_sram(select(unpack_lo_i16(fpw), unpack_hi_i16(fpw), is_hi)) * walsh_slot_sign64(m, 32u + f);'
+                : 'let fpw = c_in_packed[u32(fid) * c_stride + mp]; acc_ff = acc_ff + select(unpack_lo_i16(fpw), unpack_hi_i16(fpw), is_hi) * walsh_slot_sign64(m, 32u + f);'
+            }
+          }
+        }
+        ctx_assembled[c_out_base + ff_off + m] = clamp(acc_ff / ff_norm_div, -180, 180);
+      }
+      m = m + 256u;
+    }
   }
 }
 
@@ -2154,7 +2201,7 @@ fn kernel_proj_in_gemm_16x16(
   let valid_dec_slot = dec_slot_p < active_p;
   let mapped_h_base = select(raw_h_base, active_stream_ids_ro[min(dec_slot_p, active_p - 1u)] * ds + dec_loc, is_dec);
   let h = mapped_h_base + lx;
-  let ctx_d = uni.tile_dim + 64u;
+  let ctx_d = uni.enc_ctx_dim;
   let w_stride = ctx_d >> ${isG8 ? '2u' : '1u'};
   let num_tiles = (ctx_d + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
@@ -3013,9 +3060,16 @@ fn kernel_layer2_energies(
 `;
 }
 
-export function buildGpuTrainBackwardAndStepWGSL({ weightFormat = 'gloat16' } = {}) {
+export function buildGpuTrainBackwardAndStepWGSL({ weightFormat = 'gloat16', exactLoopAdjoint = false } = {}) {
     const isG8 = weightFormat === 'gloat8';
     const isG16 = weightFormat === 'gloat16';
+    // Exact forward-matched adjoint divisor (>> 11 = 2048 on Gloat16) prevents 4x-per-loop supercritical backward
+    // chain-reaction when enableInLoopStreamNorm keeps forward activations at full strength across all 4+4 loops!
+    const loopDxDivExpr = isG8
+        ? (exactLoopAdjoint ? '(512 << qs)' : '(128 << qs)')
+        : isG16
+            ? (exactLoopAdjoint ? '2048' : '512')
+            : (exactLoopAdjoint ? '512' : '128');
     return /* wgsl */ `
 struct EdUniforms {
   batch_size: u32,
@@ -3675,6 +3729,7 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
 @group(0) @binding(15) var<storage, read> w_loop_packed: array<u32>;
 @group(0) @binding(16) var<storage, read> w_cross_packed: array<u32>;
 @group(0) @binding(17) var<storage, read_write> d_prev_buf: array<i32>;
+${exactLoopAdjoint ? '@group(0) @binding(53) var<storage, read_write> d_anchor_buf: array<i32>; // [B * H] exact anchor_v skip-connection adjoint for L=1!' : ''}
 
 @compute @workgroup_size(256)
 fn kernel_bwd_loop_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -3790,8 +3845,19 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
     let d_cur = d_dec_buf[bh_off + k_col];
     let self_w = select(select(2, 8, cur_l == 1u), 6, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
-    let div_q = ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'};
-    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / div_q), -110, 110);
+    let div_q = ${loopDxDivExpr};
+    ${exactLoopAdjoint ? `let dec_loops = (uni.loop_ctrl >> 8u) & 15u;
+    let is_first_rev = ((uni.loop_ctrl >> 17u) & 1u) == 1u;
+    var d_anc_add: i32 = 0;
+    if (cur_l >= 2u) {
+      let anc_term = (d_cur * 6) / 16;
+      if (is_first_rev) { d_anchor_buf[bh_off + k_col] = anc_term; }
+      else { d_anchor_buf[bh_off + k_col] = clamp(d_anchor_buf[bh_off + k_col] + anc_term, -110, 110); }
+    } else if (cur_l == 1u && dec_loops >= 3u) {
+      d_anc_add = d_anchor_buf[bh_off + k_col];
+    }
+    d_prev_buf[bh_off + k_col] = clamp(d_res + d_anc_add + (sum_dec_t / div_q), -110, 110);`
+      : 'd_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / div_q), -110, 110);'}
     let enc_skip = (d_cur * 4) / 16;
     let enc_add = enc_skip + (sum_enc_t / div_q);
     if (enc_add != 0) {
@@ -3914,8 +3980,19 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
     let d_cur = d_dec_buf[bh_off + k_col];
     let self_w = select(select(2, 8, cur_l == 1u), 6, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
-    let div_q = ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'};
-    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / div_q), -110, 110);
+    let div_q = ${loopDxDivExpr};
+    ${exactLoopAdjoint ? `let dec_loops = (uni.loop_ctrl >> 8u) & 15u;
+    let is_first_rev = ((uni.loop_ctrl >> 17u) & 1u) == 1u;
+    var d_anc_add: i32 = 0;
+    if (cur_l >= 2u) {
+      let anc_term = (d_cur * 6) / 16;
+      if (is_first_rev) { d_anchor_buf[bh_off + k_col] = anc_term; }
+      else { d_anchor_buf[bh_off + k_col] = clamp(d_anchor_buf[bh_off + k_col] + anc_term, -110, 110); }
+    } else if (cur_l == 1u && dec_loops >= 3u) {
+      d_anc_add = d_anchor_buf[bh_off + k_col];
+    }
+    d_prev_buf[bh_off + k_col] = clamp(d_res + d_anc_add + (sum_dec_t / div_q), -110, 110);`
+      : 'd_prev_buf[bh_off + k_col] = clamp(d_res + (sum_dec_t / div_q), -110, 110);'}
     let enc_skip = (d_cur * 4) / 16;
     if (enc_skip != 0) {
       d_enc_buf[bh_off + k_col] = clamp(d_enc_buf[bh_off + k_col] + enc_skip, -110, 110);
@@ -3989,7 +4066,7 @@ fn kernel_bwd_cross_dx_gemm_16x16(
   }
 
   if (has_b && has_k) {
-    let div_q = ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'};
+    let div_q = ${loopDxDivExpr};
     let enc_add = sum_enc_t / div_q;
     if (enc_add != 0) {
       d_enc_buf[bh_off + k_col] = clamp(d_enc_buf[bh_off + k_col] + enc_add, -110, 110);
@@ -4175,7 +4252,18 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
     let d_cur = d_enc_buf[bh_off + k_col];
     let self_w = select(select(4, 12, cur_l == 1u), 8, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
-    d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_enc_t / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}), -110, 110);
+    ${exactLoopAdjoint ? `let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
+    let is_first_rev = ((uni.loop_ctrl >> 17u) & 1u) == 1u;
+    var d_anc_add: i32 = 0;
+    if (cur_l >= 2u) {
+      let anc_term = (d_cur * 8) / 16;
+      if (is_first_rev) { d_anchor_buf[bh_off + k_col] = anc_term; }
+      else { d_anchor_buf[bh_off + k_col] = clamp(d_anchor_buf[bh_off + k_col] + anc_term, -110, 110); }
+    } else if (cur_l == 1u && enc_loops >= 3u) {
+      d_anc_add = d_anchor_buf[bh_off + k_col];
+    }
+    d_prev_buf[bh_off + k_col] = clamp(d_res + d_anc_add + (sum_enc_t / ${loopDxDivExpr}), -110, 110);`
+      : `d_prev_buf[bh_off + k_col] = clamp(d_res + (sum_enc_t / ${loopDxDivExpr}), -110, 110);`}
   }
 }
 
@@ -4225,7 +4313,7 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
   let has_b = b < uni.batch_size;
   let tile_d = uni.tile_dim;
   let has_m = m < tile_d;
-  let d_in = tile_d + 64u;
+  let d_in = uni.enc_ctx_dim;
   let w_tile = tile_d >> ${isG8 ? '2u' : '1u'};
   let w_d = d_in >> ${isG8 ? '2u' : '1u'};
   let active_p = arrayLength(&bwd_active_stream_ids_ro);
@@ -4304,7 +4392,7 @@ fn kernel_bwd_rect_dw_16x16(
   let rect_kind = uni.loop_ctrl & 3u; // 0 = W_tile_proj [tile_d x hid_dim, /16], 1 = W_in [hid_dim x ctx_d, /8]
   let macro_slots = select(1u, max(1u, (uni.loop_ctrl >> 12u) & 15u), rect_kind == 0u);
   let rows = select(uni.hid_dim, uni.tile_dim, rect_kind == 0u);
-  let cols = select(uni.tile_dim + 64u, uni.hid_dim, rect_kind == 0u);
+  let cols = select(uni.enc_ctx_dim, uni.hid_dim, rect_kind == 0u);
   let div_scale = select(8, 16, rect_kind == 0u);
   let ds = uni.stream_dim;
   let active_p = arrayLength(&bwd_active_stream_ids_ro);
@@ -4488,6 +4576,11 @@ fn g_harmonic_denom_from_ctrl(ctrl: u32) -> i32 {
 
 fn walsh_bwd_slot_sign(m: u32, phase_id: u32) -> i32 {
   let parity = countOneBits((m & 31u) & (phase_id & 31u)) & 1u;
+  return select(1, -1, parity == 1u);
+}
+
+fn walsh_bwd_slot_sign64(m: u32, phase_id: u32) -> i32 {
+  let parity = countOneBits((m & 63u) & (phase_id & 63u)) & 1u;
   return select(1, -1, parity == 1u);
 }
 
@@ -4876,6 +4969,61 @@ fn kernel_step_biases(@builtin(global_invocation_id) gid: vec3<u32>) {
     b_target[idx] = clamp(cur_b + sqb, b_min, b_cap);
   }
 }
+${!isG8 ? `
+// --- KERNEL 4C: Pure-Integer Per-Row Loop & Input Weight Spherical L1 Normalization (0 floats, 1 storage buffer!) ---
+// Locks every row of packed loop/input weights (|s| <= 2304, exact linear Gloat16 Q6!) onto an L1 hypersphere
+// when row_l1 > hi_l1 (rescaling direction-preservingly back to tgt_l1 in Q10), leaving healthy rows bit-exact untouched.
+var<workgroup> sh_norm_l1: array<i32, 256>;
+
+@compute @workgroup_size(256)
+fn kernel_norm_packed_rows(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let r = wid.y * 256u + wid.x;
+  let cols = uni.enc_ctx_dim;
+  let row_pairs = cols >> 1u;
+  if (row_pairs == 0u) { return; }
+  let total_rows = arrayLength(&w_target_packed) / row_pairs;
+  if (r >= total_rows) { return; }
+
+  let lx = lid.x;
+  let row_base = r * row_pairs;
+  var local_l1: i32 = 0;
+  var p: u32 = lx;
+  loop {
+    if (p >= row_pairs) { break; }
+    let pw = w_target_packed[row_base + p];
+    local_l1 = local_l1 + abs(unpack_lo_i16(pw)) + abs(unpack_hi_i16(pw));
+    p = p + 256u;
+  }
+  sh_norm_l1[lx] = local_l1;
+  workgroupBarrier();
+  for (var st: u32 = 128u; st > 0u; st = st >> 1u) {
+    if (lx < st) {
+      sh_norm_l1[lx] = sh_norm_l1[lx] + sh_norm_l1[lx + st];
+    }
+    workgroupBarrier();
+  }
+  let row_l1 = sh_norm_l1[0];
+  let hi_l1 = uni.hinge_margin;
+  let tgt_l1 = uni.tile_div;
+  if (row_l1 <= hi_l1 || tgt_l1 <= 0) { return; }
+
+  let scale_q10 = clamp((tgt_l1 * 1024) / max(1, row_l1), 1, 1023);
+  p = lx;
+  loop {
+    if (p >= row_pairs) { break; }
+    let pw = w_target_packed[row_base + p];
+    let lo = unpack_lo_i16(pw);
+    let hi = unpack_hi_i16(pw);
+    let n_lo = (lo * scale_q10 + select(-512, 512, lo >= 0)) / 1024;
+    let n_hi = (hi * scale_q10 + select(-512, 512, hi >= 0)) / 1024;
+    w_target_packed[row_base + p] = pack_pair_i16(n_lo, n_hi);
+    p = p + 256u;
+  }
+}
+` : ''}
 `;
 }
 
@@ -4904,6 +5052,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         enableCrossStreamFwht = false,
         enableGlobalSentenceHorizon = false,
         enableInLoopStreamNorm = false,
+        enableQuantizedFarField640 = false,
         activeStreamsPerStep = 0
     } = {}) {
         this.device = device;
@@ -4920,6 +5069,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.enableCrossStreamFwht = Boolean(enableCrossStreamFwht);
         this.enableGlobalSentenceHorizon = Boolean(enableGlobalSentenceHorizon);
         this.enableInLoopStreamNorm = Boolean(enableInLoopStreamNorm);
+        this.enableQuantizedFarField640 = Boolean(enableQuantizedFarField640);
         this.tokenizer = new GoldenGeneralSubwordTileTokenizer({
             maxSourceVocab,
             maxTargetVocab,
@@ -4928,10 +5078,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.tileCodeDim = Math.max(64, Math.min(640, Math.ceil((tileCodeDim | 0) / 32) * 32));
         this.srcWinSlots = SEQ_EBT_SRC_WIN_SLOTS; // 16 unblinded raw French tile slots!
         this.decWinSlots = SEQ_EBT_DEC_WIN_SLOTS; // 6 causal + Pass-2 draft right-context slots!
+        this.farFieldSlots = 16; // 16 orthogonal 640d learned codebook far-field slots (phases 32..47)!
         this.winSlots = this.decWinSlots;
         this.metaDim = SEQ_EBT_META_DIM;
-        this.encCtxDim = this.tileCodeDim + this.metaDim; // 704d
-        this.decCtxDim = this.tileCodeDim + this.metaDim; // 704d
+        this.farFieldCtxDim = this.enableQuantizedFarField640 ? this.tileCodeDim : 0; // Dedicated 640d zero-interference far-field slice!
+        this.encCtxDim = this.tileCodeDim + this.metaDim + this.farFieldCtxDim; // 704d (or 1344d with FarField640)
+        this.decCtxDim = this.tileCodeDim + this.metaDim + this.farFieldCtxDim; // 704d (or 1344d with FarField640)
         this.ctxDim = this.encCtxDim;
 
         this.numStreams = Math.max(4, parallelStreams | 0);
@@ -5279,6 +5431,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const buildProjWeights = (dIn, salt, alignPushPullCodebook = false, chordGain = 28) => {
             const wI16 = new Int16Array(H * dIn);
             const bI32 = new Int32Array(H);
+            const metaEnd = M + this.metaDim;
             for (let h = 0; h < H; h++) {
                 const p = Math.floor(h / Ds);
                 const loc = h % Ds;
@@ -5286,9 +5439,18 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 const bpProb = bandBp.probPermille[(h + p * 5 + salt) & 63] || 500;
                 const bpBias = Math.round(((bpProb - 500) * 3) / 500);
                 const wh = (Math.imul(h + 1 + salt * 97, 2654435761) ^ Math.imul(p + 5, 2246822519)) >>> 0;
-                const fA = M + (wh % Math.max(1, dIn - M));
+                const fA = M + (wh % Math.max(1, this.metaDim));
                 const off = h * dIn;
                 for (let d = 0; d < dIn; d++) {
+                    if (d >= metaEnd) {
+                        let ffVal = Math.trunc((fibPalette[ws.choices[(d + h * 7 + salt) & 63] & 15] || 0) / 13);
+                        if (alignPushPullCodebook && (loc % M) === (d - metaEnd)) {
+                            const railSign = (p & 1) === 0 ? 1 : -1;
+                            ffVal += railSign * Math.max(2, Math.trunc(chordGain / 8));
+                        }
+                        wI16[off + d] = Math.max(-21, Math.min(21, ffVal));
+                        continue;
+                    }
                     let val = Math.trunc((fibPalette[ws.choices[(d + h * 7 + salt) & 63] & 15] || 0) / 6);
                     if (d === fA) val += ws.chiralSign > 0 ? 13 : -13;
                     if (alignPushPullCodebook && d < M && (loc % M) === d) {
@@ -5571,7 +5733,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         }
 
         const fwdMod = dev.createShaderModule({ code: buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: this.weightFormat }) });
-        const bwdMod = dev.createShaderModule({ code: buildGpuTrainBackwardAndStepWGSL({ weightFormat: this.weightFormat }) });
+        const bwdMod = dev.createShaderModule({
+            code: buildGpuTrainBackwardAndStepWGSL({
+                weightFormat: this.weightFormat,
+                exactLoopAdjoint: this.enableInLoopStreamNorm
+            })
+        });
 
         const pipeSeamRoute = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_intercoder_seam_route' } });
         const pipeAssembleCtx = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_assemble_ctx' } });
@@ -5624,6 +5791,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const pipeBwdSeam = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_bwd_intercoder_seam' } });
         const pipeStepWeights = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_step_packed_weights' } });
         const pipeStepBiases = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_step_biases' } });
+        const pipeNormPackedRows = this.weightFormat !== 'gloat8'
+            ? dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_norm_packed_rows' } })
+            : null;
 
         let totalMetalBytes = 0;
         const allBufs = [];
@@ -5640,6 +5810,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
         const defaultBatchCap = H > 40960 ? 256 : 1024;
         const computeBatchCap = Math.max(64, Math.min(1024, defaultBatchCap));
+        const FFSlots = this.farFieldSlots; // 16 orthogonal 640d far-field codebook slots
         const uniBuf = mk(1088, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         const srcWinIdsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);  // [B * 16] packed descriptors!
         const seamWeightsBuf = mk(computeBatchCap * SrcWSlots * 4, S_RW);// [B * 16] GPU Inter-Coder Seam routing weights!
@@ -5647,6 +5818,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const encMetaBuf = mk(computeBatchCap * MetaD * 4, S_RW);
         const decWinIdsBuf = mk(computeBatchCap * DecWSlots * 4, S_RW);  // [B * 6] causal + Pass-2 draft lookahead!
         const decMetaBuf = mk(computeBatchCap * MetaD * 4, S_RW);
+        const encFarFieldIdsBuf = mk(computeBatchCap * FFSlots * 4, S_RW); // [B * 16] out-of-window source token IDs!
+        const decFarFieldIdsBuf = mk(computeBatchCap * FFSlots * 4, S_RW); // [B * 16] distant target prefix token IDs!
         const encCtxBuf = mk(computeBatchCap * DEnc * 4, S_RW);
         const decCtxBuf = mk(computeBatchCap * DDec * 4, S_RW);
         const dCtxCodeBuf = mk(computeBatchCap * M * 4, S_RW);
@@ -5668,6 +5841,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const decStatesBuf = mk(LSlots * computeBatchCap * H * 4, S_RW);
         const crossProjBuf = this.preprojectCrossEnc ? mk(computeBatchCap * H * 4, S_RW) : null;
         const dCrossSumBuf = this.preprojectCrossEnc ? mk(computeBatchCap * H * 4, S_RW) : null;
+        const dAnchorBuf = this.enableInLoopStreamNorm ? mk(computeBatchCap * H * 4, S_RW) : null;
         const zHatTilesBuf = mk(computeBatchCap * M * 4, S_RW);
         const dZHatBuf = mk(computeBatchCap * M * 4, S_RW);
         const dDeltaBuf = mk(computeBatchCap * H * 4, S_RW);             // [B * H] zero-atomic activation/delta scratch!
@@ -5685,6 +5859,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const residentEncMetaSlab = mk(effResidentSteps * MetaD * 4, S_RW);
         const residentDecWinSlab = mk(effResidentSteps * DecWSlots * 4, S_RW);
         const residentDecMetaSlab = mk(effResidentSteps * MetaD * 4, S_RW);
+        const residentEncFarFieldSlab = mk(effResidentSteps * FFSlots * 4, S_RW);
+        const residentDecFarFieldSlab = mk(effResidentSteps * FFSlots * 4, S_RW);
         const residentTgtSlab = mk(effResidentSteps * 4, S_RW);
         const residentSmtRivalSlab = mk(effResidentSteps * 4, S_RW);
         const residentStepSyntaxSlab = mk(effResidentSteps * 2 * 4, S_RW);
@@ -5932,6 +6108,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         dev.queue.writeBuffer(smtRivalsBuf, 0, new Int32Array(computeBatchCap).fill(-1));
         dev.queue.writeBuffer(draftCurrIdsBuf, 0, new Int32Array(computeBatchCap).fill(-1));
         dev.queue.writeBuffer(goldSeamSlotsBuf, 0, new Int32Array(computeBatchCap).fill(-1));
+        const initFFNeg = new Int32Array(computeBatchCap * FFSlots).fill(-1);
+        dev.queue.writeBuffer(encFarFieldIdsBuf, 0, initFFNeg);
+        dev.queue.writeBuffer(decFarFieldIdsBuf, 0, initFFNeg);
 
         const activeP = this.activeStreamsPerStep;
         const activeIdsBytes = Math.max(4, activeP * 4);
@@ -5985,7 +6164,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 18, resource: { buffer: srcWinIdsBuf } },
                 { binding: 19, resource: { buffer: cSrcBuf } },
                 { binding: 20, resource: { buffer: encCtxBuf } },
-                { binding: 28, resource: { buffer: seamWeightsBuf } }
+                { binding: 28, resource: { buffer: seamWeightsBuf } },
+                { binding: 35, resource: { buffer: encFarFieldIdsBuf } }
             ]
         });
         const bgEncProjGemm = dev.createBindGroup({
@@ -6033,7 +6213,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 18, resource: { buffer: decWinIdsBuf } },
                 { binding: 19, resource: { buffer: cTokBuf } },
                 { binding: 20, resource: { buffer: decCtxBuf } },
-                { binding: 28, resource: { buffer: seamWeightsBuf } }
+                { binding: 28, resource: { buffer: seamWeightsBuf } },
+                { binding: 35, resource: { buffer: decFarFieldIdsBuf } }
             ]
         });
         const bgDecProjGemm = dev.createBindGroup({
@@ -6269,6 +6450,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const bgBwdEncStage1PrepA = mkBwdLoopPrepBG(dEncBufA, encStatesBuf, gradBEncStage1Buf);
         const bgBwdEncStage1PrepB = mkBwdLoopPrepBG(dEncBufB, encStatesBuf, gradBEncStage1Buf);
 
+        const anchorBindEntry = this.enableInLoopStreamNorm ? [{ binding: 53, resource: { buffer: dAnchorBuf } }] : [];
         const mkBwdDecDxBG = (dIn, dOut, wSelf, wCross) => dev.createBindGroup({
             layout: pipeBwdDecLoopDx.getBindGroupLayout(0),
             entries: [
@@ -6279,7 +6461,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 15, resource: { buffer: wSelf } },
                 { binding: 16, resource: { buffer: wCross } },
                 { binding: 17, resource: { buffer: dOut } },
-                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } },
+                ...anchorBindEntry
             ]
         });
         const bgBwdDecLoopDxAtoBs = this.preprojectCrossEnc ? null : Array.from({ length: KLoop }, (_, k) => mkBwdDecDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k], wCrossLoopBufs[k]));
@@ -6298,7 +6481,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 14, resource: { buffer: dEncBufA } },
                 { binding: 15, resource: { buffer: wSelf } },
                 { binding: 17, resource: { buffer: dOut } },
-                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } },
+                ...anchorBindEntry
             ]
         });
         const bgBwdDecLoopSelfDxAtoBs = this.preprojectCrossEnc ? Array.from({ length: KLoop }, (_, k) => mkBwdDecSelfDxBG(dDecBufA, dDecBufB, wDecLoopBufs[k])) : null;
@@ -6326,7 +6510,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 14, resource: { buffer: dIn } },
                 { binding: 15, resource: { buffer: wSelf } },
                 { binding: 17, resource: { buffer: dOut } },
-                { binding: 52, resource: { buffer: activeStreamIdsBuf } }
+                { binding: 52, resource: { buffer: activeStreamIdsBuf } },
+                ...anchorBindEntry
             ]
         });
         const bgBwdEncLoopDxAtoBs = Array.from({ length: KLoop }, (_, k) => mkBwdEncDxBG(dEncBufA, dEncBufB, wEncLoopBufs[k]));
@@ -6481,6 +6666,37 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 ]
             });
         };
+        const mkNormRowBG = (wBuf) => (pipeNormPackedRows ? dev.createBindGroup({
+            layout: pipeNormPackedRows.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: uniBuf } },
+                { binding: 22, resource: { buffer: wBuf } }
+            ]
+        }) : null);
+
+        const normLoopRowJobs = [];
+        if (pipeNormPackedRows) {
+            normLoopRowJobs.push(
+                { name: 'wEncStage1', rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wEncStage1Buf) },
+                { name: 'wDecStage1', rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wDecStage1Buf) }
+            );
+            if (!this.preprojectCrossEnc && wCrossStage1Buf) {
+                normLoopRowJobs.push({ name: 'wCrossStage1', rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wCrossStage1Buf) });
+            }
+            for (let k = 0; k < KLoop; k++) {
+                normLoopRowJobs.push(
+                    { name: `wEncLoop_${k}`, rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wEncLoopBufs[k]) },
+                    { name: `wDecLoop_${k}`, rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wDecLoopBufs[k]) }
+                );
+                if (k === 0 || !this.preprojectCrossEnc) {
+                    normLoopRowJobs.push({ name: `wCrossLoop_${k}`, rows: H, cols: Ds, isIn: false, bg: mkNormRowBG(wCrossLoopBufs[k]) });
+                }
+            }
+            normLoopRowJobs.push(
+                { name: 'wEncIn', rows: H, cols: DEnc, isIn: true, bg: mkNormRowBG(wEncInBuf) },
+                { name: 'wDecIn', rows: H, cols: DDec, isIn: true, bg: mkNormRowBG(wDecInBuf) }
+            );
+        }
 
         const loopStageWeightJobs = [];
         const loopStageBiasJobs = [];
@@ -6571,6 +6787,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             preprojectCrossEnc: this.preprojectCrossEnc,
             numUntiedLoopStages: this.numUntiedLoopStages,
             enableCrossStreamFwht: this.enableCrossStreamFwht,
+            enableInLoopStreamNorm: this.enableInLoopStreamNorm,
+            enableQuantizedFarField640: this.enableQuantizedFarField640,
             activeStreamsPerStep: this.activeStreamsPerStep,
             isSparseStreamMoE: this.isSparseStreamMoE,
             srcCodePackedBytes,
@@ -6588,7 +6806,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pipeBwdDecLoopDx, pipeBwdDecSelfDx, pipeBwdCrossDx,
             pipeBwdEncLoopDx, pipeBwdProjInPrep, pipeBwdProjInDx,
             pipeBwdRectDw, pipeBwdStreamDw, pipeBwdInputCodebook, pipeBwdSeam,
-            pipeStepWeights, pipeStepBiases,
+            pipeStepWeights, pipeStepBiases, pipeNormPackedRows,
             bgSeamRoute, bgRouteTopkStreams, bgEncAssemble, bgEncProjGemm, bgEncStage1, bgEncLoop, bgEncLoops,
             bgDecAssemble, bgDecProjGemm, bgDecStage1, bgDecLoop, bgDecLoops,
             bgPreprojCross, bgDecStage1Preproj, bgDecLoopPreproj, bgDecLoopPreprojs,
@@ -6607,18 +6825,19 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             bgBwdDecInPrepA, bgBwdDecInPrepB, bgBwdDecInDxGemm, bgBwdDecInputCodebook,
             bgBwdEncInPrepA, bgBwdEncInPrepB, bgBwdEncInDxGemm, bgBwdEncInputCodebook,
             bgBwdSeam,
-            stepWeightJobs, stepBiasJobs,
+            stepWeightJobs, stepBiasJobs, normLoopRowJobs,
             remBufs: Array.from(remBufSet),
             uniBuf, srcWinIdsBuf, seamWeightsBuf, goldSeamSlotsBuf, activeStreamIdsBuf, streamUsageBuf,
-            encMetaBuf, decWinIdsBuf, decMetaBuf, encCtxBuf, decCtxBuf, dCtxCodeBuf,
+            encMetaBuf, decWinIdsBuf, decMetaBuf, encFarFieldIdsBuf, decFarFieldIdsBuf, encCtxBuf, decCtxBuf, dCtxCodeBuf,
             loopConvBuf, loopConvReadBuf,
             tgtIdsBuf, smtRivalsBuf, stepSyntaxStateBuf, vocabSyntaxBuf,
             ghilCircuitBankBuf, ghilViolationTelemetryBuf, ghilTelemetryReadBuf,
             draftCurrIdsBuf, decodeTopkOutBuf, decodeTopkReadBuf,
-            encStatesBuf, decStatesBuf, crossProjBuf, dCrossSumBuf,
+            encStatesBuf, decStatesBuf, crossProjBuf, dCrossSumBuf, dAnchorBuf,
             zHatTilesBuf, dZHatBuf, dDeltaBuf, dDecBufA, dDecBufB, dEncBufA, dEncBufB,
             energiesBuf,
             residentSrcWinSlab, residentEncMetaSlab, residentDecWinSlab, residentDecMetaSlab,
+            residentEncFarFieldSlab, residentDecFarFieldSlab,
             residentTgtSlab, residentSmtRivalSlab, residentStepSyntaxSlab, residentGoldSeamSlab,
             wEncInBuf, bEncInBuf, wEncStage1Buf, bEncStage1Buf, wEncLoopBuf, bEncLoopBuf, wEncLoopBufs, bEncLoopBufs,
             wDecInBuf, bDecInBuf, wDecStage1Buf, wCrossStage1Buf, bDecStage1Buf, wDecLoopBuf, wCrossLoopBuf, bDecLoopBuf, wDecLoopBufs, wCrossLoopBufs, bDecLoopBufs,
@@ -6967,6 +7186,65 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         };
     }
 
+    /**
+     * Pure-integer GPU Per-Row Loop & Input Weight Spherical L1 Normalization (0 floats, 0 CPU readback!).
+     * Dispatches `kernel_norm_packed_rows` across all encoder/decoder loop, stage1, cross, and input matrices
+     * so hot loop learning rates can rotate row directions freely without ever crossing the `golden_act_i32`
+     * saturation cliff (`meanAbs ~ 56` in Q6). Healthy rows (`row_l1 <= hi_l1`) remain bit-exact untouched.
+     */
+    normalizeLoopWeightRowsGPU({
+        hiLoopMeanQ6 = 56,
+        targetLoopMeanQ6 = 52,
+        hiInMeanQ6 = 64,
+        targetInMeanQ6 = 56,
+        normalizeInputs = true
+    } = {}) {
+        const arena = this._gpuArena;
+        const dev = this.device;
+        if (!arena || !dev || !arena.pipeNormPackedRows || !Array.isArray(arena.normLoopRowJobs) || arena.normLoopRowJobs.length === 0) {
+            return { normalizedMatrices: 0 };
+        }
+        const scaleDiv = this.weightFormat === 'gloat16' ? 1 : 64;
+        const dispatchGroup = (jobs, hiMeanQ6, tgtMeanQ6) => {
+            if (jobs.length === 0) return 0;
+            const cols = jobs[0].cols;
+            const hiL1 = Math.max(cols, Math.round((cols * hiMeanQ6) / scaleDiv));
+            const tgtL1 = Math.max(cols, Math.round((cols * tgtMeanQ6) / scaleDiv));
+            const uniWords = new Uint32Array(16 + 256);
+            const uniI32 = new Int32Array(uniWords.buffer);
+            uniWords[2] = cols;
+            uniI32[8] = hiL1;
+            uniI32[12] = tgtL1;
+            dev.queue.writeBuffer(arena.uniBuf, 0, uniWords);
+            const enc = dev.createCommandEncoder();
+            const pass = enc.beginComputePass();
+            pass.setPipeline(arena.pipeNormPackedRows);
+            for (const job of jobs) {
+                pass.setBindGroup(0, job.bg);
+                this._dispatchWorkgroupCount(pass, job.rows);
+            }
+            pass.end();
+            dev.queue.submit([enc.finish()]);
+            return jobs.length;
+        };
+
+        const loopJobs = arena.normLoopRowJobs.filter((j) => !j.isIn);
+        const inJobs = normalizeInputs ? arena.normLoopRowJobs.filter((j) => j.isIn) : [];
+        let normalizedMatrices = dispatchGroup(loopJobs, hiLoopMeanQ6, targetLoopMeanQ6);
+        if (inJobs.length > 0) {
+            // Group input jobs by cols (usually encCtxDim === decCtxDim === 704, so 1 pass!)
+            const byCols = new Map();
+            for (const j of inJobs) {
+                if (!byCols.has(j.cols)) byCols.set(j.cols, []);
+                byCols.get(j.cols).push(j);
+            }
+            for (const grp of byCols.values()) {
+                normalizedMatrices += dispatchGroup(grp, hiInMeanQ6, targetInMeanQ6);
+            }
+        }
+        return { normalizedMatrices };
+    }
+
     _snapshotCurrentWeightsToBestGPU() {
         const arena = this._gpuArena;
         const dev = this.device;
@@ -7082,6 +7360,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 enableCrossStreamFwht: this.enableCrossStreamFwht,
                 enableGlobalSentenceHorizon: this.enableGlobalSentenceHorizon,
                 enableInLoopStreamNorm: this.enableInLoopStreamNorm,
+                enableQuantizedFarField640: this.enableQuantizedFarField640,
                 activeStreamsPerStep: this.activeStreamsPerStep,
                 isSparseStreamMoE: this.isSparseStreamMoE
             },
@@ -7132,7 +7411,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 Boolean(a.preprojectCrossEnc) === this.preprojectCrossEnc &&
                 (a.numUntiedLoopStages || 1) === this.numUntiedLoopStages &&
                 Boolean(a.enableCrossStreamFwht) === this.enableCrossStreamFwht &&
-                Boolean(a.enableInLoopStreamNorm) === this.enableInLoopStreamNorm
+                Boolean(a.enableInLoopStreamNorm) === this.enableInLoopStreamNorm &&
+                Boolean(a.enableQuantizedFarField640) === this.enableQuantizedFarField640
             );
         } catch {
             return false;
@@ -7258,6 +7538,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         isFirstRev = false,
         recordTelemetry = false,
         normSlot0 = false,
+        useFarField640 = false,
         gHarmRung = this.gHarmonicRung,
         macroSlots = this.outputMacroSlots,
         modeBits = null
@@ -7279,6 +7560,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         uniI32[12] = this.mlpDiv;
         uniI32[13] = this.g8 ? this.g8.rungForCap(this.weightCapCode) : (this.g16 ? this.g16.rungForCap(this.weightCapCode) : this.weightCapCode);
         uniI32[14] = this.g8 ? this.g8.rungForCap(this.weightCapLoop) : (this.g16 ? this.g16.rungForCap(this.weightCapLoop) : this.weightCapLoop);
+        const ffBit = useFarField640 ? ((1 << 30) >>> 0) : 0;
         const slot0Bit = normSlot0 ? ((1 << 29) >>> 0) : 0;
         const physBit = (this.g8 && (this.g8.physScaleStep & 1)) ? (1 << 28) : 0;
         const qShiftBits = this.g8 ? (((this.g8.qShift & 3) << 26) >>> 0) : 0;
@@ -7288,7 +7570,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const ghilBit = (applyGhil || isFirstRev) ? (1 << 17) : 0;
         const crossBit = doCross ? (1 << 16) : 0;
         const macroBits = ((Math.max(1, Math.min(4, macroSlots | 0)) & 15) << 12) >>> 0;
-        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits | qShiftBits | physBit | slot0Bit) >>> 0;
+        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits | qShiftBits | physBit | slot0Bit | ffBit) >>> 0;
         uniWords[15] = modeBits !== null
             ? ((modeBits | hiFlags) >>> 0)
             : (((curLoop & 15) | ((encLoops & 15) << 4) | ((decLoops & 15) << 8) | hiFlags) >>> 0);
@@ -7333,7 +7615,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 decLoops: maxDecL,
                 isDecSide: false,
                 recordTelemetry: Boolean(useMoeLoadBalance),
-                normSlot0: this.enableInLoopStreamNorm
+                normSlot0: this.enableInLoopStreamNorm,
+                useFarField640: this.enableQuantizedFarField640
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uni0);
             const enc = dev.createCommandEncoder();
@@ -7412,7 +7695,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 encLoops: actualEncLoops,
                 decLoops: maxDecL,
                 isDecSide: true,
-                normSlot0: this.enableInLoopStreamNorm
+                normSlot0: this.enableInLoopStreamNorm,
+                useFarField640: this.enableQuantizedFarField640
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uni0);
             const enc = dev.createCommandEncoder();
@@ -7581,7 +7865,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const P = this.numStreams;
         const activeP = this.activeStreamsPerStep;
         const Ds = this.streamDim;
-        const CtxD = M + this.metaDim; // 704
+        const CtxD = this.encCtxDim; // 704 (or 1344 with dedicated FarField640)
         const tilesB = Math.max(1, Math.ceil(B / 16));
         const tilesH = Math.max(1, Math.ceil(H / 16));       // 1,280
         const tilesM = Math.max(1, Math.ceil(M / 16));       // 40
@@ -7692,7 +7976,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 lrIn,
                 isDecSide: true,
                 doCross: !this.preprojectCrossEnc,
-                isFirstRev: this.preprojectCrossEnc && (l === decLoops - 1)
+                isFirstRev: (l === decLoops - 1)
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uniL);
             const enc = dev.createCommandEncoder();
@@ -7773,6 +8057,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 lrLoop,
                 lrIn,
                 isDecSide: true,
+                useFarField640: this.enableQuantizedFarField640,
                 modeBits: 1 // rect_kind == 1 for W_in [H x 704]!
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uniDecIn);
@@ -7809,7 +8094,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 lrLoop,
                 lrIn,
                 isDecSide: false,
-                doCross: false
+                doCross: false,
+                isFirstRev: (l === encLoops - 1)
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uniL);
             const enc = dev.createCommandEncoder();
@@ -7848,6 +8134,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 lrLoop,
                 lrIn,
                 isDecSide: false,
+                useFarField640: this.enableQuantizedFarField640,
                 modeBits: 1 // rect_kind == 1 for W_enc_in [H x 704]!
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uniEncIn);
@@ -8007,7 +8294,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         activeParenSpanId = 0,
         draftRightContext2 = null,
         fullTgtPrefixIds = null,
-        fullTgtPrefixLen = 0
+        fullTgtPrefixLen = 0,
+        outEncFarFieldIds = null,
+        encFarFieldOffset = 0,
+        outDecFarFieldIds = null,
+        decFarFieldOffset = 0
     ) {
         const srcTiles = encodedSrc.sourceTiles;
         const Lf = srcTiles.length;
@@ -8328,6 +8619,53 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             }
         }
 
+        if (outEncFarFieldIds) {
+            const FFSlots = this.farFieldSlots;
+            for (let f = 0; f < FFSlots; f++) outEncFarFieldIds[encFarFieldOffset + f] = -1;
+            const outPos = [];
+            for (let p = 0; p < winStart; p++) outPos.push(p);
+            for (let p = winEnd; p < Lf; p++) outPos.push(p);
+            const nOut = outPos.length;
+            if (nOut > 0) {
+                if (nOut <= FFSlots) {
+                    for (let f = 0; f < nOut; f++) {
+                        outEncFarFieldIds[encFarFieldOffset + f] = srcTiles[outPos[f]].srcId | 0;
+                    }
+                } else {
+                    for (let f = 0; f < FFSlots; f++) {
+                        const pick = Math.floor((f * (nOut - 1)) / (FFSlots - 1));
+                        outEncFarFieldIds[encFarFieldOffset + f] = srcTiles[outPos[pick]].srcId | 0;
+                    }
+                }
+            }
+        }
+        if (outDecFarFieldIds) {
+            const FFSlots = this.farFieldSlots;
+            for (let f = 0; f < FFSlots; f++) outDecFarFieldIds[decFarFieldOffset + f] = -1;
+            const prefLen = fullTgtPrefixIds ? Math.min(fullTgtPrefixIds.length, Math.max(0, fullTgtPrefixLen | 0)) : 0;
+            const distCount = Math.max(0, prefLen - 4);
+            if (distCount > 0) {
+                const distIds = [];
+                for (let t = 0; t < distCount; t++) {
+                    const tid = fullTgtPrefixIds[t] | 0;
+                    if (tid >= 4) distIds.push(tid);
+                }
+                const nDist = distIds.length;
+                if (nDist > 0) {
+                    if (nDist <= FFSlots) {
+                        for (let f = 0; f < nDist; f++) {
+                            outDecFarFieldIds[decFarFieldOffset + f] = distIds[f];
+                        }
+                    } else {
+                        for (let f = 0; f < FFSlots; f++) {
+                            const pick = Math.floor((f * (nDist - 1)) / (FFSlots - 1));
+                            outDecFarFieldIds[decFarFieldOffset + f] = distIds[pick];
+                        }
+                    }
+                }
+            }
+        }
+
         if (outStepSyntaxU32) {
             const [st0, st1] = this._packStepSyntaxStateWords(
                 focalTile,
@@ -8378,11 +8716,14 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const totalOutputSlots = totalMacroSteps * macroSlots;
         const SrcWSlots = this.srcWinSlots; // 16
         const DecWSlots = this.decWinSlots; // 6
+        const FFSlots = this.farFieldSlots; // 16
         const MetaD = this.metaDim;
         const flatSrcWinIds = new Int32Array(totalMacroSteps * SrcWSlots).fill(-1);
         const flatEncMeta = new Int32Array(totalMacroSteps * MetaD);
         const flatDecWinIds = new Int32Array(totalMacroSteps * DecWSlots).fill(-1);
         const flatDecMeta = new Int32Array(totalMacroSteps * MetaD);
+        const flatEncFarFieldIds = new Int32Array(totalMacroSteps * FFSlots).fill(-1);
+        const flatDecFarFieldIds = new Int32Array(totalMacroSteps * FFSlots).fill(-1);
         const flatTargets = new Int32Array(totalOutputSlots);
         const flatSmtRivals = new Int32Array(totalOutputSlots).fill(-1);
         const flatStepSyntaxU32 = new Uint32Array(totalOutputSlots * 2);
@@ -8438,7 +8779,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                             activeParenSpanId,
                             draftRight2,
                             encTgt.ids,
-                            t
+                            t,
+                            flatEncFarFieldIds,
+                            cursor * FFSlots,
+                            flatDecFarFieldIds,
+                            cursor * FFSlots
                         );
                         flatTargets[cursor] = targetId;
                         const smtBadId = synCtrl.selectStructuralSmtCounterexampleRival({
@@ -8522,7 +8867,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                         activeParenSpanId,
                         draftRight2,
                         validIds,
-                        tBase
+                        tBase,
+                        flatEncFarFieldIds,
+                        cursor * FFSlots,
+                        flatDecFarFieldIds,
+                        cursor * FFSlots
                     );
                     totalColdWiped += st.coldWipedCount;
                     totalSourceChecked += st.totalSourceTiles;
@@ -8618,6 +8967,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             flatEncMeta,
             flatDecWinIds,
             flatDecMeta,
+            flatEncFarFieldIds,
+            flatDecFarFieldIds,
             flatTargets,
             flatSmtRivals,
             flatStepSyntaxU32,
@@ -8636,9 +8987,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const N = packed.numSteps;
         const SrcWSlots = this.srcWinSlots;
         const DecWSlots = this.decWinSlots;
+        const FFSlots = this.farFieldSlots;
         const MetaD = this.metaDim;
         const emptyRivals = new Int32Array(sliceCap * macroSlots).fill(-1);
         const emptySyntax = new Uint32Array(sliceCap * macroSlots * 2);
+        const emptyFF = new Int32Array(sliceCap * FFSlots).fill(-1);
 
         let totalLoss = 0n;
         let top1 = 0;
@@ -8659,6 +9012,18 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(arena.encMetaBuf, 0, packed.flatEncMeta.subarray(start * MetaD, (start + B) * MetaD));
             dev.queue.writeBuffer(arena.decWinIdsBuf, 0, packed.flatDecWinIds.subarray(start * DecWSlots, (start + B) * DecWSlots));
             dev.queue.writeBuffer(arena.decMetaBuf, 0, packed.flatDecMeta.subarray(start * MetaD, (start + B) * MetaD));
+            if (this.enableQuantizedFarField640) {
+                dev.queue.writeBuffer(
+                    arena.encFarFieldIdsBuf,
+                    0,
+                    packed.flatEncFarFieldIds ? packed.flatEncFarFieldIds.subarray(start * FFSlots, (start + B) * FFSlots) : emptyFF.subarray(0, B * FFSlots)
+                );
+                dev.queue.writeBuffer(
+                    arena.decFarFieldIdsBuf,
+                    0,
+                    packed.flatDecFarFieldIds ? packed.flatDecFarFieldIds.subarray(start * FFSlots, (start + B) * FFSlots) : emptyFF.subarray(0, B * FFSlots)
+                );
+            }
             dev.queue.writeBuffer(arena.tgtIdsBuf, 0, packed.flatTargets.subarray(outStart, outStart + BOut));
             dev.queue.writeBuffer(
                 arena.stepSyntaxStateBuf,
@@ -8870,6 +9235,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
         const SrcWSlots = this.srcWinSlots;
         const DecWSlots = this.decWinSlots;
+        const FFSlots = this.farFieldSlots;
         const MetaD = this.metaDim;
         const macroSlots = this.outputMacroSlots || 1;
         const maxMacroResident = Math.floor(arena.maxResidentSteps / macroSlots);
@@ -8882,6 +9248,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(arena.residentEncMetaSlab, 0, pk.flatEncMeta.subarray(0, countSteps * MetaD));
             dev.queue.writeBuffer(arena.residentDecWinSlab, 0, pk.flatDecWinIds.subarray(0, countSteps * DecWSlots));
             dev.queue.writeBuffer(arena.residentDecMetaSlab, 0, pk.flatDecMeta.subarray(0, countSteps * MetaD));
+            if (this.enableQuantizedFarField640 && pk.flatEncFarFieldIds && pk.flatDecFarFieldIds) {
+                dev.queue.writeBuffer(arena.residentEncFarFieldSlab, 0, pk.flatEncFarFieldIds.subarray(0, countSteps * FFSlots));
+                dev.queue.writeBuffer(arena.residentDecFarFieldSlab, 0, pk.flatDecFarFieldIds.subarray(0, countSteps * FFSlots));
+            }
             dev.queue.writeBuffer(arena.residentTgtSlab, 0, pk.flatTargets.subarray(0, countOut));
             dev.queue.writeBuffer(arena.residentSmtRivalSlab, 0, pk.flatSmtRivals.subarray(0, countOut));
             dev.queue.writeBuffer(arena.residentStepSyntaxSlab, 0, pk.flatStepSyntaxU32.subarray(0, countOut * 2));
@@ -9008,6 +9378,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     sliceEnc.copyBufferToBuffer(arena.residentEncMetaSlab, start * MetaD * 4, arena.encMetaBuf, 0, B * MetaD * 4);
                     sliceEnc.copyBufferToBuffer(arena.residentDecWinSlab, start * DecWSlots * 4, arena.decWinIdsBuf, 0, B * DecWSlots * 4);
                     sliceEnc.copyBufferToBuffer(arena.residentDecMetaSlab, start * MetaD * 4, arena.decMetaBuf, 0, B * MetaD * 4);
+                    if (this.enableQuantizedFarField640) {
+                        sliceEnc.copyBufferToBuffer(arena.residentEncFarFieldSlab, start * FFSlots * 4, arena.encFarFieldIdsBuf, 0, B * FFSlots * 4);
+                        sliceEnc.copyBufferToBuffer(arena.residentDecFarFieldSlab, start * FFSlots * 4, arena.decFarFieldIdsBuf, 0, B * FFSlots * 4);
+                    }
                     sliceEnc.copyBufferToBuffer(arena.residentTgtSlab, outStart * 4, arena.tgtIdsBuf, 0, BOut * 4);
                     sliceEnc.copyBufferToBuffer(arena.residentSmtRivalSlab, outStart * 4, arena.smtRivalsBuf, 0, BOut * 4);
                     sliceEnc.copyBufferToBuffer(arena.residentStepSyntaxSlab, outStart * 2 * 4, arena.stepSyntaxStateBuf, 0, BOut * 2 * 4);
@@ -9617,10 +9991,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             });
 
             const globalMaxSteps = states.reduce((m, s) => Math.max(m, s.maxSteps), 0);
+            const FFSlots = this.farFieldSlots;
             const stepSrcWinIds = new Int32Array(S * SrcWSlots).fill(-1);
             const stepEncMeta = new Int32Array(S * MetaD);
             const stepDecWinIds = new Int32Array(S * DecWSlots).fill(-1);
             const stepDecMeta = new Int32Array(S * MetaD);
+            const stepEncFF = new Int32Array(S * FFSlots).fill(-1);
+            const stepDecFF = new Int32Array(S * FFSlots).fill(-1);
             const stepSyntaxU32 = new Uint32Array(S * macroSlots * 2);
             const negDraftIds = new Int32Array(S * macroSlots).fill(-1);
 
@@ -9631,6 +10008,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     const st = states[i];
                     if (!st.done && step < st.maxSteps) {
                         const slot = activeIndices.length;
+                        const prefIds = st.coreDraft.length > 0 ? st.coreDraft.map((tk) => tk.id) : null;
                         st.lastStepMeta = this._writeStepEncoderDecoderToFlat(
                             st.encSrc,
                             st.tgtHistory4,
@@ -9648,7 +10026,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                             slot * macroSlots * 2,
                             st.activeQuoteSpanId,
                             st.activeParenSpanId,
-                            null
+                            null,
+                            prefIds,
+                            prefIds ? prefIds.length : 0,
+                            stepEncFF,
+                            slot * FFSlots,
+                            stepDecFF,
+                            slot * FFSlots
                         );
                         if (macroSlots > 1) {
                             const s0 = stepSyntaxU32[slot * macroSlots * 2];
@@ -9671,6 +10055,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 dev.queue.writeBuffer(arena.encMetaBuf, 0, stepEncMeta.subarray(0, B * MetaD));
                 dev.queue.writeBuffer(arena.decWinIdsBuf, 0, stepDecWinIds.subarray(0, B * DecWSlots));
                 dev.queue.writeBuffer(arena.decMetaBuf, 0, stepDecMeta.subarray(0, B * MetaD));
+                if (this.enableQuantizedFarField640) {
+                    dev.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, stepEncFF.subarray(0, B * FFSlots));
+                    dev.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, stepDecFF.subarray(0, B * FFSlots));
+                }
                 dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, stepSyntaxU32.subarray(0, BOut * 2));
                 dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, negDraftIds.subarray(0, BOut));
 
@@ -9954,6 +10342,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 const p2EncMeta = new Int32Array(p2Cap * MetaD);
                 const p2DecWin = new Int32Array(p2Cap * DecWSlots);
                 const p2DecMeta = new Int32Array(p2Cap * MetaD);
+                const p2EncFF = new Int32Array(p2Cap * FFSlots).fill(-1);
+                const p2DecFF = new Int32Array(p2Cap * FFSlots).fill(-1);
                 const p2Syntax = new Uint32Array(p2Cap * 2);
                 const p2CurrIds = new Int32Array(p2Cap);
                 const jobResults = new Array(jobs.length);
@@ -9962,9 +10352,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     const JB = Math.min(p2Cap, jobs.length - jStart);
                     p2SrcWin.fill(-1, 0, JB * SrcWSlots);
                     p2DecWin.fill(-1, 0, JB * DecWSlots);
+                    p2EncFF.fill(-1, 0, JB * FFSlots);
+                    p2DecFF.fill(-1, 0, JB * FFSlots);
                     for (let j = 0; j < JB; j++) {
                         const jb = jobs[jStart + j];
                         const st = states[jb.sIdx];
+                        const p2PrefIds = st.coreDraft.length > 0 ? st.coreDraft.map((tk) => tk.id) : null;
                         this._writeStepEncoderDecoderToFlat(
                             st.encSrc,
                             jb.hist4,
@@ -9982,7 +10375,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                             j * 2,
                             jb.qSpan,
                             jb.pSpan,
-                            jb.right2
+                            jb.right2,
+                            p2PrefIds,
+                            jb.t,
+                            p2EncFF,
+                            j * FFSlots,
+                            p2DecFF,
+                            j * FFSlots
                         );
                         p2CurrIds[j] = jb.currId;
                     }
@@ -9991,6 +10390,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     dev.queue.writeBuffer(arena.encMetaBuf, 0, p2EncMeta.subarray(0, JB * MetaD));
                     dev.queue.writeBuffer(arena.decWinIdsBuf, 0, p2DecWin.subarray(0, JB * DecWSlots));
                     dev.queue.writeBuffer(arena.decMetaBuf, 0, p2DecMeta.subarray(0, JB * MetaD));
+                    if (this.enableQuantizedFarField640) {
+                        dev.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, p2EncFF.subarray(0, JB * FFSlots));
+                        dev.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, p2DecFF.subarray(0, JB * FFSlots));
+                    }
                     dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, p2Syntax.subarray(0, JB * 2));
                     dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, p2CurrIds.subarray(0, JB));
 
@@ -10351,6 +10754,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const M = this.outputMacroSlots;
         const SrcWSlots = this.srcWinSlots;
         const DecWSlots = this.decWinSlots;
+        const FFSlots = this.farFieldSlots;
         const MetaD = this.metaDim;
 
         const encCache = [];
@@ -10376,6 +10780,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const flatEncMeta = new Int32Array(totalMacroSteps * MetaD);
         const flatDecWinIds = new Int32Array(totalMacroSteps * DecWSlots).fill(-1);
         const flatDecMeta = new Int32Array(totalMacroSteps * MetaD);
+        const flatEncFarFieldIds = new Int32Array(totalMacroSteps * FFSlots).fill(-1);
+        const flatDecFarFieldIds = new Int32Array(totalMacroSteps * FFSlots).fill(-1);
         const flatTargets = new Int32Array(totalOut);
         const flatSmtRivals = new Int32Array(totalOut).fill(-1);
         const flatStepSyntaxU32 = new Uint32Array(totalOut * 2);
@@ -10403,7 +10809,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     flatDecMeta, cursor * MetaD,
                     flatStepSyntaxU32, cursor * M * 2,
                     0, 0, draftRight2,
-                    validIds, tBase
+                    validIds, tBase,
+                    flatEncFarFieldIds, cursor * FFSlots,
+                    flatDecFarFieldIds, cursor * FFSlots
                 );
                 this._stampDirectionMeta(flatEncMeta, cursor * MetaD, flatDecMeta, cursor * MetaD, langDir, seqOrder);
 
@@ -10436,6 +10844,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             flatEncMeta,
             flatDecWinIds,
             flatDecMeta,
+            flatEncFarFieldIds,
+            flatDecFarFieldIds,
             flatTargets,
             flatSmtRivals,
             flatStepSyntaxU32,
@@ -10490,6 +10900,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const M = this.outputMacroSlots;
         const SrcWSlots = this.srcWinSlots;
         const DecWSlots = this.decWinSlots;
+        const FFSlots = this.farFieldSlots;
         const MetaD = this.metaDim;
         const S = srcTexts.length;
         const effBeam = Math.max(1, beamWidth | 0);
@@ -10523,6 +10934,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const stepEncMeta = new Int32Array(chunkCap * MetaD);
         const stepDecWin = new Int32Array(chunkCap * DecWSlots);
         const stepDecMeta = new Int32Array(chunkCap * MetaD);
+        const stepEncFF = new Int32Array(chunkCap * FFSlots).fill(-1);
+        const stepDecFF = new Int32Array(chunkCap * FFSlots).fill(-1);
         const stepSyn = new Uint32Array(chunkCap * M * 2);
         const negDraft = new Int32Array(chunkCap * M).fill(-1);
 
@@ -10551,6 +10964,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 stepEncMeta.fill(0, 0, B * MetaD);
                 stepDecWin.fill(-1, 0, B * DecWSlots);
                 stepDecMeta.fill(0, 0, B * MetaD);
+                stepEncFF.fill(-1, 0, B * FFSlots);
+                stepDecFF.fill(-1, 0, B * FFSlots);
                 stepSyn.fill(0, 0, BOut * 2);
 
                 for (let slot = 0; slot < B; slot++) {
@@ -10563,7 +10978,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                         stepDecMeta, slot * MetaD,
                         stepSyn, slot * M * 2,
                         0, 0, null,
-                        job.bm.ids, job.bm.ids.length
+                        job.bm.ids, job.bm.ids.length,
+                        stepEncFF, slot * FFSlots,
+                        stepDecFF, slot * FFSlots
                     );
                     this._stampDirectionMeta(stepEncMeta, slot * MetaD, stepDecMeta, slot * MetaD, dirSign, ordSign);
                 }
@@ -10572,6 +10989,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 dev.queue.writeBuffer(arena.encMetaBuf, 0, stepEncMeta.subarray(0, B * MetaD));
                 dev.queue.writeBuffer(arena.decWinIdsBuf, 0, stepDecWin.subarray(0, B * DecWSlots));
                 dev.queue.writeBuffer(arena.decMetaBuf, 0, stepDecMeta.subarray(0, B * MetaD));
+                if (this.enableQuantizedFarField640) {
+                    dev.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, stepEncFF.subarray(0, B * FFSlots));
+                    dev.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, stepDecFF.subarray(0, B * FFSlots));
+                }
                 dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, stepSyn.subarray(0, BOut * 2));
                 dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, negDraft.subarray(0, BOut));
 
@@ -10749,10 +11170,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
         const bestChoiceByJobSlot = new Int32Array(totalJobs * M).fill(-1);
         const chunkCap = Math.max(1, Math.min(256, Math.floor((arena.computeBatchCap | 0) / M)));
+        const FFSlots = this.farFieldSlots;
         const pSrc = new Int32Array(chunkCap * SrcWSlots);
         const pEM = new Int32Array(chunkCap * MetaD);
         const pDec = new Int32Array(chunkCap * DecWSlots);
         const pDM = new Int32Array(chunkCap * MetaD);
+        const pEncFF = new Int32Array(chunkCap * FFSlots).fill(-1);
+        const pDecFF = new Int32Array(chunkCap * FFSlots).fill(-1);
         const pSyn = new Uint32Array(chunkCap * M * 2);
         const pDraft = new Int32Array(chunkCap * M);
 
@@ -10763,6 +11187,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pEM.fill(0, 0, B * MetaD);
             pDec.fill(-1, 0, B * DecWSlots);
             pDM.fill(0, 0, B * MetaD);
+            pEncFF.fill(-1, 0, B * FFSlots);
+            pDecFF.fill(-1, 0, B * FFSlots);
             pSyn.fill(0, 0, BOut * 2);
             pDraft.fill(-1, 0, BOut);
 
@@ -10772,7 +11198,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     jb.encSrc, jb.hist4, jb.tBase, jb.covered,
                     pSrc, j * SrcWSlots, pEM, j * MetaD, pDec, j * DecWSlots, pDM, j * MetaD,
                     pSyn, j * M * 2, 0, 0, jb.right2,
-                    jb.prefixIds, jb.tBase
+                    jb.prefixIds, jb.tBase,
+                    pEncFF, j * FFSlots, pDecFF, j * FFSlots
                 );
                 this._stampDirectionMeta(pEM, j * MetaD, pDM, j * MetaD, dirSign, ordSign);
                 for (let ms = 0; ms < M; ms++) pDraft[j * M + ms] = jb.slotIds[ms];
@@ -10782,6 +11209,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(arena.encMetaBuf, 0, pEM.subarray(0, B * MetaD));
             dev.queue.writeBuffer(arena.decWinIdsBuf, 0, pDec.subarray(0, B * DecWSlots));
             dev.queue.writeBuffer(arena.decMetaBuf, 0, pDM.subarray(0, B * MetaD));
+            if (this.enableQuantizedFarField640) {
+                dev.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, pEncFF.subarray(0, B * FFSlots));
+                dev.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, pDecFF.subarray(0, B * FFSlots));
+            }
             dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, pSyn.subarray(0, BOut * 2));
             dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, pDraft.subarray(0, BOut));
 
@@ -10847,6 +11278,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const M = this.outputMacroSlots;
         const SrcWSlots = this.srcWinSlots;
         const DecWSlots = this.decWinSlots;
+        const FFSlots = this.farFieldSlots;
         const MetaD = this.metaDim;
 
         const tileJobs = [];
@@ -10910,6 +11342,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const pEM = new Int32Array(chunkCap * MetaD);
         const pDec = new Int32Array(chunkCap * DecWSlots);
         const pDM = new Int32Array(chunkCap * MetaD);
+        const pEncFF = new Int32Array(chunkCap * FFSlots).fill(-1);
+        const pDecFF = new Int32Array(chunkCap * FFSlots).fill(-1);
         const pSyn = new Uint32Array(chunkCap * M * 2);
         const pDraft = new Int32Array(chunkCap * M);
 
@@ -10920,6 +11354,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pEM.fill(0, 0, B * MetaD);
             pDec.fill(-1, 0, B * DecWSlots);
             pDM.fill(0, 0, B * MetaD);
+            pEncFF.fill(-1, 0, B * FFSlots);
+            pDecFF.fill(-1, 0, B * FFSlots);
             pSyn.fill(0, 0, BOut * 2);
             pDraft.fill(-1, 0, BOut);
 
@@ -10929,7 +11365,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     jb.encSrc, jb.hist4, jb.tBase, jb.covered,
                     pSrc, j * SrcWSlots, pEM, j * MetaD, pDec, j * DecWSlots, pDM, j * MetaD,
                     pSyn, j * M * 2, 0, 0, null,
-                    jb.prefixIds, jb.tBase
+                    jb.prefixIds, jb.tBase,
+                    pEncFF, j * FFSlots, pDecFF, j * FFSlots
                 );
                 this._stampDirectionMeta(pEM, j * MetaD, pDM, j * MetaD, jb.langDir, jb.seqOrder);
                 for (let ms = 0; ms < M; ms++) pDraft[j * M + ms] = jb.slotIds[ms];
@@ -10938,6 +11375,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             dev.queue.writeBuffer(arena.encMetaBuf, 0, pEM.subarray(0, B * MetaD));
             dev.queue.writeBuffer(arena.decWinIdsBuf, 0, pDec.subarray(0, B * DecWSlots));
             dev.queue.writeBuffer(arena.decMetaBuf, 0, pDM.subarray(0, B * MetaD));
+            if (this.enableQuantizedFarField640) {
+                dev.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, pEncFF.subarray(0, B * FFSlots));
+                dev.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, pDecFF.subarray(0, B * FFSlots));
+            }
             dev.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, pSyn.subarray(0, BOut * 2));
             dev.queue.writeBuffer(arena.draftCurrIdsBuf, 0, pDraft.subarray(0, BOut));
 

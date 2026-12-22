@@ -525,6 +525,16 @@ export function writeMacro4ShardFile(shardPath, pk, metaExtra = {}) {
     const synU32 = pk.flatStepSyntaxU32;
     const goldSeamI8 = new Int8Array(pk.flatGoldSeamSlots.length);
     for (let i = 0; i < goldSeamI8.length; i++) goldSeamI8[i] = pk.flatGoldSeamSlots[i];
+    const hasFarField = Boolean(pk.flatEncFarFieldIds && pk.flatDecFarFieldIds && pk.flatEncFarFieldIds.length === N * 16);
+    const FFSlots = hasFarField ? 16 : 0;
+    const encFFI16 = hasFarField ? new Int16Array(N * FFSlots) : null;
+    const decFFI16 = hasFarField ? new Int16Array(N * FFSlots) : null;
+    if (hasFarField) {
+        for (let i = 0; i < N * FFSlots; i++) {
+            encFFI16[i] = pk.flatEncFarFieldIds[i];
+            decFFI16[i] = pk.flatDecFarFieldIds[i];
+        }
+    }
 
     let realTokens = 0;
     for (let i = 0; i < tgtU16.length; i++) {
@@ -540,6 +550,7 @@ export function writeMacro4ShardFile(shardPath, pk, metaExtra = {}) {
         srcWinSlots: SrcWSlots,
         decWinSlots: DecWSlots,
         metaDim: MetaD,
+        farFieldSlots: FFSlots,
         ...metaExtra
     };
     const headerBuf = Buffer.from(JSON.stringify(headerObj), 'utf8');
@@ -552,7 +563,8 @@ export function writeMacro4ShardFile(shardPath, pk, metaExtra = {}) {
         align4(decMetaI16.byteLength),
         align4(tgtU16.byteLength),
         synU32.byteLength,
-        align4(goldSeamI8.byteLength)
+        align4(goldSeamI8.byteLength),
+        ...(hasFarField ? [align4(encFFI16.byteLength), align4(decFFI16.byteLength)] : [])
     ];
     const totalBytes = 8 + headerPaddedLen + secLens.reduce((a, b) => a + b, 0);
     const out = Buffer.alloc(totalBytes);
@@ -572,6 +584,10 @@ export function writeMacro4ShardFile(shardPath, pk, metaExtra = {}) {
     writeView(tgtU16, secLens[4]);
     writeView(synU32, secLens[5]);
     writeView(goldSeamI8, secLens[6]);
+    if (hasFarField) {
+        writeView(encFFI16, secLens[7]);
+        writeView(decFFI16, secLens[8]);
+    }
 
     fs.mkdirSync(path.dirname(shardPath), { recursive: true });
     fs.writeFileSync(shardPath, out);
@@ -597,6 +613,7 @@ export async function readMacro4ShardFileAsync(shardPath) {
     const SrcW = header.srcWinSlots;
     const DecW = header.decWinSlots;
     const MetaD = header.metaDim;
+    const FFSlots = header.farFieldSlots || 0;
     const NOut = N * M;
 
     let off = 8 + align4(headerLen);
@@ -613,6 +630,8 @@ export async function readMacro4ShardFileAsync(shardPath) {
     const tgtU16 = new Uint16Array(sliceCopy(NOut * 2));
     const flatStepSyntaxU32 = new Uint32Array(sliceCopy(NOut * 2 * 4));
     const goldI8 = new Int8Array(sliceCopy(N));
+    const encFFI16 = FFSlots > 0 ? new Int16Array(sliceCopy(N * FFSlots * 2)) : null;
+    const decFFI16 = FFSlots > 0 ? new Int16Array(sliceCopy(N * FFSlots * 2)) : null;
 
     // Inflate compact disk views into GPU-ready Int32Arrays
     const flatEncMeta = new Int32Array(encMetaI16.length);
@@ -626,6 +645,16 @@ export async function readMacro4ShardFileAsync(shardPath) {
     const flatSmtRivals = new Int32Array(NOut).fill(-1);
     const flatGoldSeamSlots = new Int32Array(N);
     for (let i = 0; i < N; i++) flatGoldSeamSlots[i] = goldI8[i];
+    let flatEncFarFieldIds = null;
+    let flatDecFarFieldIds = null;
+    if (FFSlots > 0 && encFFI16 && decFFI16) {
+        flatEncFarFieldIds = new Int32Array(encFFI16.length);
+        flatDecFarFieldIds = new Int32Array(decFFI16.length);
+        for (let i = 0; i < encFFI16.length; i++) {
+            flatEncFarFieldIds[i] = encFFI16[i];
+            flatDecFarFieldIds[i] = decFFI16[i];
+        }
+    }
 
     return {
         header,
@@ -636,6 +665,7 @@ export async function readMacro4ShardFileAsync(shardPath) {
         flatEncMeta,
         flatDecWinIds,
         flatDecMeta,
+        ...(flatEncFarFieldIds ? { flatEncFarFieldIds, flatDecFarFieldIds } : {}),
         flatTargets,
         flatSmtRivals,
         flatStepSyntaxU32,
@@ -649,13 +679,17 @@ function concatPackedChunks(chunks, model) {
     const M = model.outputMacroSlots;
     const SrcW = model.srcWinSlots;
     const DecW = model.decWinSlots;
+    const FFSlots = model.farFieldSlots || 16;
     const MetaD = model.metaDim;
     const totalOut = totalSteps * M;
+    const hasFF = chunks.every((c) => c.flatEncFarFieldIds && c.flatDecFarFieldIds);
 
     const flatSrcWinIds = new Int32Array(totalSteps * SrcW);
     const flatEncMeta = new Int32Array(totalSteps * MetaD);
     const flatDecWinIds = new Int32Array(totalSteps * DecW);
     const flatDecMeta = new Int32Array(totalSteps * MetaD);
+    const flatEncFarFieldIds = hasFF ? new Int32Array(totalSteps * FFSlots).fill(-1) : null;
+    const flatDecFarFieldIds = hasFF ? new Int32Array(totalSteps * FFSlots).fill(-1) : null;
     const flatTargets = new Int32Array(totalOut);
     const flatSmtRivals = new Int32Array(totalOut).fill(-1);
     const flatStepSyntaxU32 = new Uint32Array(totalOut * 2);
@@ -664,11 +698,14 @@ function concatPackedChunks(chunks, model) {
     let stepOff = 0;
     for (const c of chunks) {
         const s = c.numSteps;
-        const o = s * M;
         flatSrcWinIds.set(c.flatSrcWinIds, stepOff * SrcW);
         flatEncMeta.set(c.flatEncMeta, stepOff * MetaD);
         flatDecWinIds.set(c.flatDecWinIds, stepOff * DecW);
         flatDecMeta.set(c.flatDecMeta, stepOff * MetaD);
+        if (hasFF) {
+            flatEncFarFieldIds.set(c.flatEncFarFieldIds, stepOff * FFSlots);
+            flatDecFarFieldIds.set(c.flatDecFarFieldIds, stepOff * FFSlots);
+        }
         flatTargets.set(c.flatTargets, stepOff * M);
         flatStepSyntaxU32.set(c.flatStepSyntaxU32, stepOff * M * 2);
         flatGoldSeamSlots.set(c.flatGoldSeamSlots, stepOff);
@@ -678,6 +715,7 @@ function concatPackedChunks(chunks, model) {
         numSteps: totalSteps,
         numOutputSlots: totalOut,
         flatSrcWinIds, flatEncMeta, flatDecWinIds, flatDecMeta,
+        ...(hasFF ? { flatEncFarFieldIds, flatDecFarFieldIds } : {}),
         flatTargets, flatSmtRivals, flatStepSyntaxU32, flatGoldSeamSlots
     };
 }
@@ -833,12 +871,23 @@ export async function* streamPrefetchedShards(manifestOrDir, {
 export function uploadPackedRangeToGPU(device, model, pk, stepStart, stepCount) {
     const arena = model._gpuArena;
     const M = model.outputMacroSlots;
+    const FFSlots = model.farFieldSlots || 16;
     const os = stepStart * M;
     const oc = stepCount * M;
     device.queue.writeBuffer(arena.srcWinIdsBuf, 0, pk.flatSrcWinIds.subarray(stepStart * model.srcWinSlots, (stepStart + stepCount) * model.srcWinSlots));
     device.queue.writeBuffer(arena.encMetaBuf, 0, pk.flatEncMeta.subarray(stepStart * model.metaDim, (stepStart + stepCount) * model.metaDim));
     device.queue.writeBuffer(arena.decWinIdsBuf, 0, pk.flatDecWinIds.subarray(stepStart * model.decWinSlots, (stepStart + stepCount) * model.decWinSlots));
     device.queue.writeBuffer(arena.decMetaBuf, 0, pk.flatDecMeta.subarray(stepStart * model.metaDim, (stepStart + stepCount) * model.metaDim));
+    if (model.enableQuantizedFarField640) {
+        if (pk.flatEncFarFieldIds && pk.flatDecFarFieldIds) {
+            device.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, pk.flatEncFarFieldIds.subarray(stepStart * FFSlots, (stepStart + stepCount) * FFSlots));
+            device.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, pk.flatDecFarFieldIds.subarray(stepStart * FFSlots, (stepStart + stepCount) * FFSlots));
+        } else {
+            const neg = new Int32Array(stepCount * FFSlots).fill(-1);
+            device.queue.writeBuffer(arena.encFarFieldIdsBuf, 0, neg);
+            device.queue.writeBuffer(arena.decFarFieldIdsBuf, 0, neg);
+        }
+    }
     device.queue.writeBuffer(arena.tgtIdsBuf, 0, pk.flatTargets.subarray(os, os + oc));
     device.queue.writeBuffer(arena.smtRivalsBuf, 0, pk.flatSmtRivals.subarray(os, os + oc));
     device.queue.writeBuffer(arena.stepSyntaxStateBuf, 0, pk.flatStepSyntaxU32.subarray(os * 2, (os + oc) * 2));
@@ -1321,10 +1370,14 @@ export function permutePackedMacro4Steps(model, pk, seed = 1597) {
     }
     const M = model.outputMacroSlots;
     const S = model.srcWinSlots, D = model.decWinSlots, MD = model.metaDim;
+    const FF = model.farFieldSlots || 16;
+    const hasFF = Boolean(pk.flatEncFarFieldIds && pk.flatDecFarFieldIds);
     const flatSrcWinIds = new Int32Array(pk.flatSrcWinIds.length);
     const flatEncMeta = new Int32Array(pk.flatEncMeta.length);
     const flatDecWinIds = new Int32Array(pk.flatDecWinIds.length);
     const flatDecMeta = new Int32Array(pk.flatDecMeta.length);
+    const flatEncFarFieldIds = hasFF ? new Int32Array(pk.flatEncFarFieldIds.length) : null;
+    const flatDecFarFieldIds = hasFF ? new Int32Array(pk.flatDecFarFieldIds.length) : null;
     const flatTargets = new Int32Array(pk.flatTargets.length);
     const flatSmtRivals = new Int32Array(pk.flatSmtRivals.length);
     const flatStepSyntaxU32 = new Uint32Array(pk.flatStepSyntaxU32.length);
@@ -1335,6 +1388,10 @@ export function permutePackedMacro4Steps(model, pk, seed = 1597) {
         flatEncMeta.set(pk.flatEncMeta.subarray(src * MD, (src + 1) * MD), dst * MD);
         flatDecWinIds.set(pk.flatDecWinIds.subarray(src * D, (src + 1) * D), dst * D);
         flatDecMeta.set(pk.flatDecMeta.subarray(src * MD, (src + 1) * MD), dst * MD);
+        if (hasFF) {
+            flatEncFarFieldIds.set(pk.flatEncFarFieldIds.subarray(src * FF, (src + 1) * FF), dst * FF);
+            flatDecFarFieldIds.set(pk.flatDecFarFieldIds.subarray(src * FF, (src + 1) * FF), dst * FF);
+        }
         flatTargets.set(pk.flatTargets.subarray(src * M, (src + 1) * M), dst * M);
         flatSmtRivals.set(pk.flatSmtRivals.subarray(src * M, (src + 1) * M), dst * M);
         flatStepSyntaxU32.set(pk.flatStepSyntaxU32.subarray(src * M * 2, (src + 1) * M * 2), dst * M * 2);
@@ -1343,6 +1400,7 @@ export function permutePackedMacro4Steps(model, pk, seed = 1597) {
     return {
         ...pk,
         flatSrcWinIds, flatEncMeta, flatDecWinIds, flatDecMeta,
+        ...(hasFF ? { flatEncFarFieldIds, flatDecFarFieldIds } : {}),
         flatTargets, flatSmtRivals, flatStepSyntaxU32, flatGoldSeamSlots
     };
 }
@@ -1365,13 +1423,20 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
     normalizeCodebookAtEnd = false,
     normalizeTileProjEvery = 0,
     tileProjMaxStreamQ6 = 0,
-    tileProjTargetStreamQ6 = 0
+    tileProjTargetStreamQ6 = 0,
+    normLoopRowsEvery = 0,
+    hiLoopMeanQ6 = 56,
+    targetLoopMeanQ6 = 52,
+    hiInMeanQ6 = 64,
+    targetInMeanQ6 = 56,
+    normalizeLoopInputs = true
 } = {}) {
     const t0 = performance.now();
     let optSteps = 0;
     let totalMacroSteps = 0;
     let totalRealToks = 0;
     let totalTileProjRescaledStreams = 0;
+    let totalLoopRowNormCalls = 0;
     let accumCount = 0;
     let rng = (seed >>> 0) || 1597;
     const M = model.outputMacroSlots;
@@ -1415,6 +1480,16 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
             if (doStep) {
                 accumCount = 0;
                 optSteps++;
+                if (normLoopRowsEvery > 0 && (optSteps % normLoopRowsEvery) === 0 && typeof model.normalizeLoopWeightRowsGPU === 'function') {
+                    model.normalizeLoopWeightRowsGPU({
+                        hiLoopMeanQ6,
+                        targetLoopMeanQ6,
+                        hiInMeanQ6,
+                        targetInMeanQ6,
+                        normalizeInputs: normalizeLoopInputs
+                    });
+                    totalLoopRowNormCalls++;
+                }
                 if (normalizeCodebookEvery > 0 && (optSteps % normalizeCodebookEvery) === 0) {
                     await model._syncTiedTileCodebookGpuToHost({ normalizeRows: true });
                 }
@@ -1435,6 +1510,7 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
         macroStepsProcessed: totalMacroSteps,
         approxTokensProcessed: totalRealToks,
         tileProjRescaledStreams: totalTileProjRescaledStreams,
+        loopRowNormCalls: totalLoopRowNormCalls,
         wallS: +wallS.toFixed(2),
         tokPerSec: Math.round(totalRealToks / wallS)
     };

@@ -8,6 +8,8 @@
  *   - Stage 3B: `enableGlobalSentenceHorizon` (Out-of-window source & distant target prefix Walsh horizon folding).
  *   - Stage 4A: `concatenateStreamModels` (0-ULP zero-interference stream-axis concatenation K x P_sub -> (K * P_sub)).
  *   - Stage 4B: `activeStreamsPerStep` (Pure-integer Sparse Energy-Gated MoE with 4-band Macro-4 balance & aux-free load balancing).
+ *   - Stage 5A: `enableInLoopStreamNorm` + `exactLoopAdjoint` + `normalizeLoopWeightRowsGPU` (Per-Row L1 Hypersphere Lock).
+ *   - Stage 5B: `enableQuantizedFarField640` (Dedicated Zero-Interference Learned cTok Far-Field Channel + .nmk4 & 0-ULP Ckpt).
  */
 
 import assert from 'node:assert/strict';
@@ -24,7 +26,9 @@ import {
     GoldenBilingualBpeCodec,
     concatenateStreamModels,
     trainStepsOnShardsGPU,
-    evaluatePackedTopKOnGPU
+    evaluatePackedTopKOnGPU,
+    writeMacro4ShardFile,
+    readMacro4ShardFileAsync
 } from '../../deep_learning/GoldenWmtStreamingAndDiLoCo.js';
 
 const DATA_DIR = path.resolve(import.meta.dirname, '../../data/wmt14_fr_en');
@@ -52,13 +56,14 @@ async function main() {
     for (const fmt of ['gloat16', 'gloat8', 'i16']) {
         for (const [k, src] of [
             ['fwd', buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: fmt })],
-            ['bwd', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt })]
+            ['bwd', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt })],
+            ['bwd_exact_adjoint', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true })]
         ]) {
             const bad = src.match(/\b(f32|f16|vec[234]<f)\b/g);
             assert.equal(bad, null, `Unexpected float token in ${fmt} ${k} WGSL: ${bad}`);
         }
     }
-    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat16, gloat8, and i16.');
+    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat16, gloat8, and i16 (including exactLoopAdjoint).');
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'numerak_arch_upgrades_'));
     try {
@@ -432,8 +437,158 @@ async function main() {
             console.log(`[PASS] Stages 4A+4B: 4-band Top-8 router + 32/32 aux-free LB + 0-ULP concat + Sparse-MoE 0-ULP ckpt (Top1=${evMoe1.top1}%) + gloat8/i16 smoke passed!`);
         }
 
+        // -------------------------------------------------------------------
+        // 4. Stage 5A (StreamNorm + ExactAdjoint + Per-Row Loop L1 Norm) & Stage 5B (Dedicated Zero-Interference FarField)
+        // -------------------------------------------------------------------
+        {
+            const common5 = {
+                device, maxSourceVocab: codec.vocabSize, maxTargetVocab: codec.vocabSize,
+                parallelStreams: 8, streamDim: 128, tileCodeDim: 128, encLoops: 4, decLoops: 4,
+                outputMacroSlots: 4, weightFormat: 'gloat16',
+                tieBilingualCodebook: true, preprojectCrossEnc: true, numUntiedLoopStages: 3,
+                enableCrossStreamFwht: true, enableGlobalSentenceHorizon: true,
+                enableInLoopStreamNorm: true
+            };
+
+            // 5A: Per-row spherical L1 norm rescales over-cap rows to target while leaving healthy rows bit-exact untouched
+            const mNorm = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({ ...common5, enableQuantizedFarField640: false });
+            mNorm.tokenizer.attachSharedBpeCodec(codec);
+            mNorm._initWeights(1597);
+            const arN = mNorm._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+            const Ds = mNorm.streamDim;
+            const rowPairs = Ds >> 1;
+            const injectWords = new Uint32Array(2 * rowPairs);
+            const packI16 = (a, b) => ((a & 0xffff) | ((b & 0xffff) << 16)) >>> 0;
+            for (let p = 0; p < rowPairs; p++) {
+                // Row 0: healthy row (|w| = 30 <= 56) -> MUST stay 0-ULP bit-exact!
+                injectWords[p] = packI16((p & 1) ? 30 : -30, (p & 1) ? -30 : 30);
+                // Row 1: hot row (|w| = 120 > 56) -> MUST rescale to ~52 while preserving signs!
+                injectWords[rowPairs + p] = packI16((p & 1) ? 120 : -120, (p & 1) ? -120 : 120);
+            }
+            device.queue.writeBuffer(arN.wDecLoopBufs[0], 0, injectWords);
+            const normRep = mNorm.normalizeLoopWeightRowsGPU({
+                hiLoopMeanQ6: 56, targetLoopMeanQ6: 52, hiInMeanQ6: 68, targetInMeanQ6: 62, normalizeInputs: true
+            });
+            assert.ok(normRep.normalizedMatrices >= 8, `Expected >=8 normalized matrices, got ${normRep.normalizedMatrices}`);
+            const afterWords = await readGpuBufferTyped(device, arN.wDecLoopBufs[0], 0, 2 * rowPairs, Uint32Array);
+            let healthyDiff = 0;
+            let hotL1 = 0;
+            let signMismatch = 0;
+            for (let p = 0; p < rowPairs; p++) {
+                if (afterWords[p] !== injectWords[p]) healthyDiff++;
+                const w = afterWords[rowPairs + p];
+                const lo = (w << 16) >> 16;
+                const hi = w >> 16;
+                hotL1 += Math.abs(lo) + Math.abs(hi);
+                const expSignLo = (p & 1) ? 1 : -1;
+                if (Math.sign(lo) !== expSignLo || Math.sign(hi) !== -expSignLo) signMismatch++;
+            }
+            const hotMean = hotL1 / Ds;
+            assert.equal(healthyDiff, 0, `Healthy row must stay bit-exact untouched, got ${healthyDiff} diffs`);
+            assert.equal(signMismatch, 0, `Hot row normalization flipped signs: ${signMismatch}`);
+            assert.ok(hotMean >= 50 && hotMean <= 54, `Expected rescaled hot row mean in [50, 54], got ${hotMean}`);
+
+            // 5B: Dedicated zero-interference far-field slice (encCtxDim === 128 + 64 + 128 = 320), .nmk4 roundtrip, 0-ULP ckpt & decode
+            const mFF = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({ ...common5, enableQuantizedFarField640: true });
+            assert.equal(mFF.encCtxDim, 320, `Expected encCtxDim=320 for 128d FarField, got ${mFF.encCtxDim}`);
+            assert.equal(mFF.decCtxDim, 320, `Expected decCtxDim=320 for 128d FarField, got ${mFF.decCtxDim}`);
+            mFF.tokenizer.attachSharedBpeCodec(codec);
+            mFF._initWeights(1597);
+            const arFF = mFF._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+
+            const longPair = {
+                fr: 'hier matin à paris le comité européen examine attentivement les nouvelles mesures économiques proposées par les ministres des finances pendant la réunion annuelle avec beaucoup de prudence politique',
+                en: 'yesterday morning in paris the european committee carefully examines the new economic measures proposed by the finance ministers during the annual meeting with great political caution'
+            };
+            const pkLong = mFF.packBidirectionalDataset([longPair, ...trainPairs.slice(0, 4)], { mode: '2way_bilingual', enableMaskedDraft: false });
+            assert.ok(pkLong.flatEncFarFieldIds && pkLong.flatEncFarFieldIds.some((id) => id >= 0), 'Expected non-empty encoder far-field IDs on long sentence');
+            assert.ok(pkLong.flatDecFarFieldIds && pkLong.flatDecFarFieldIds.some((id) => id >= 0), 'Expected non-empty decoder far-field IDs on long sentence');
+
+            // Verify .nmk4 shard write/read preserves flatEncFarFieldIds & flatDecFarFieldIds bit-exact
+            const shardPath = path.join(tmpRoot, 'stage5_ff.nmk4');
+            writeMacro4ShardFile(shardPath, pkLong);
+            const pkReloaded = await readMacro4ShardFileAsync(shardPath);
+            assert.equal(pkReloaded.flatEncFarFieldIds.length, pkLong.flatEncFarFieldIds.length);
+            assert.equal(pkReloaded.flatDecFarFieldIds.length, pkLong.flatDecFarFieldIds.length);
+            for (let i = 0; i < pkLong.flatEncFarFieldIds.length; i++) {
+                assert.equal(pkReloaded.flatEncFarFieldIds[i], pkLong.flatEncFarFieldIds[i]);
+                assert.equal(pkReloaded.flatDecFarFieldIds[i], pkLong.flatDecFarFieldIds[i]);
+            }
+
+            // Verify 0.00% local [0..127] dilution & active non-zero far-field slice [192..319]
+            const Bchk = Math.min(8, pkLong.numSteps);
+            const cTokInit = await readGpuBufferTyped(device, arN.cTokBuf, 0, arN.cTokBuf.size >> 2, Uint32Array);
+            const wSeamInit = await readGpuBufferTyped(device, arN.wSeamBuf, 0, arN.wSeamBuf.size >> 2, Uint32Array);
+            device.queue.writeBuffer(arFF.cTokBuf, 0, cTokInit);
+            device.queue.writeBuffer(arFF.wSeamBuf, 0, wSeamInit);
+            for (const ar of [arN, arFF]) {
+                device.queue.writeBuffer(ar.srcWinIdsBuf, 0, pkLong.flatSrcWinIds.subarray(0, Bchk * 16));
+                device.queue.writeBuffer(ar.encMetaBuf, 0, pkLong.flatEncMeta.subarray(0, Bchk * 64));
+                device.queue.writeBuffer(ar.decWinIdsBuf, 0, pkLong.flatDecWinIds.subarray(0, Bchk * 6));
+                device.queue.writeBuffer(ar.decMetaBuf, 0, pkLong.flatDecMeta.subarray(0, Bchk * 64));
+                device.queue.writeBuffer(ar.encFarFieldIdsBuf, 0, pkLong.flatEncFarFieldIds.subarray(0, Bchk * 16));
+                device.queue.writeBuffer(ar.decFarFieldIdsBuf, 0, pkLong.flatDecFarFieldIds.subarray(0, Bchk * 16));
+            }
+            await mNorm._runForwardEncDecGPU(Bchk, { encLoops: 4, decLoops: 4, useExactHalting: false });
+            await mFF._runForwardEncDecGPU(Bchk, { encLoops: 4, decLoops: 4, useExactHalting: false });
+            const ctxOff = await readGpuBufferTyped(device, arN.encCtxBuf, 0, Bchk * mNorm.encCtxDim, Int32Array);
+            const ctxOn = await readGpuBufferTyped(device, arFF.encCtxBuf, 0, Bchk * mFF.encCtxDim, Int32Array);
+            let localDiff = 0;
+            let ffEnergy = 0;
+            for (let b = 0; b < Bchk; b++) {
+                for (let j = 0; j < 192; j++) {
+                    if (ctxOn[b * 320 + j] !== ctxOff[b * 192 + j]) localDiff++;
+                }
+                for (let j = 192; j < 320; j++) ffEnergy += Math.abs(ctxOn[b * 320 + j]);
+            }
+            assert.equal(localDiff, 0, `Dedicated FarField MUST NOT alter local [0..191] context, got ${localDiff} diffs`);
+            assert.ok(ffEnergy > 0, 'Dedicated FarField slice [192..319] must be non-zero on long sentences');
+
+            // Train with ExactAdjoint (including anchor_v skip adjoint) + LoopRowNorm + FarField, verify wIn & FF cols move, save & 0-ULP reload!
+            const ffInitSec = (await mFF.readDecodedParamSectionsFromGPU()).sections;
+            await trainStepsOnShardsGPU(device, mFF, Array(12).fill(pkReloaded), {
+                maxOptimizerSteps: 12, miniBatchSteps: 32, shuffleSteps: true,
+                lrCode: 160, lrLoop: 160, lrIn: 48, boltzmannStepQuantum: 1,
+                seed: 5511, normalizeCodebookEvery: 0, normalizeTileProjEvery: 0,
+                normLoopRowsEvery: 2, hiLoopMeanQ6: 64, targetLoopMeanQ6: 58, hiInMeanQ6: 68, targetInMeanQ6: 62
+            });
+            const ffAfterSec = (await mFF.readDecodedParamSectionsFromGPU()).sections;
+            let ffEncMoved = 0, ffDecMoved = 0;
+            for (let r = 0; r < mFF.hidDim; r++) {
+                const base = r * mFF.encCtxDim;
+                for (let c = 192; c < mFF.encCtxDim; c++) {
+                    if (ffAfterSec.wEncInPacked[base + c] !== ffInitSec.wEncInPacked[base + c]) ffEncMoved++;
+                    if (ffAfterSec.wDecInPacked[base + c] !== ffInitSec.wDecInPacked[base + c]) ffDecMoved++;
+                }
+            }
+            assert.ok(ffEncMoved > 0 && ffDecMoved > 0, `Expected anchor-skip adjoint to train both enc & dec FarField columns, got enc=${ffEncMoved}, dec=${ffDecMoved}`);
+            const evFF1 = await evaluatePackedTopKOnGPU(device, mFF, pkReloaded);
+            const ffCkpt = path.join(tmpRoot, 's5_ff_ckpt');
+            await mFF.saveWeightsToDisk(ffCkpt);
+            const decSmoke = await mFF.translateBidirectionalBatchGPU([longPair.fr], {
+                direction: 'fr->en', beamWidth: 2, useRL: false, useCycleRerank: true, usePass2Gibbs: true
+            });
+            assert.equal(decSmoke.translations.length, 1);
+            await device.queue.onSubmittedWorkDone();
+            mNorm.destroy();
+            mFF.destroy();
+
+            const mFFReload = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({ ...common5, enableQuantizedFarField640: true });
+            mFFReload.tokenizer.attachSharedBpeCodec(codec);
+            mFFReload._initWeights(1597);
+            mFFReload._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+            mFFReload.loadWeightsFromDisk(ffCkpt);
+            const evFF2 = await evaluatePackedTopKOnGPU(device, mFFReload, pkReloaded);
+            assert.equal(evFF2.top1, evFF1.top1, 'Stage 5B 0-ULP FarField checkpoint Top-1 mismatch');
+            assert.equal(evFF2.top5, evFF1.top5, 'Stage 5B 0-ULP FarField checkpoint Top-5 mismatch');
+            await device.queue.onSubmittedWorkDone();
+            mFFReload.destroy();
+
+            console.log(`[PASS] Stages 5A+5B: Per-row L1 norm (healthyDiff=0, hotMean=${hotMean.toFixed(1)}) + AnchorAdjoint FF wake-up (encMoved=${ffEncMoved}, decMoved=${ffDecMoved}) + Dedicated FarField (localDiff=0, ffEnergy=${ffEnergy}) + .nmk4 & 0-ULP ckpt (Top1=${evFF1.top1}%) + decode smoke passed!`);
+        }
+
         assert.equal(dawnErrs, 0, `Expected 0 Dawn WebGPU errors, got ${dawnErrs}`);
-        console.log('ALL STAGES 1-4 PURE-INTEGER ARCHITECTURAL UPGRADE TESTS PASSED.');
+        console.log('ALL STAGES 1-5 PURE-INTEGER ARCHITECTURAL UPGRADE TESTS PASSED.');
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
