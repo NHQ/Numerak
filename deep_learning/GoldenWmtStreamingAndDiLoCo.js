@@ -1308,12 +1308,55 @@ export function softNormalizeDecodedCodebooksQ(decodedState, tileCodeDim) {
  * Run a batch of local training steps on a single GPU model from an array of prefetched shards
  * (stopping after `maxSteps` optimizer steps or end of shard pass).
  */
+export function permutePackedMacro4Steps(model, pk, seed = 1597) {
+    const N = pk.numSteps;
+    if (N <= 1) return pk;
+    const order = new Int32Array(N);
+    for (let i = 0; i < N; i++) order[i] = i;
+    let rng = (seed >>> 0) || 1597;
+    for (let i = N - 1; i > 0; i--) {
+        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+        const j = rng % (i + 1);
+        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+    }
+    const M = model.outputMacroSlots;
+    const S = model.srcWinSlots, D = model.decWinSlots, MD = model.metaDim;
+    const flatSrcWinIds = new Int32Array(pk.flatSrcWinIds.length);
+    const flatEncMeta = new Int32Array(pk.flatEncMeta.length);
+    const flatDecWinIds = new Int32Array(pk.flatDecWinIds.length);
+    const flatDecMeta = new Int32Array(pk.flatDecMeta.length);
+    const flatTargets = new Int32Array(pk.flatTargets.length);
+    const flatSmtRivals = new Int32Array(pk.flatSmtRivals.length);
+    const flatStepSyntaxU32 = new Uint32Array(pk.flatStepSyntaxU32.length);
+    const flatGoldSeamSlots = new Int32Array(pk.flatGoldSeamSlots.length);
+    for (let dst = 0; dst < N; dst++) {
+        const src = order[dst];
+        flatSrcWinIds.set(pk.flatSrcWinIds.subarray(src * S, (src + 1) * S), dst * S);
+        flatEncMeta.set(pk.flatEncMeta.subarray(src * MD, (src + 1) * MD), dst * MD);
+        flatDecWinIds.set(pk.flatDecWinIds.subarray(src * D, (src + 1) * D), dst * D);
+        flatDecMeta.set(pk.flatDecMeta.subarray(src * MD, (src + 1) * MD), dst * MD);
+        flatTargets.set(pk.flatTargets.subarray(src * M, (src + 1) * M), dst * M);
+        flatSmtRivals.set(pk.flatSmtRivals.subarray(src * M, (src + 1) * M), dst * M);
+        flatStepSyntaxU32.set(pk.flatStepSyntaxU32.subarray(src * M * 2, (src + 1) * M * 2), dst * M * 2);
+        flatGoldSeamSlots[dst] = pk.flatGoldSeamSlots[src];
+    }
+    return {
+        ...pk,
+        flatSrcWinIds, flatEncMeta, flatDecWinIds, flatDecMeta,
+        flatTargets, flatSmtRivals, flatStepSyntaxU32, flatGoldSeamSlots
+    };
+}
+
 export async function trainStepsOnShardsGPU(device, model, shardList, {
     maxOptimizerSteps = Infinity,
     miniBatchSteps = 128,
+    gradAccumSteps = 1,
+    shuffleSteps = false,
     lrCode = 72,
     lrLoop = 144,
     lrIn = 120,
+    codeMult = 1,
+    tileProjMult = 1,
     boltzmannStepQuantum = 1,
     encLoops = model.encLoops,
     decLoops = model.decLoops,
@@ -1329,13 +1372,16 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
     let totalMacroSteps = 0;
     let totalRealToks = 0;
     let totalTileProjRescaledStreams = 0;
+    let accumCount = 0;
     let rng = (seed >>> 0) || 1597;
     const M = model.outputMacroSlots;
+    const effAccum = Math.max(1, gradAccumSteps | 0);
     const effHiQ6 = tileProjMaxStreamQ6 > 0 ? tileProjMaxStreamQ6 : (model.numStreams >= 64 ? 11.5 : 22);
     const effTargetQ6 = tileProjTargetStreamQ6 > 0 ? tileProjTargetStreamQ6 : (model.numStreams >= 64 ? 9.0 : 14);
 
     for (let si = 0; si < shardList.length && optSteps < maxOptimizerSteps; si++) {
-        const pk = shardList[si];
+        const rawPk = shardList[si];
+        const pk = shuffleSteps ? permutePackedMacro4Steps(model, rawPk, (rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0)) : rawPk;
         const N = pk.numSteps;
         const starts = [];
         for (let s = 0; s < N; s += miniBatchSteps) starts.push(s);
@@ -1350,23 +1396,32 @@ export async function trainStepsOnShardsGPU(device, model, shardList, {
             const cnt = Math.min(miniBatchSteps, N - s0);
             uploadPackedRangeToGPU(device, model, pk, s0, cnt);
             const h = await model._runForwardEncDecGPU(cnt, { encLoops, decLoops, useExactHalting: true, useMoeLoadBalance: true });
+            accumCount++;
+            const isLastAvailable = (si === shardList.length - 1 && bi === starts.length - 1);
+            const doStep = (accumCount >= effAccum) || isLastAvailable;
             model._runEndToEndBackwardAndStepGPU(cnt, {
                 encLoops: h.actualEncLoops,
                 decLoops: h.actualDecLoops,
                 lrCode,
                 lrLoop,
                 lrIn,
-                boltzmannStepQuantum
+                codeMult,
+                tileProjMult,
+                boltzmannStepQuantum,
+                skipStep: !doStep
             });
-            optSteps++;
             totalMacroSteps += cnt;
             totalRealToks += cnt * M;
-            if (normalizeCodebookEvery > 0 && (optSteps % normalizeCodebookEvery) === 0) {
-                await model._syncTiedTileCodebookGpuToHost({ normalizeRows: true });
-            }
-            if (normalizeTileProjEvery > 0 && (optSteps % normalizeTileProjEvery) === 0 && typeof model.normalizeTileProjPerStreamGPU === 'function') {
-                const nr = await model.normalizeTileProjPerStreamGPU({ hiStreamMeanQ6: effHiQ6, targetStreamMeanQ6: effTargetQ6 });
-                totalTileProjRescaledStreams += nr.scaledCount || 0;
+            if (doStep) {
+                accumCount = 0;
+                optSteps++;
+                if (normalizeCodebookEvery > 0 && (optSteps % normalizeCodebookEvery) === 0) {
+                    await model._syncTiedTileCodebookGpuToHost({ normalizeRows: true });
+                }
+                if (normalizeTileProjEvery > 0 && (optSteps % normalizeTileProjEvery) === 0 && typeof model.normalizeTileProjPerStreamGPU === 'function') {
+                    const nr = await model.normalizeTileProjPerStreamGPU({ hiStreamMeanQ6: effHiQ6, targetStreamMeanQ6: effTargetQ6 });
+                    totalTileProjRescaledStreams += nr.scaledCount || 0;
+                }
             }
         }
     }

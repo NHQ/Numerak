@@ -7457,7 +7457,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         lrCode = 120,
         lrLoop = 233,
         lrIn = 233,
-        boltzmannStepQuantum = this.boltzmannStepQuantum
+        boltzmannStepQuantum = this.boltzmannStepQuantum,
+        skipStep = false,
+        codeMult = 1,
+        tileProjMult = 1
     } = {}) {
         const arena = this._gpuArena;
         const dev = this.device;
@@ -7768,14 +7771,16 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const stageTailEncLoops = Math.max(1, encLoops - KLoop);
         const bStepQ = Math.max(1, Math.min(8, boltzmannStepQuantum | 0));
         const resolveLoopMult = (side, mode) => {
-            if (side === 'seam' || side === 'tile_proj' || side === 'untied_stage' || side === 'fwht') return 1;
-            if (mode === 0) return side === 'src_code' ? 2 : 1;
+            if (side === 'tile_proj') return Math.max(1, Math.min(15, tileProjMult | 0));
+            if (side === 'seam' || side === 'untied_stage' || side === 'fwht') return 1;
+            if (mode === 0) return Math.max(1, Math.min(15, (side === 'src_code' ? 2 : 1) * (codeMult | 0)));
             if (mode === 2) return 2;
             if (side === 'dec_cross_all') return Math.max(1, decLoops);
             if (side === 'dec_loop') return stageTailDecLoops;
             if (side === 'enc_loop') return stageTailEncLoops;
             return 1;
         };
+        if (skipStep) return;
         for (const job of arena.stepWeightJobs) {
             if (job.encStageIdx >= 0 && encLoops < job.encStageIdx + 2) continue;
             if (job.decStageIdx >= 0 && decLoops < job.decStageIdx + 2) continue;
