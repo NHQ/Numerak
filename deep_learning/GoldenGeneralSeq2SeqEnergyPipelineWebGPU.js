@@ -2863,6 +2863,65 @@ fn kernel_tile_norm(
   }
 }
 
+// --- KERNEL 2A_3: Pure-Integer In-Loop Per-Stream Spherical L1 Norm (Zero-Float RMSNorm/LayerNorm Equivalent!) ---
+// Centers each 640d stream state to mean=+16, L1=Ds*36, strictly inside [-32, +224] (never hitting dead -34/+233 rails!)
+// so deep W_enc_in/W_dec_in/W_enc_loop/W_dec_loop/W_cross train at full LR without DC runaway.
+@compute @workgroup_size(256)
+fn kernel_stream_state_norm(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let slot_p = wid.x;
+  let b = wid.y;
+  let lx = lid.x;
+  let active_p = arrayLength(&active_stream_ids_ro);
+  let valid = (slot_p < active_p) && (b < uni.batch_size);
+  let real_p = active_stream_ids_ro[min(slot_p, active_p - 1u)];
+  let ds = uni.stream_dim;
+  let cur_l = uni.loop_ctrl & 15u;
+  let is_slot0 = ((uni.loop_ctrl >> 29u) & 1u) == 1u;
+  let slot_idx = select(cur_l + 1u, 0u, is_slot0);
+  let stride_bh = uni.batch_size * uni.hid_dim;
+  let base_off = slot_idx * stride_bh + b * uni.hid_dim + real_p * ds;
+
+  let d0 = lx;
+  let d1 = lx + 256u;
+  let d2 = lx + 512u;
+
+  var p_sum: i32 = 0;
+  if (d0 < ds) { let v0 = select(0, state_all[base_off + d0], valid); sh_z_raw[d0] = v0; p_sum = p_sum + v0; }
+  if (d1 < ds) { let v1 = select(0, state_all[base_off + d1], valid); sh_z_raw[d1] = v1; p_sum = p_sum + v1; }
+  if (d2 < ds) { let v2 = select(0, state_all[base_off + d2], valid); sh_z_raw[d2] = v2; p_sum = p_sum + v2; }
+  sh_red_acc[lx] = p_sum;
+  workgroupBarrier();
+
+  for (var s: u32 = 128u; s > 0u; s = s >> 1u) {
+    if (lx < s) { sh_red_acc[lx] = sh_red_acc[lx] + sh_red_acc[lx + s]; }
+    workgroupBarrier();
+  }
+  let s_mean = sh_red_acc[0] / i32(max(1u, ds));
+
+  var p_abs: i32 = 0;
+  if (d0 < ds) { p_abs = p_abs + abs(sh_z_raw[d0] - s_mean); }
+  if (d1 < ds) { p_abs = p_abs + abs(sh_z_raw[d1] - s_mean); }
+  if (d2 < ds) { p_abs = p_abs + abs(sh_z_raw[d2] - s_mean); }
+  sh_red_acc[lx] = p_abs;
+  workgroupBarrier();
+
+  for (var s2: u32 = 128u; s2 > 0u; s2 = s2 >> 1u) {
+    if (lx < s2) { sh_red_acc[lx] = sh_red_acc[lx] + sh_red_acc[lx + s2]; }
+    workgroupBarrier();
+  }
+  let denom_l1 = max(i32(ds) * 2, sh_red_acc[0]);
+  let target_l1 = i32(ds) * 6;
+
+  if (valid) {
+    if (d0 < ds) { state_all[base_off + d0] = clamp(((sh_z_raw[d0] - s_mean) * target_l1) / denom_l1, -32, 120); }
+    if (d1 < ds) { state_all[base_off + d1] = clamp(((sh_z_raw[d1] - s_mean) * target_l1) / denom_l1, -32, 120); }
+    if (d2 < ds) { state_all[base_off + d2] = clamp(((sh_z_raw[d2] - s_mean) * target_l1) / denom_l1, -32, 120); }
+  }
+}
+
 // --- KERNEL 2B: Pure-Neural Tied-Codebook 640d Tile-Match Energy Field [B * V] (100% ZERO Static Highway!) ---
 @group(0) @binding(14) var<storage, read> c_tok_packed: array<u32>;
 @group(0) @binding(15) var<storage, read> b_tok: array<i32>;
@@ -4844,6 +4903,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         numUntiedLoopStages = 1,
         enableCrossStreamFwht = false,
         enableGlobalSentenceHorizon = false,
+        enableInLoopStreamNorm = false,
         activeStreamsPerStep = 0
     } = {}) {
         this.device = device;
@@ -4859,6 +4919,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.numUntiedLoopStages = Math.max(1, Math.min(4, numUntiedLoopStages | 0));
         this.enableCrossStreamFwht = Boolean(enableCrossStreamFwht);
         this.enableGlobalSentenceHorizon = Boolean(enableGlobalSentenceHorizon);
+        this.enableInLoopStreamNorm = Boolean(enableInLoopStreamNorm);
         this.tokenizer = new GoldenGeneralSubwordTileTokenizer({
             maxSourceVocab,
             maxTargetVocab,
@@ -5531,6 +5592,9 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             : null;
         const pipeTileProj = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_tile_proj_gemm_16x16' } });
         const pipeTileNorm = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_tile_norm' } });
+        const pipeStreamStateNorm = this.enableInLoopStreamNorm
+            ? dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_stream_state_norm' } })
+            : null;
         const pipeReadout = dev.createComputePipeline({ layout: 'auto', compute: { module: fwdMod, entryPoint: 'kernel_layer2_energies' } });
 
         const pipeRivals = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_find_rivals' } });
@@ -6066,6 +6130,22 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 { binding: 11, resource: { buffer: zHatTilesBuf } }
             ]
         });
+        const bgStreamNormEnc = this.enableInLoopStreamNorm ? dev.createBindGroup({
+            layout: pipeStreamStateNorm.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: uniBuf } },
+                { binding: 4, resource: { buffer: encStatesBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
+            ]
+        }) : null;
+        const bgStreamNormDec = this.enableInLoopStreamNorm ? dev.createBindGroup({
+            layout: pipeStreamStateNorm.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: uniBuf } },
+                { binding: 4, resource: { buffer: decStatesBuf } },
+                { binding: 32, resource: { buffer: activeStreamIdsBuf } }
+            ]
+        }) : null;
         const bgReadout = dev.createBindGroup({
             layout: pipeReadout.getBindGroupLayout(0),
             entries: [
@@ -6502,7 +6582,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             totalMetalMB: +(totalMetalBytes / (1024 * 1024)).toFixed(2),
             pipeSeamRoute, pipeAssembleCtx, pipeRouteTopkStreams, pipeProjInGemm, pipeEncLoop, pipeDecLoop,
             pipePreprojCross, pipeDecLoopPreproj, pipeFwhtStreamMix,
-            pipeTileProj, pipeTileNorm, pipeReadout,
+            pipeTileProj, pipeTileNorm, pipeStreamStateNorm, pipeReadout,
             pipeRivals, pipeSelectTopkDecode, pipeBwdCodebook, pipeBwdTileProjDx,
             pipeBwdLoopPrep, pipeBwdDecLoopPrepPreproj, pipeBwdFwhtStreamMix,
             pipeBwdDecLoopDx, pipeBwdDecSelfDx, pipeBwdCrossDx,
@@ -6513,7 +6593,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             bgDecAssemble, bgDecProjGemm, bgDecStage1, bgDecLoop, bgDecLoops,
             bgPreprojCross, bgDecStage1Preproj, bgDecLoopPreproj, bgDecLoopPreprojs,
             bgFwhtEnc, bgFwhtDec, bgBwdFwhtEncA, bgBwdFwhtEncB, bgBwdFwhtDecA, bgBwdFwhtDecB,
-            bgTileProj, bgTileNorm, bgReadout,
+            bgTileProj, bgTileNorm, bgStreamNormEnc, bgStreamNormDec, bgReadout,
             bgRivals, bgSelectTopkDecode, bgBwdCodebook, bgBwdTileProjDx,
             bgBwdTileProjDw, bgBwdDecInDw, bgBwdEncInDw,
             bgBwdDecLoopPrepA, bgBwdDecLoopPrepB, bgBwdDecLoopPrepAs, bgBwdDecLoopPrepBs, bgBwdDecStage1PrepA, bgBwdDecStage1PrepB,
@@ -7001,6 +7081,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 numUntiedLoopStages: this.numUntiedLoopStages,
                 enableCrossStreamFwht: this.enableCrossStreamFwht,
                 enableGlobalSentenceHorizon: this.enableGlobalSentenceHorizon,
+                enableInLoopStreamNorm: this.enableInLoopStreamNorm,
                 activeStreamsPerStep: this.activeStreamsPerStep,
                 isSparseStreamMoE: this.isSparseStreamMoE
             },
@@ -7050,7 +7131,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 Boolean(a.tieBilingualCodebook) === this.effectiveTieCodebook &&
                 Boolean(a.preprojectCrossEnc) === this.preprojectCrossEnc &&
                 (a.numUntiedLoopStages || 1) === this.numUntiedLoopStages &&
-                Boolean(a.enableCrossStreamFwht) === this.enableCrossStreamFwht
+                Boolean(a.enableCrossStreamFwht) === this.enableCrossStreamFwht &&
+                Boolean(a.enableInLoopStreamNorm) === this.enableInLoopStreamNorm
             );
         } catch {
             return false;
@@ -7175,6 +7257,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         applyGhil = false,
         isFirstRev = false,
         recordTelemetry = false,
+        normSlot0 = false,
         gHarmRung = this.gHarmonicRung,
         macroSlots = this.outputMacroSlots,
         modeBits = null
@@ -7196,6 +7279,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         uniI32[12] = this.mlpDiv;
         uniI32[13] = this.g8 ? this.g8.rungForCap(this.weightCapCode) : (this.g16 ? this.g16.rungForCap(this.weightCapCode) : this.weightCapCode);
         uniI32[14] = this.g8 ? this.g8.rungForCap(this.weightCapLoop) : (this.g16 ? this.g16.rungForCap(this.weightCapLoop) : this.weightCapLoop);
+        const slot0Bit = normSlot0 ? ((1 << 29) >>> 0) : 0;
         const physBit = (this.g8 && (this.g8.physScaleStep & 1)) ? (1 << 28) : 0;
         const qShiftBits = this.g8 ? (((this.g8.qShift & 3) << 26) >>> 0) : 0;
         const rungBits = ((Math.max(0, Math.min(55, gHarmRung | 0)) & 63) << 20) >>> 0;
@@ -7204,7 +7288,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const ghilBit = (applyGhil || isFirstRev) ? (1 << 17) : 0;
         const crossBit = doCross ? (1 << 16) : 0;
         const macroBits = ((Math.max(1, Math.min(4, macroSlots | 0)) & 15) << 12) >>> 0;
-        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits | qShiftBits | physBit) >>> 0;
+        const hiFlags = (macroBits | crossBit | ghilBit | sideBit | telemBit | rungBits | qShiftBits | physBit | slot0Bit) >>> 0;
         uniWords[15] = modeBits !== null
             ? ((modeBits | hiFlags) >>> 0)
             : (((curLoop & 15) | ((encLoops & 15) << 4) | ((decLoops & 15) << 8) | hiFlags) >>> 0);
@@ -7248,7 +7332,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 encLoops: maxEncL,
                 decLoops: maxDecL,
                 isDecSide: false,
-                recordTelemetry: Boolean(useMoeLoadBalance)
+                recordTelemetry: Boolean(useMoeLoadBalance),
+                normSlot0: this.enableInLoopStreamNorm
             });
             dev.queue.writeBuffer(arena.uniBuf, 0, uni0);
             const enc = dev.createCommandEncoder();
@@ -7270,6 +7355,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 pass.setBindGroup(0, arena.bgRouteTopkStreams);
                 pass.dispatchWorkgroups(1, 1, 1);
             }
+            if (this.enableInLoopStreamNorm) {
+                pass.setPipeline(arena.pipeStreamStateNorm);
+                pass.setBindGroup(0, arena.bgStreamNormEnc);
+                pass.dispatchWorkgroups(activeP, B, 1);
+            }
             pass.end();
             dev.queue.submit([enc.finish()]);
         }
@@ -7289,6 +7379,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 pass.setPipeline(arena.pipeFwhtStreamMix);
                 pass.setBindGroup(0, arena.bgFwhtEnc);
                 pass.dispatchWorkgroups(fwhtWgX, B, 1);
+            }
+            if (this.enableInLoopStreamNorm) {
+                pass.setPipeline(arena.pipeStreamStateNorm);
+                pass.setBindGroup(0, arena.bgStreamNormEnc);
+                pass.dispatchWorkgroups(activeP, B, 1);
             }
             pass.end();
             const checkEncHalt = useExactHalting && l >= 2 && l + 1 < maxEncL;
@@ -7312,7 +7407,13 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
 
         // 2. Decoder Context Assembly + 16x16 GEMM Input Projection (+ 1-Shot W_cross * enc_top Pre-Projection when enabled!)
         {
-            const uni0 = this._buildUniformWords(B, { curLoop: 0, encLoops: actualEncLoops, decLoops: maxDecL, isDecSide: true });
+            const uni0 = this._buildUniformWords(B, {
+                curLoop: 0,
+                encLoops: actualEncLoops,
+                decLoops: maxDecL,
+                isDecSide: true,
+                normSlot0: this.enableInLoopStreamNorm
+            });
             dev.queue.writeBuffer(arena.uniBuf, 0, uni0);
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
@@ -7323,6 +7424,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             pass.setPipeline(arena.pipeProjInGemm);
             pass.setBindGroup(0, arena.bgDecProjGemm);
             pass.dispatchWorkgroups(tilesActiveH, tilesB, 1);
+
+            if (this.enableInLoopStreamNorm) {
+                pass.setPipeline(arena.pipeStreamStateNorm);
+                pass.setBindGroup(0, arena.bgStreamNormDec);
+                pass.dispatchWorkgroups(activeP, B, 1);
+            }
 
             if (this.preprojectCrossEnc) {
                 pass.setPipeline(arena.pipePreprojCross);
@@ -7353,6 +7460,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 pass.setPipeline(arena.pipeFwhtStreamMix);
                 pass.setBindGroup(0, arena.bgFwhtDec);
                 pass.dispatchWorkgroups(fwhtWgX, B, 1);
+            }
+            if (this.enableInLoopStreamNorm) {
+                pass.setPipeline(arena.pipeStreamStateNorm);
+                pass.setBindGroup(0, arena.bgStreamNormDec);
+                pass.dispatchWorkgroups(activeP, B, 1);
             }
             pass.end();
             const checkDecHalt = useExactHalting && (l >= 2 || l === maxDecL - 1);
