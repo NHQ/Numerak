@@ -53,7 +53,7 @@ async function readGpuBufferTyped(device, gpuBuf, byteOffset, elemCount, TypedCt
 
 async function main() {
     // 0. Pure-Integer Zero-Float WGSL Invariant Check
-    for (const fmt of ['gloat16', 'gloat8', 'i16']) {
+    for (const fmt of ['gloat32', 'gloat16', 'gloat8', 'i16']) {
         for (const [k, src] of [
             ['fwd', buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: fmt })],
             ['bwd', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt })],
@@ -63,7 +63,7 @@ async function main() {
             assert.equal(bad, null, `Unexpected float token in ${fmt} ${k} WGSL: ${bad}`);
         }
     }
-    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat16, gloat8, and i16 (including exactLoopAdjoint).');
+    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat32, gloat16, gloat8, and i16 (including exactLoopAdjoint).');
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'numerak_arch_upgrades_'));
     try {
@@ -585,6 +585,50 @@ async function main() {
             mFFReload.destroy();
 
             console.log(`[PASS] Stages 5A+5B: Per-row L1 norm (healthyDiff=0, hotMean=${hotMean.toFixed(1)}) + AnchorAdjoint FF wake-up (encMoved=${ffEncMoved}, decMoved=${ffDecMoved}) + Dedicated FarField (localDiff=0, ffEnergy=${ffEnergy}) + .nmk4 & 0-ULP ckpt (Top1=${evFF1.top1}%) + decode smoke passed!`);
+
+            // 5C: Full gloat8 & gloat32 end-to-end verification (StreamNorm + Exact/Anchor Adjoint + LoopRowNorm + FarField + 0-ULP ckpt)
+            for (const fmt of ['gloat8', 'gloat32']) {
+                const mf = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({ ...common5, weightFormat: fmt, enableQuantizedFarField640: true });
+                mf.tokenizer.attachSharedBpeCodec(codec);
+                mf._initWeights(1597);
+                mf._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                const preSec = (await mf.readDecodedParamSectionsFromGPU()).sections;
+                await trainStepsOnShardsGPU(device, mf, Array(12).fill(pkReloaded), {
+                    maxOptimizerSteps: 12, miniBatchSteps: 32, shuffleSteps: true,
+                    lrCode: 160, lrLoop: 160, lrIn: fmt === 'gloat8' ? 8 : 48, boltzmannStepQuantum: 1,
+                    seed: 5522, normalizeCodebookEvery: 0, normalizeTileProjEvery: 0,
+                    normLoopRowsEvery: 2, hiLoopMeanQ6: 64, targetLoopMeanQ6: 58, hiInMeanQ6: 68, targetInMeanQ6: 62
+                });
+                const postSec = (await mf.readDecodedParamSectionsFromGPU()).sections;
+                let movedL3 = 0, movedInFF = 0;
+                for (let i = 0; i < postSec.wDecLoopStage3Packed.length; i++) {
+                    if (postSec.wDecLoopStage3Packed[i] !== preSec.wDecLoopStage3Packed[i]) movedL3++;
+                }
+                for (let r = 0; r < mf.hidDim; r++) {
+                    const base = r * mf.encCtxDim;
+                    for (let c = 192; c < mf.encCtxDim; c++) {
+                        if (postSec.wEncInPacked[base + c] !== preSec.wEncInPacked[base + c]) movedInFF++;
+                    }
+                }
+                assert.ok(movedL3 > 0 && movedInFF > 0, `Expected ${fmt} training to move loop & FF weights, got L3=${movedL3}, FF=${movedInFF}`);
+                const ev1 = await evaluatePackedTopKOnGPU(device, mf, pkReloaded);
+                const ckptF = path.join(tmpRoot, `s5_${fmt}_ckpt`);
+                await mf.saveWeightsToDisk(ckptF);
+                await device.queue.onSubmittedWorkDone();
+                mf.destroy();
+
+                const mfR = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({ ...common5, weightFormat: fmt, enableQuantizedFarField640: true });
+                mfR.tokenizer.attachSharedBpeCodec(codec);
+                mfR._initWeights(1597);
+                mfR._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                mfR.loadWeightsFromDisk(ckptF);
+                const ev2 = await evaluatePackedTopKOnGPU(device, mfR, pkReloaded);
+                assert.equal(ev2.top1, ev1.top1, `Stage 5C ${fmt} 0-ULP ckpt Top-1 mismatch`);
+                assert.equal(ev2.top5, ev1.top5, `Stage 5C ${fmt} 0-ULP ckpt Top-5 mismatch`);
+                await device.queue.onSubmittedWorkDone();
+                mfR.destroy();
+                console.log(`[PASS] Stage 5C (${fmt}): StreamNorm + AnchorAdjoint + LoopRowNorm + FarField + 0-ULP ckpt passed (L3Moved=${movedL3}, FFMoved=${movedInFF}, Top1=${ev1.top1}%).`);
+            }
         }
 
         assert.equal(dawnErrs, 0, `Expected 0 Dawn WebGPU errors, got ${dawnErrs}`);

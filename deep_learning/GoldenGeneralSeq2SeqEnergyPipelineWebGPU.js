@@ -1507,6 +1507,64 @@ export function buildGloat16SuperOctProfile() {
     return { qShift, qScale, mant256, decodeQ6, encodeQTarget, encodeReal, decodeToReal, rungForCap, packPairG16, packPairG16Q };
 }
 
+export function buildGloat32SuperOctProfile() {
+    // Pure-integer Gloat32_SuperOct (Q12, 4 bytes/weight, 1 x i32 / u32, 0 floats on GPU!):
+    // |s| <= 524288: exact 1/4096 sub-integers [0..128.0000] in 1 cycle with zero LUT (64x finer than Gloat16 Q6!);
+    // |s| >  524288: P = 256 Golden-log phi-octaves via 1 KB SRAM mantissa LUT + exact i32-safe Fibonacci ratios (610/377, 987/377, 1597/377).
+    const qShift = 12;
+    const qScale = 4096;
+    const LIN_MAX = 524288;
+    const mant256 = new Int32Array(256);
+    for (let r = 0; r < 256; r++) {
+        mant256[r] = Math.round(LIN_MAX * Math.pow(PHI_GLOAT, r / 256));
+    }
+
+    const decodeQ12 = (s) => {
+        const a = Math.abs(s | 0);
+        if (a <= LIN_MAX) return s | 0;
+        const rem = a - LIN_MAX;
+        const oct = rem >>> 8;
+        const base = mant256[rem & 255];
+        let mag = base;
+        if (oct === 1) mag = Math.trunc((base * 610) / 377);
+        else if (oct === 2) mag = Math.trunc((base * 987) / 377);
+        else if (oct >= 3) mag = Math.trunc((base * 1597) / 377);
+        return s < 0 ? -mag : mag;
+    };
+
+    const LOG_SLOTS = 1024;
+    const logMagTable = new Int32Array(LOG_SLOTS + 1);
+    for (let i = 0; i <= LOG_SLOTS; i++) logMagTable[i] = decodeQ12(LIN_MAX + i);
+
+    const encodeQTarget = (targetQ12) => {
+        const t = Math.round(targetQ12);
+        if (t === 0) return 0;
+        const neg = t < 0;
+        const a = Math.abs(t);
+        if (a <= LIN_MAX) return neg ? -a : a;
+        let lo = 0, hi = LOG_SLOTS;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (logMagTable[mid] < a) lo = mid + 1;
+            else hi = mid;
+        }
+        let best = lo;
+        if (lo > 0 && Math.abs(logMagTable[lo - 1] - a) <= Math.abs(logMagTable[lo] - a)) {
+            best = lo - 1;
+        }
+        const s = LIN_MAX + best;
+        return neg ? -s : s;
+    };
+
+    const encodeReal = (valReal) => encodeQTarget(valReal * qScale);
+    const decodeToReal = (s) => Math.trunc(decodeQ12(s) / qScale);
+    const rungForCap = (capReal) => Math.abs(encodeQTarget(capReal * qScale));
+    const packWordG32 = (v0) => (encodeReal(v0) >>> 0);
+    const packWordG32Q = (q0) => (encodeQTarget(q0) >>> 0);
+
+    return { qShift, qScale, linMax: LIN_MAX, mant256, decodeQ12, encodeQTarget, encodeReal, decodeToReal, rungForCap, packWordG32, packWordG32Q };
+}
+
 export const SEQ_EBT_PARALLEL_STREAMS = 32; // 32 Parallel Encoder Streams + 32 Parallel Decoder Streams!
 export const SEQ_EBT_STREAM_DIM = 640;      // 32 * 640 = 20,480 total hidden corridors per side => ~139.55M total parameters!
 export const SEQ_EBT_HIDDEN_DIM = SEQ_EBT_PARALLEL_STREAMS * SEQ_EBT_STREAM_DIM;
@@ -1516,6 +1574,7 @@ export const SEQ_EBT_MAX_LOOPS = 5;         // 1 Untied Stage-1 Extraction Layer
 export function buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat = 'gloat16' } = {}) {
     const isG8 = weightFormat === 'gloat8';
     const isG16 = weightFormat === 'gloat16';
+    const isG32 = weightFormat === 'gloat32';
     return /* wgsl */ `
 struct EdUniforms {
   batch_size: u32,
@@ -1553,6 +1612,20 @@ fn decode_g16_sram(s: i32) -> i32 {
   if (oct == 1u) { mag = (base * 4181) / 2584; }
   else if (oct == 2u) { mag = (base * 6765) / 2584; }
   else if (oct >= 3u) { mag = (base * 10946) / 2584; }
+  return select(mag, -mag, s < 0);
+}
+` : isG32 ? `
+var<workgroup> sh_g32_mant: array<i32, 256>;
+fn decode_g32_sram(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 524288) { return s; }
+  let rem = u32(a - 524288);
+  let oct = rem >> 8u;
+  let base = sh_g32_mant[rem & 255u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 610) / 377; }
+  else if (oct == 2u) { mag = (base * 987) / 377; }
+  else if (oct >= 3u) { mag = (base * 1597) / 377; }
   return select(mag, -mag, s < 0);
 }
 ` : `
@@ -1726,6 +1799,58 @@ ${isG8 ? `
         let is_hi = (mc & 1u) == 1u;
         let pw = c_in_packed[u32(src_id) * c_stride + mp];
         let cv = decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) / 64;
+        part = part + sh_q_dec[mc] * cv;
+        mc = mc + 256u;
+      }
+    }
+` : isG32 ? `
+  let c_stride = tile_d;
+  sh_g32_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  if (has_b) {
+    let tok_words = arrayLength(&seam_c_tok_packed);
+    let v_tgt_cap = i32(tok_words / c_stride);
+    let db = b * 6u;
+    let d0 = seam_dec_win_ids[db];
+    let d1 = seam_dec_win_ids[db + 1u];
+    let d2 = seam_dec_win_ids[db + 2u];
+    let d3 = seam_dec_win_ids[db + 3u];
+    let d4 = seam_dec_win_ids[db + 4u];
+    let d5 = seam_dec_win_ids[db + 5u];
+
+    var m: u32 = lx;
+    loop {
+      if (m >= tile_d) { break; }
+      var q_acc: i32 = 0;
+      if (d0 >= 0 && d0 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d0) * c_stride + m])) * 8; }
+      if (d1 >= 0 && d1 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d1) * c_stride + m])) * 4; }
+      if (d2 >= 0 && d2 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d2) * c_stride + m])) * 2; }
+      if (d3 >= 0 && d3 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d3) * c_stride + m])); }
+      if (d4 >= 0 && d4 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d4) * c_stride + m])) * 4; }
+      if (d5 >= 0 && d5 < v_tgt_cap) { q_acc = q_acc + decode_g32_sram(bitcast<i32>(seam_c_tok_packed[u32(d5) * c_stride + m])) * 2; }
+      let ws_v = decode_g32_sram(bitcast<i32>(w_seam_packed[m])) / 4096;
+      sh_q_dec[m] = clamp(((q_acc / 32768) * ws_v) / 16, -233, 233);
+      m = m + 256u;
+    }
+  }
+  workgroupBarrier();
+  if (!has_b) { return; }
+
+  let src_words = arrayLength(&c_in_packed);
+  let v_src_cap = i32(src_words / c_stride);
+  let sb = b * 16u;
+
+  for (var s: u32 = 0u; s < 16u; s = s + 1u) {
+    let desc = win_ids_in[sb + s];
+    let src_id = select(-1, desc & 32767, desc >= 0);
+    let is_valid = src_id >= 0 && src_id < v_src_cap;
+    var part: i32 = 0;
+    if (is_valid) {
+      var mc: u32 = lx;
+      loop {
+        if (mc >= tile_d) { break; }
+        let cv = decode_g32_sram(bitcast<i32>(c_in_packed[u32(src_id) * c_stride + mc])) / 4096;
         part = part + sh_q_dec[mc] * cv;
         mc = mc + 256u;
       }
@@ -1946,7 +2071,7 @@ fn kernel_assemble_ctx(
 ) {
   let b = wid.y * 256u + wid.x;
   let lx = lid.x;
-  ${isG8 ? 'sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : isG16 ? 'sh_g16_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : ''}
+  ${isG8 ? 'sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : isG16 ? 'sh_g16_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : isG32 ? 'sh_g32_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : ''}
   if (b >= uni.batch_size) { return; }
 
   let is_dec = ((uni.loop_ctrl >> 18u) & 1u) == 1u;
@@ -1955,9 +2080,9 @@ fn kernel_assemble_ctx(
   let ctx_d = uni.enc_ctx_dim;
   let c_out_base = b * ctx_d;
   let c_words = arrayLength(&c_in_packed);
-  let c_stride = tile_d >> ${isG8 ? '2u' : '1u'};
+  let c_stride = ${isG8 ? 'tile_d >> 2u' : isG32 ? 'tile_d' : 'tile_d >> 1u'};
   let v_cap = i32(c_words / c_stride);
-  let q_mul = ${isG8 ? '(1 << gloat8_qshift())' : isG16 ? '64' : '1'};
+  let q_mul = ${isG8 ? '(1 << gloat8_qshift())' : isG16 ? '64' : isG32 ? '4096' : '1'};
 
   if (is_dec) {
     let wb = b * 6u;
@@ -1973,14 +2098,16 @@ fn kernel_assemble_ctx(
     var m: u32 = lx;
     loop {
       if (m >= tile_d) { break; }
-      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
+      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : isG32 ? '' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
       var acc_c: i32 = 0;
       ${(() => {
         const rd = (id) => isG8
           ? `sh_g8_lut[(c_in_packed[u32(${id}) * c_stride + mq] >> bsh) & 255u]`
           : isG16
             ? `decode_g16_sram(select(unpack_lo_i16(c_in_packed[u32(${id}) * c_stride + mp]), unpack_hi_i16(c_in_packed[u32(${id}) * c_stride + mp]), is_hi))`
-            : `select(unpack_lo_i16(c_in_packed[u32(${id}) * c_stride + mp]), unpack_hi_i16(c_in_packed[u32(${id}) * c_stride + mp]), is_hi)`;
+            : isG32
+              ? `decode_g32_sram(bitcast<i32>(c_in_packed[u32(${id}) * c_stride + m]))`
+              : `select(unpack_lo_i16(c_in_packed[u32(${id}) * c_stride + mp]), unpack_hi_i16(c_in_packed[u32(${id}) * c_stride + mp]), is_hi)`;
         return [
           ['id0', 9, 9, 0], ['id1', 5, 5, 1], ['id2', 3, 3, 2],
           ['id3', 2, 2, 3], ['id4', 5, 2, 4], ['id5', 3, 1, 5]
@@ -2004,7 +2131,7 @@ fn kernel_assemble_ctx(
     var m: u32 = lx;
     loop {
       if (m >= tile_d) { break; }
-      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
+      ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : isG32 ? '' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
       var acc_c: i32 = 0;
       for (var s: u32 = 0u; s < 16u; s = s + 1u) {
         let sw = seam_weights_ro[sb + s];
@@ -2018,7 +2145,9 @@ fn kernel_assemble_ctx(
             ? 'acc_c = acc_c + sh_g8_lut[(c_in_packed[u32(sid) * c_stride + mq] >> bsh) & 255u] * sw * walsh_slot_sign(m, rel_phase);'
             : isG16
               ? 'let pw = c_in_packed[u32(sid) * c_stride + mp]; acc_c = acc_c + decode_g16_sram(select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi)) * sw * walsh_slot_sign(m, rel_phase);'
-              : 'let pw = c_in_packed[u32(sid) * c_stride + mp]; acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * sw * walsh_slot_sign(m, rel_phase);'
+              : isG32
+                ? 'acc_c = acc_c + decode_g32_sram(bitcast<i32>(c_in_packed[u32(sid) * c_stride + m])) * sw * walsh_slot_sign(m, rel_phase);'
+                : 'let pw = c_in_packed[u32(sid) * c_stride + mp]; acc_c = acc_c + select(unpack_lo_i16(pw), unpack_hi_i16(pw), is_hi) * sw * walsh_slot_sign(m, rel_phase);'
           }
         } else {
           acc_c = acc_c + (cold_stub_lane(m, 8u + s) * q_mul);
@@ -2049,7 +2178,7 @@ fn kernel_assemble_ctx(
       if (n_far == 0) {
         ctx_assembled[c_out_base + ff_off + m] = 0;
       } else {
-        ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
+        ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u;' : isG32 ? '' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
         var acc_ff: i32 = 0;
         for (var f: u32 = 0u; f < 16u; f = f + 1u) {
           let fid = far_field_ids_ro[ff_base + f];
@@ -2058,7 +2187,9 @@ fn kernel_assemble_ctx(
               ? 'acc_ff = acc_ff + sh_g8_lut[(c_in_packed[u32(fid) * c_stride + mq] >> bsh) & 255u] * walsh_slot_sign64(m, 32u + f);'
               : isG16
                 ? 'let fpw = c_in_packed[u32(fid) * c_stride + mp]; acc_ff = acc_ff + decode_g16_sram(select(unpack_lo_i16(fpw), unpack_hi_i16(fpw), is_hi)) * walsh_slot_sign64(m, 32u + f);'
-                : 'let fpw = c_in_packed[u32(fid) * c_stride + mp]; acc_ff = acc_ff + select(unpack_lo_i16(fpw), unpack_hi_i16(fpw), is_hi) * walsh_slot_sign64(m, 32u + f);'
+                : isG32
+                  ? 'acc_ff = acc_ff + decode_g32_sram(bitcast<i32>(c_in_packed[u32(fid) * c_stride + m])) * walsh_slot_sign64(m, 32u + f);'
+                  : 'let fpw = c_in_packed[u32(fid) * c_stride + mp]; acc_ff = acc_ff + select(unpack_lo_i16(fpw), unpack_hi_i16(fpw), is_hi) * walsh_slot_sign64(m, 32u + f);'
             }
           }
         }
@@ -2202,13 +2333,15 @@ fn kernel_proj_in_gemm_16x16(
   let mapped_h_base = select(raw_h_base, active_stream_ids_ro[min(dec_slot_p, active_p - 1u)] * ds + dec_loc, is_dec);
   let h = mapped_h_base + lx;
   let ctx_d = uni.enc_ctx_dim;
-  let w_stride = ctx_d >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ctx_d >> 2u' : isG32 ? 'ctx_d' : 'ctx_d >> 1u'};
   let num_tiles = (ctx_d + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   let valid_h = select(h < uni.hid_dim, valid_dec_slot && (h < uni.hid_dim), is_dec);
-  var acc: i32 = select(0, b_in[h] << ${isG8 ? '(6u + qs)' : isG16 ? '8u' : '6u'}, valid_h);
+  var acc: i32 = select(0, b_in[h] << ${isG8 ? '(6u + qs)' : isG16 ? '8u' : isG32 ? '10u' : '6u'}, valid_h);
+  ${isG32 ? 'var acc_lo: i32 = 0;' : ''}
   let w_row = mapped_h_base + ly;
   let has_w_row = select(w_row < uni.hid_dim, valid_dec_slot && (w_row < uni.hid_dim), is_dec);
   let has_b = b < uni.batch_size;
@@ -2232,6 +2365,12 @@ fn kernel_proj_in_gemm_16x16(
       sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (k_col + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_in_packed[w_base + k_col]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_in_packed[w_base + k_col + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = t * 16u + lx;
     if (has_w_row && kp < w_stride) {
@@ -2246,12 +2385,13 @@ fn kernel_proj_in_gemm_16x16(
     let xb = ly * 32u;
     let wb = lx * 33u;
     ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } acc = acc + (dot_t / 16);`
+      : isG32 ? `var t_hi: i32 = 0; var t_lo: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let xv = sh_gemm_x[xb + k]; let wv = sh_gemm_w[wb + k]; let wh = wv >> 6u; t_hi = t_hi + xv * wh; t_lo = t_lo + xv * (wv - (wh << 6u)); } acc = acc + (t_hi >> 2u); acc_lo = acc_lo + t_lo;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { acc = acc + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
 
   if (has_b && valid_h) {
-    state_all[b * uni.hid_dim + h] = golden_act_i32(acc >> ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'});
+    state_all[b * uni.hid_dim + h] = golden_act_i32(${isG32 ? '(acc + (acc_lo >> 8u)) >> 11u' : `acc >> ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}`});
   }
 }
 
@@ -2272,10 +2412,11 @@ fn kernel_enc_loop_gemm_16x16(
   let b = wid.y * 16u + ly;
   let cur_l = uni.loop_ctrl & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
@@ -2288,7 +2429,8 @@ fn kernel_enc_loop_gemm_16x16(
   let p_w_off = p * ds * w_stride;
   let w_base = p_w_off + w_row * w_stride;
 
-  var dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}, has_i);
+  var dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : isG32 ? '11u' : '7u'}, has_i);
+  ${isG32 ? 'var dot_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -2307,6 +2449,12 @@ fn kernel_enc_loop_gemm_16x16(
       sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (k_col + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = t * 16u + lx;
     if (has_w_row && kp < w_stride) {
@@ -2321,6 +2469,7 @@ fn kernel_enc_loop_gemm_16x16(
     let xb = ly * 32u;
     let wb = lx * 33u;
     ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } dot = dot + (dot_t / 16);`
+      : isG32 ? `var t_hi: i32 = 0; var t_lo: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let xv = sh_gemm_x[xb + k]; let wv = sh_gemm_w[wb + k]; let wh = wv >> 6u; t_hi = t_hi + xv * wh; t_lo = t_lo + xv * (wv - (wh << 6u)); } dot = dot + (t_hi >> 2u); dot_lo = dot_lo + t_lo;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot = dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
@@ -2339,7 +2488,7 @@ fn kernel_enc_loop_gemm_16x16(
     let self_v = state_all[in_slot_base + i];
     let anchor_v = state_all[anchor_slot_off + i];
     let peer_v = (state_all[peer_base1 + i] * 5 - state_all[peer_base2 + i] * 3) >> 5u;
-    let delta = golden_act_i32((dot >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}) + peer_v);
+    let delta = golden_act_i32((${isG32 ? '(dot + (dot_lo >> 8u)) >> 13u' : `dot >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}`}) + peer_v);
     let next_v = select(
       clamp((anchor_v * 8 + self_v * 4 + delta * 4) >> 4u, -34, 233),
       clamp((self_v * 8 + delta * 8) >> 4u, -34, 233),
@@ -2374,10 +2523,11 @@ fn kernel_dec_loop_gemm_16x16(
   let cur_l = uni.loop_ctrl & 15u;
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
@@ -2391,8 +2541,9 @@ fn kernel_dec_loop_gemm_16x16(
   let p_w_off = p * ds * w_stride;
   let w_base = p_w_off + w_row * w_stride;
 
-  var self_dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}, has_i);
+  var self_dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : isG32 ? '11u' : '7u'}, has_i);
   var cross_dot: i32 = 0;
+  ${isG32 ? 'var self_lo: i32 = 0; var cross_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -2417,6 +2568,15 @@ fn kernel_dec_loop_gemm_16x16(
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
       sh_gemm_w2[ly * 33u + (lx << 1u)] = 0; sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (k_col + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col + 1u]));
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_base + k_col]));
+      sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_base + k_col + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+      sh_gemm_w2[ly * 33u + (lx << 1u)] = 0; sh_gemm_w2[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = t * 16u + lx;
     if (has_w_row && kp < w_stride) {
@@ -2435,6 +2595,7 @@ fn kernel_dec_loop_gemm_16x16(
     let xb = ly * 32u;
     let wb = lx * 33u;
     ${isG16 ? `var s_t: i32 = 0; var c_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { s_t = s_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; c_t = c_t + sh_gemm_x2[xb + k] * sh_gemm_w2[wb + k]; } self_dot = self_dot + (s_t / 16); cross_dot = cross_dot + (c_t / 16);`
+      : isG32 ? `var sh_t: i32 = 0; var sl_t: i32 = 0; var ch_t: i32 = 0; var cl_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let x1 = sh_gemm_x[xb + k]; let w1 = sh_gemm_w[wb + k]; let w1h = w1 >> 6u; sh_t = sh_t + x1 * w1h; sl_t = sl_t + x1 * (w1 - (w1h << 6u)); let x2 = sh_gemm_x2[xb + k]; let w2 = sh_gemm_w2[wb + k]; let w2h = w2 >> 6u; ch_t = ch_t + x2 * w2h; cl_t = cl_t + x2 * (w2 - (w2h << 6u)); } self_dot = self_dot + (sh_t >> 2u); self_lo = self_lo + sl_t; cross_dot = cross_dot + (ch_t >> 2u); cross_lo = cross_lo + cl_t;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { self_dot = self_dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; cross_dot = cross_dot + sh_gemm_x2[xb + k] * sh_gemm_w2[wb + k]; }`}
     workgroupBarrier();
   }
@@ -2454,7 +2615,7 @@ fn kernel_dec_loop_gemm_16x16(
     let anchor_v = state_all[dec_anchor_off + i];
     let enc_top_v = enc_state_all[enc_top_off + i];
     let peer_v = (state_all[peer_off1 + i] * 5 - state_all[peer_off2 + i] * 3) >> 5u;
-    let delta = golden_act_i32(((self_dot + cross_dot) >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}) + peer_v);
+    let delta = golden_act_i32((${isG32 ? '((self_dot + (self_lo >> 8u)) + (cross_dot + (cross_lo >> 8u))) >> 13u' : `(self_dot + cross_dot) >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}`}) + peer_v);
     let next_v = select(
       clamp((anchor_v * 6 + enc_top_v * 4 + self_v * 2 + delta * 4) >> 4u, -34, 233),
       clamp((self_v * 6 + enc_top_v * 4 + delta * 6) >> 4u, -34, 233),
@@ -2491,10 +2652,11 @@ fn kernel_preproj_cross_gemm_16x16(
   let b = wid.y * 16u + ly;
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   ${isG8 ? 'let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   let has_b = valid_slot && (b < uni.batch_size);
   let has_i = valid_slot && (i < ds);
@@ -2505,6 +2667,7 @@ fn kernel_preproj_cross_gemm_16x16(
   let w_base = p * ds * w_stride + w_row * w_stride;
 
   var cross_dot: i32 = 0;
+  ${isG32 ? 'var cross_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -2522,6 +2685,12 @@ fn kernel_preproj_cross_gemm_16x16(
       sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw_c >> (bsh + 8u)) & 255u];
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (k_col + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_base + k_col]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_base + k_col + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = t * 16u + lx;
     if (has_w_row && kp < w_stride) {
@@ -2536,12 +2705,13 @@ fn kernel_preproj_cross_gemm_16x16(
     let xb = ly * 32u;
     let wb = lx * 33u;
     ${isG16 ? `var c_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { c_t = c_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } cross_dot = cross_dot + (c_t / 16);`
+      : isG32 ? `var ch_t: i32 = 0; var cl_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let xv = sh_gemm_x[xb + k]; let wv = sh_gemm_w[wb + k]; let wh = wv >> 6u; ch_t = ch_t + xv * wh; cl_t = cl_t + xv * (wv - (wh << 6u)); } cross_dot = cross_dot + (ch_t >> 2u); cross_lo = cross_lo + cl_t;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { cross_dot = cross_dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_i) {
-    cross_proj_rw[b * uni.hid_dim + p_off + i] = cross_dot;
+    cross_proj_rw[b * uni.hid_dim + p_off + i] = ${isG32 ? 'cross_dot + (cross_lo >> 8u)' : 'cross_dot'};
   }
 }
 
@@ -2563,10 +2733,11 @@ fn kernel_dec_loop_preproj_gemm_16x16(
   let cur_l = uni.loop_ctrl & 15u;
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u];' : ''}
   if (lx == 0u && ly == 0u) { atomicStore(&sh_wg_moved, 0u); }
   workgroupBarrier();
 
@@ -2579,7 +2750,8 @@ fn kernel_dec_loop_preproj_gemm_16x16(
   let enc_top_off = enc_loops * stride_bh + b * uni.hid_dim + p_off;
   let w_base = p * ds * w_stride + w_row * w_stride;
 
-  var self_dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : '7u'}, has_i);
+  var self_dot: i32 = select(0, b_loop[p_off + i] << ${isG8 ? '(7u + qs)' : isG16 ? '9u' : isG32 ? '11u' : '7u'}, has_i);
+  ${isG32 ? 'var self_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let k_col = t * 32u + (lx << 1u);
@@ -2597,6 +2769,12 @@ fn kernel_dec_loop_preproj_gemm_16x16(
       sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (k_col + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_base + k_col + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = t * 16u + lx;
     if (has_w_row && kp < w_stride) {
@@ -2611,6 +2789,7 @@ fn kernel_dec_loop_preproj_gemm_16x16(
     let xb = ly * 32u;
     let wb = lx * 33u;
     ${isG16 ? `var s_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { s_t = s_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; } self_dot = self_dot + (s_t / 16);`
+      : isG32 ? `var sh_t: i32 = 0; var sl_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let xv = sh_gemm_x[xb + k]; let wv = sh_gemm_w[wb + k]; let wh = wv >> 6u; sh_t = sh_t + xv * wh; sl_t = sl_t + xv * (wv - (wh << 6u)); } self_dot = self_dot + (sh_t >> 2u); self_lo = self_lo + sl_t;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { self_dot = self_dot + sh_gemm_x[xb + k] * sh_gemm_w[wb + k]; }`}
     workgroupBarrier();
   }
@@ -2631,7 +2810,7 @@ fn kernel_dec_loop_preproj_gemm_16x16(
     let enc_top_v = enc_state_all[enc_top_off + i];
     let cross_dot = cross_proj_ro[b * uni.hid_dim + p_off + i];
     let peer_v = (state_all[peer_off1 + i] * 5 - state_all[peer_off2 + i] * 3) >> 5u;
-    let delta = golden_act_i32(((self_dot + cross_dot) >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}) + peer_v);
+    let delta = golden_act_i32((${isG32 ? '((self_dot + (self_lo >> 8u)) + cross_dot) >> 13u' : `(self_dot + cross_dot) >> ${isG8 ? '(9u + qs)' : isG16 ? '11u' : '9u'}`}) + peer_v);
     let next_v = select(
       clamp((anchor_v * 6 + enc_top_v * 4 + self_v * 2 + delta * 4) >> 4u, -34, 233),
       clamp((self_v * 6 + enc_top_v * 4 + delta * 6) >> 4u, -34, 233),
@@ -2744,12 +2923,13 @@ fn kernel_tile_proj_gemm_16x16(
   let enc_loops = (uni.loop_ctrl >> 4u) & 15u;
   let dec_loops = (uni.loop_ctrl >> 8u) & 15u;
   let stride_bh = uni.batch_size * uni.hid_dim;
-  let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'uni.hid_dim >> 2u' : isG32 ? 'uni.hid_dim' : 'uni.hid_dim >> 1u'};
   let active_p = arrayLength(&active_stream_ids_ro);
   let tiles_per_stream = max(1u, uni.stream_dim / 32u);
   let num_tiles = active_p * tiles_per_stream;
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   let has_b = b < uni.batch_size;
   let w_row = wid.x * 16u + ly;
@@ -2762,6 +2942,7 @@ fn kernel_tile_proj_gemm_16x16(
   var acc1: i32 = 0;
   var acc2: i32 = 0;
   var acc3: i32 = 0;
+  ${isG32 ? 'var acc0_lo: i32 = 0; var acc1_lo: i32 = 0; var acc2_lo: i32 = 0; var acc3_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let slot_p = t / tiles_per_stream;
@@ -2784,6 +2965,12 @@ fn kernel_tile_proj_gemm_16x16(
       sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (has_w_row && (h0 + 1u) < w_stride) {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(w_tile_proj_packed[w_base + h0]));
+      sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_tile_proj_packed[w_base + h0 + 1u]));
+    } else {
+      sh_gemm_w[ly * 33u + (lx << 1u)] = 0; sh_gemm_w[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     let kp = (h_tile_base >> 1u) + lx;
     if (has_w_row && kp < w_stride) {
@@ -2797,7 +2984,21 @@ fn kernel_tile_proj_gemm_16x16(
 
     let xb = ly * 32u;
     let wb = lx * 33u;
-    var dot_t: i32 = 0;
+    ${isG32 ? `var t_hi: i32 = 0; var t_lo: i32 = 0;
+    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
+      let xv = sh_gemm_x[xb + k]; let wv = sh_gemm_w[wb + k]; let wh = wv >> 6u;
+      t_hi = t_hi + xv * wh; t_lo = t_lo + xv * (wv - (wh << 6u));
+    }
+    let dt_add = t_hi >> 2u;
+    if (macro_slots == 1u) {
+      acc0 = acc0 + dt_add; acc0_lo = acc0_lo + t_lo;
+    } else {
+      let q_band = real_p & 3u;
+      if (q_band == 0u) { acc0 = acc0 + dt_add; acc0_lo = acc0_lo + t_lo; }
+      else if (q_band == 1u) { acc1 = acc1 + dt_add; acc1_lo = acc1_lo + t_lo; }
+      else if (q_band == 2u) { acc2 = acc2 + dt_add; acc2_lo = acc2_lo + t_lo; }
+      else { acc3 = acc3 + dt_add; acc3_lo = acc3_lo + t_lo; }
+    }` : `var dot_t: i32 = 0;
     for (var k: u32 = 0u; k < 32u; k = k + 1u) {
       dot_t = dot_t + sh_gemm_x[xb + k] * sh_gemm_w[wb + k];
     }
@@ -2810,12 +3011,13 @@ fn kernel_tile_proj_gemm_16x16(
       else if (q_band == 1u) { acc1 = acc1 + dt_add; }
       else if (q_band == 2u) { acc2 = acc2 + dt_add; }
       else { acc3 = acc3 + dt_add; }
-    }
+    }`}
     workgroupBarrier();
   }
 
   if (has_b && m < tile_d) {
-    let sh_out = ${isG8 ? '(8u + qs)' : isG16 ? '10u' : '8u'};
+    ${isG32 ? 'acc0 = acc0 + (acc0_lo >> 8u); acc1 = acc1 + (acc1_lo >> 8u); acc2 = acc2 + (acc2_lo >> 8u); acc3 = acc3 + (acc3_lo >> 8u);' : ''}
+    let sh_out = ${isG8 ? '(8u + qs)' : isG16 ? '10u' : isG32 ? '12u' : '8u'};
     let b_bias = b_tile_proj[m] << sh_out;
     if (macro_slots == 1u) {
       z_hat_tiles[b * tile_d + m] = clamp((b_bias + acc0) >> sh_out, -16384, 16384);
@@ -2996,9 +3198,10 @@ fn kernel_layer2_energies(
   let b = gid.y;
   let lx = lid.x;
   let ly = lid.y;
-  let c_packed_stride = uni.tile_dim >> ${isG8 ? '2u' : '1u'};
+  let c_packed_stride = ${isG8 ? 'uni.tile_dim >> 2u' : isG32 ? 'uni.tile_dim' : 'uni.tile_dim >> 1u'};
   ${isG8 ? 'let qs = gloat8_qshift(); let lut_tid = ly * 16u + lx; sh_g8_lut[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier(); let bsh = (lx & 1u) << 4u;'
-    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'let lut_tid = ly * 16u + lx; sh_g16_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'let lut_tid = ly * 16u + lx; sh_g32_mant[lut_tid] = uni.gloat_lut[lut_tid >> 2u][lut_tid & 3u]; workgroupBarrier();' : ''}
 
   var tile_match_acc: i32 = 0;
   var gloat_stratum_acc: i32 = -32768;
@@ -3024,6 +3227,12 @@ fn kernel_layer2_energies(
       tile_c[ly * 33u + (lx << 1u) + 1u] = sh_g8_lut[(pc >> (bsh + 8u)) & 255u];
     } else {
       tile_c[ly * 33u + (lx << 1u)] = 0; tile_c[ly * 33u + (lx << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (v_row < uni.num_vocab && (m0 + 1u) < uni.tile_dim) {
+      tile_c[ly * 33u + (lx << 1u)] = decode_g32_sram(bitcast<i32>(c_tok_packed[v_row * c_packed_stride + m0]));
+      tile_c[ly * 33u + (lx << 1u) + 1u] = decode_g32_sram(bitcast<i32>(c_tok_packed[v_row * c_packed_stride + m0 + 1u]));
+    } else {
+      tile_c[ly * 33u + (lx << 1u)] = 0; tile_c[ly * 33u + (lx << 1u) + 1u] = 0;
     }` : `
     if (v_row < uni.num_vocab && (m0 + 1u) < uni.tile_dim) {
       let pc = c_tok_packed[v_row * c_packed_stride + mp_col];
@@ -3034,14 +3243,19 @@ fn kernel_layer2_energies(
     }`}
     workgroupBarrier();
 
-    var stratum_dot: i32 = 0;
     let zb = ly * 32u;
     let cb = lx * 33u;
+    ${isG32 ? `var s_hi: i32 = 0; var s_lo: i32 = 0;
+    for (var k: u32 = 0u; k < 32u; k = k + 1u) {
+      let zv = tile_z[zb + k]; let cv = tile_c[cb + k]; let ch = cv >> 6u;
+      s_hi = s_hi + zv * ch; s_lo = s_lo + zv * (cv - (ch << 6u));
+    }
+    let stratum_dot = s_hi + (s_lo >> 6u);` : `var stratum_dot: i32 = 0;
     for (var k: u32 = 0u; k < 32u; k = k + 1u) {
       stratum_dot = stratum_dot + tile_z[zb + k] * tile_c[cb + k];
-    }
-    tile_match_acc = tile_match_acc + ${isG8 ? '(stratum_dot >> qs)' : isG16 ? '(stratum_dot / 64)' : 'stratum_dot'};
-    let stratum_sub252 = stratum_dot >> ${isG8 ? '(7u + qs)' : isG16 ? '13u' : '7u'};
+    }`}
+    tile_match_acc = tile_match_acc + ${isG8 ? '(stratum_dot >> qs)' : (isG16 || isG32) ? '(stratum_dot / 64)' : 'stratum_dot'};
+    let stratum_sub252 = stratum_dot >> ${isG8 ? '(7u + qs)' : (isG16 || isG32) ? '13u' : '7u'};
     if (gloat_stratum_acc <= -16384) {
       gloat_stratum_acc = stratum_sub252;
     } else {
@@ -3063,13 +3277,16 @@ fn kernel_layer2_energies(
 export function buildGpuTrainBackwardAndStepWGSL({ weightFormat = 'gloat16', exactLoopAdjoint = false } = {}) {
     const isG8 = weightFormat === 'gloat8';
     const isG16 = weightFormat === 'gloat16';
-    // Exact forward-matched adjoint divisor (>> 11 = 2048 on Gloat16) prevents 4x-per-loop supercritical backward
-    // chain-reaction when enableInLoopStreamNorm keeps forward activations at full strength across all 4+4 loops!
+    const isG32 = weightFormat === 'gloat32';
+    // Exact forward-matched adjoint divisor (>> 11 = 2048 on Gloat16, >> 13 = 8192 on Gloat32) prevents 4x-per-loop
+    // supercritical backward chain-reaction when enableInLoopStreamNorm keeps forward activations at full strength!
     const loopDxDivExpr = isG8
         ? (exactLoopAdjoint ? '(512 << qs)' : '(128 << qs)')
         : isG16
             ? (exactLoopAdjoint ? '2048' : '512')
-            : (exactLoopAdjoint ? '512' : '128');
+            : isG32
+                ? (exactLoopAdjoint ? '8192' : '2048')
+                : (exactLoopAdjoint ? '512' : '128');
     return /* wgsl */ `
 struct EdUniforms {
   batch_size: u32,
@@ -3123,6 +3340,33 @@ fn decode_g16_uni(s: i32) -> i32 {
   if (oct == 1u) { mag = (base * 4181) / 2584; }
   else if (oct == 2u) { mag = (base * 6765) / 2584; }
   else if (oct >= 3u) { mag = (base * 10946) / 2584; }
+  return select(mag, -mag, s < 0);
+}
+` : isG32 ? `
+var<workgroup> sh_g32_mant: array<i32, 256>;
+fn decode_g32_sram(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 524288) { return s; }
+  let rem = u32(a - 524288);
+  let oct = rem >> 8u;
+  let base = sh_g32_mant[rem & 255u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 610) / 377; }
+  else if (oct == 2u) { mag = (base * 987) / 377; }
+  else if (oct >= 3u) { mag = (base * 1597) / 377; }
+  return select(mag, -mag, s < 0);
+}
+fn decode_g32_uni(s: i32) -> i32 {
+  let a = abs(s);
+  if (a <= 524288) { return s; }
+  let rem = u32(a - 524288);
+  let oct = rem >> 8u;
+  let r = rem & 255u;
+  let base = uni.gloat_lut[r >> 2u][r & 3u];
+  var mag = base;
+  if (oct == 1u) { mag = (base * 610) / 377; }
+  else if (oct == 2u) { mag = (base * 987) / 377; }
+  else if (oct >= 3u) { mag = (base * 1597) / 377; }
   return select(mag, -mag, s < 0);
 }
 ` : `
@@ -3542,15 +3786,17 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let zv = z_hat_tiles[idx];
   let tgt = u32(target_ids[b]);
-  let c_stride = uni.tile_dim >> ${isG8 ? '2u' : '1u'};
-  ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u; let qs = gloat8_qshift();' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
+  let c_stride = ${isG8 ? 'uni.tile_dim >> 2u' : isG32 ? 'uni.tile_dim' : 'uni.tile_dim >> 1u'};
+  ${isG8 ? 'let mq = m >> 2u; let bsh = (m & 3u) << 3u; let qs = gloat8_qshift();' : isG32 ? '' : 'let mp = m >> 1u; let is_hi = (m & 1u) == 1u;'}
 
   ${(() => {
     const rdTok = (row) => isG8
       ? `(decode_gloat8_uni(c_tok_packed[${row} * c_stride + mq] >> bsh) >> qs)`
       : isG16
         ? `decode_g16_uni(select(unpack_lo_i16(c_tok_packed[${row} * c_stride + mp]), unpack_hi_i16(c_tok_packed[${row} * c_stride + mp]), is_hi))`
-        : `select(unpack_lo_i16(c_tok_packed[${row} * c_stride + mp]), unpack_hi_i16(c_tok_packed[${row} * c_stride + mp]), is_hi)`;
+        : isG32
+          ? `decode_g32_uni(bitcast<i32>(c_tok_packed[${row} * c_stride + m]))`
+          : `select(unpack_lo_i16(c_tok_packed[${row} * c_stride + mp]), unpack_hi_i16(c_tok_packed[${row} * c_stride + mp]), is_hi)`;
     return `
   let c_pos = ${rdTok('tgt')};
   var neg_c_acc: i32 = 0;
@@ -3601,7 +3847,7 @@ fn kernel_bwd_codebook(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (total_w <= 0) { d_z_hat[idx] = 0; return; }
   if (c_sub_sum != 0 && (!freeze_stub0 || tgt != 0u)) { atomicAdd(&grad_c_tok[tgt * uni.tile_dim + m], c_sub_sum); }
   let c_neg_mean = neg_c_acc / total_w;
-  let dz = clamp(${isG16 ? '(c_pos - c_neg_mean) / 64' : 'c_pos - c_neg_mean'}, -180, 180);`;
+  let dz = clamp(${isG32 ? '(c_pos - c_neg_mean) / 4096' : isG16 ? '(c_pos - c_neg_mean) / 64' : 'c_pos - c_neg_mean'}, -180, 180);`;
   })()}
   d_z_hat[idx] = dz;
 }
@@ -3642,11 +3888,12 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
   let has_h = valid_slot && (h < uni.hid_dim);
   let tile_d = uni.tile_dim;
   let macro_slots = max(1u, (uni.loop_ctrl >> 12u) & 15u);
-  let w_stride = uni.hid_dim >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'uni.hid_dim >> 2u' : isG32 ? 'uni.hid_dim' : 'uni.hid_dim >> 1u'};
   let num_tiles = (tile_d + 31u) / 32u;
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
 
   let q_band = real_p & 3u;
   let s1 = select(1, -1, (q_band & 1u) == 1u);
@@ -3655,9 +3902,10 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
 
   let km = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let hq_col = (h_base >> 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let hp_col = (h_base >> 1u) + khp;'}
+  ${isG8 ? 'let hq_col = (h_base >> 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : isG32 ? 'let hw_col = h_base + (khp << 1u);' : 'let hp_col = (h_base >> 1u) + khp;'}
 
   var sum_wt: i32 = 0;
+  ${isG32 ? 'var sum_wt_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let m_base = t * 32u;
@@ -3694,6 +3942,12 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
       sh_dx_b[km * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[km * 16u + (khp << 1u)] = 0; sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (valid_slot && row_m < tile_d && (hw_col + 1u) < w_stride) {
+      sh_dx_b[km * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_tile_proj_packed[row_m * w_stride + hw_col]));
+      sh_dx_b[km * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_tile_proj_packed[row_m * w_stride + hw_col + 1u]));
+    } else {
+      sh_dx_b[km * 16u + (khp << 1u)] = 0; sh_dx_b[km * 16u + (khp << 1u) + 1u] = 0;
     }` : `
     if (valid_slot && row_m < tile_d && hp_col < w_stride) {
       let pw = w_tile_proj_packed[row_m * w_stride + hp_col];
@@ -3706,6 +3960,7 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_wt = sum_wt + (dot_t / 16);`
+      : isG32 ? `var t_hi: i32 = 0; var t_lo: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dv = sh_dx_a[ab + k]; let wv = sh_dx_b[k * 16u + lx]; let wh = wv >> 6u; t_hi = t_hi + dv * wh; t_lo = t_lo + dv * (wv - (wh << 6u)); } sum_wt = sum_wt + (t_hi >> 2u); sum_wt_lo = sum_wt_lo + t_lo;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
@@ -3719,7 +3974,7 @@ fn kernel_bwd_tile_proj_dx_gemm_16x16(
     let enc_v = enc_state_all[enc_loops * stride_bh + idx];
     d_delta_buf[idx] = (dec_v * 13 + enc_v * 6) / 16;
 
-    let dh_fused = clamp(sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}, -144, 144);
+    let dh_fused = clamp(${isG32 ? '(sum_wt + (sum_wt_lo >> 8u)) / 2048' : `sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}`}, -144, 144);
     d_dec_buf[idx] = (dh_fused * 13) / 16;
     d_enc_buf[idx] = (dh_fused * 6) / 16;
   }
@@ -3784,20 +4039,22 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
   let has_b = valid_slot && (b < uni.batch_size);
   let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
   let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : isG32 ? 'let kw_col = (wid.x << 4u) + (khp << 1u);' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_dec_t: i32 = 0;
   var sum_enc_t: i32 = 0;
+  ${isG32 ? 'var sum_dec_lo: i32 = 0; var sum_enc_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let i_base = t * 32u;
@@ -3821,6 +4078,16 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
       sh_dx_c[ki * 16u + (khp << 1u)] = 0; sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (valid_slot && row_i < ds && (kw_col + 1u) < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kw_col;
+      sh_dx_b[ki * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off]));
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off + 1u]));
+      sh_dx_c[ki * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_off]));
+      sh_dx_c[ki * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_off + 1u]));
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+      sh_dx_c[ki * 16u + (khp << 1u)] = 0; sh_dx_c[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
     if (valid_slot && row_i < ds && kp_col < w_stride) {
       let w_off = p_w_off + row_i * w_stride + kp_col;
@@ -3837,11 +4104,13 @@ fn kernel_bwd_dec_loop_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var sd_t: i32 = 0; var se_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; sd_t = sd_t + dd * sh_dx_b[k * 16u + lx]; se_t = se_t + dd * sh_dx_c[k * 16u + lx]; } sum_dec_t = sum_dec_t + (sd_t / 16); sum_enc_t = sum_enc_t + (se_t / 16);`
+      : isG32 ? `var sdh: i32 = 0; var sdl: i32 = 0; var seh: i32 = 0; var sel: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; let wb = sh_dx_b[k * 16u + lx]; let wbh = wb >> 6u; sdh = sdh + dd * wbh; sdl = sdl + dd * (wb - (wbh << 6u)); let wc = sh_dx_c[k * 16u + lx]; let wch = wc >> 6u; seh = seh + dd * wch; sel = sel + dd * (wc - (wch << 6u)); } sum_dec_t = sum_dec_t + (sdh >> 2u); sum_dec_lo = sum_dec_lo + sdl; sum_enc_t = sum_enc_t + (seh >> 2u); sum_enc_lo = sum_enc_lo + sel;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; sum_dec_t = sum_dec_t + dd * sh_dx_b[k * 16u + lx]; sum_enc_t = sum_enc_t + dd * sh_dx_c[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_k) {
+    ${isG32 ? 'sum_dec_t = sum_dec_t + (sum_dec_lo >> 8u); sum_enc_t = sum_enc_t + (sum_enc_lo >> 8u);' : ''}
     let d_cur = d_dec_buf[bh_off + k_col];
     let self_w = select(select(2, 8, cur_l == 1u), 6, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
@@ -3928,19 +4197,21 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
   let has_b = valid_slot && (b < uni.batch_size);
   let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
   let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : isG32 ? 'let kw_col = (wid.x << 4u) + (khp << 1u);' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_dec_t: i32 = 0;
+  ${isG32 ? 'var sum_dec_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let i_base = t * 32u;
@@ -3960,6 +4231,13 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (valid_slot && row_i < ds && (kw_col + 1u) < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kw_col;
+      sh_dx_b[ki * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off]));
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off + 1u]));
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
     if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kp_col];
@@ -3972,11 +4250,13 @@ fn kernel_bwd_dec_self_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var sd_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { sd_t = sd_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_dec_t = sum_dec_t + (sd_t / 16);`
+      : isG32 ? `var sdh: i32 = 0; var sdl: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; let wb = sh_dx_b[k * 16u + lx]; let wbh = wb >> 6u; sdh = sdh + dd * wbh; sdl = sdl + dd * (wb - (wbh << 6u)); } sum_dec_t = sum_dec_t + (sdh >> 2u); sum_dec_lo = sum_dec_lo + sdl;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_dec_t = sum_dec_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_k) {
+    ${isG32 ? 'sum_dec_t = sum_dec_t + (sum_dec_lo >> 8u);' : ''}
     let d_cur = d_dec_buf[bh_off + k_col];
     let self_w = select(select(2, 8, cur_l == 1u), 6, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
@@ -4017,19 +4297,21 @@ fn kernel_bwd_cross_dx_gemm_16x16(
   let b = wid.y * 16u + ly;
   let has_b = valid_slot && (b < uni.batch_size);
   let has_k = valid_slot && (k_col < ds);
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
   let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : isG32 ? 'let kw_col = (wid.x << 4u) + (khp << 1u);' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_enc_t: i32 = 0;
+  ${isG32 ? 'var sum_enc_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let i_base = t * 32u;
@@ -4049,6 +4331,13 @@ fn kernel_bwd_cross_dx_gemm_16x16(
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_c >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (valid_slot && row_i < ds && (kw_col + 1u) < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kw_col;
+      sh_dx_b[ki * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_off]));
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_cross_packed[w_off + 1u]));
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
     if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_c = w_cross_packed[p_w_off + row_i * w_stride + kp_col];
@@ -4061,11 +4350,13 @@ fn kernel_bwd_cross_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var se_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { se_t = se_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_enc_t = sum_enc_t + (se_t / 16);`
+      : isG32 ? `var seh: i32 = 0; var sel: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; let wc = sh_dx_b[k * 16u + lx]; let wch = wc >> 6u; seh = seh + dd * wch; sel = sel + dd * (wc - (wch << 6u)); } sum_enc_t = sum_enc_t + (seh >> 2u); sum_enc_lo = sum_enc_lo + sel;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_enc_t = sum_enc_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_k) {
+    ${isG32 ? 'sum_enc_t = sum_enc_t + (sum_enc_lo >> 8u);' : ''}
     let div_q = ${loopDxDivExpr};
     let enc_add = sum_enc_t / div_q;
     if (enc_add != 0) {
@@ -4200,19 +4491,21 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
   let has_b = valid_slot && (b < uni.batch_size);
   let has_k = valid_slot && (k_col < ds);
   let cur_l = uni.loop_ctrl & 15u;
-  let w_stride = ds >> ${isG8 ? '2u' : '1u'};
+  let w_stride = ${isG8 ? 'ds >> 2u' : isG32 ? 'ds' : 'ds >> 1u'};
   let num_tiles = (ds + 31u) / 32u;
   let bh_off = b * uni.hid_dim + p * ds;
   let p_w_off = p * ds * w_stride;
 
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let ki = tid >> 3u;
   let khp = tid & 7u;
-  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : 'let kp_col = (wid.x << 3u) + khp;'}
+  ${isG8 ? 'let kq_col = (wid.x << 2u) + (khp >> 1u); let bsh = (khp & 1u) << 4u;' : isG32 ? 'let kw_col = (wid.x << 4u) + (khp << 1u);' : 'let kp_col = (wid.x << 3u) + khp;'}
 
   var sum_enc_t: i32 = 0;
+  ${isG32 ? 'var sum_enc_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let i_base = t * 32u;
@@ -4232,6 +4525,13 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
       sh_dx_b[ki * 16u + (khp << 1u) + 1u] = sh_g8_lut[(pw_s >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (valid_slot && row_i < ds && (kw_col + 1u) < w_stride) {
+      let w_off = p_w_off + row_i * w_stride + kw_col;
+      sh_dx_b[ki * 16u + (khp << 1u)] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off]));
+      sh_dx_b[ki * 16u + (khp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_loop_packed[w_off + 1u]));
+    } else {
+      sh_dx_b[ki * 16u + (khp << 1u)] = 0; sh_dx_b[ki * 16u + (khp << 1u) + 1u] = 0;
     }` : `
     if (valid_slot && row_i < ds && kp_col < w_stride) {
       let pw_s = w_loop_packed[p_w_off + row_i * w_stride + kp_col];
@@ -4244,11 +4544,13 @@ fn kernel_bwd_enc_loop_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var se_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { se_t = se_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_enc_t = sum_enc_t + (se_t / 16);`
+      : isG32 ? `var seh: i32 = 0; var sel: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dd = sh_dx_a[ab + k]; let wb = sh_dx_b[k * 16u + lx]; let wbh = wb >> 6u; seh = seh + dd * wbh; sel = sel + dd * (wb - (wbh << 6u)); } sum_enc_t = sum_enc_t + (seh >> 2u); sum_enc_lo = sum_enc_lo + sel;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_enc_t = sum_enc_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_k) {
+    ${isG32 ? 'sum_enc_t = sum_enc_t + (sum_enc_lo >> 8u);' : ''}
     let d_cur = d_enc_buf[bh_off + k_col];
     let self_w = select(select(4, 12, cur_l == 1u), 8, cur_l == 0u);
     let d_res = (d_cur * self_w) / 16;
@@ -4314,8 +4616,8 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
   let tile_d = uni.tile_dim;
   let has_m = m < tile_d;
   let d_in = uni.enc_ctx_dim;
-  let w_tile = tile_d >> ${isG8 ? '2u' : '1u'};
-  let w_d = d_in >> ${isG8 ? '2u' : '1u'};
+  let w_tile = ${isG8 ? 'tile_d >> 2u' : isG32 ? 'tile_d' : 'tile_d >> 1u'};
+  let w_d = ${isG8 ? 'd_in >> 2u' : isG32 ? 'd_in' : 'd_in >> 1u'};
   let active_p = arrayLength(&bwd_active_stream_ids_ro);
   let tiles_per_stream = max(1u, uni.stream_dim / 32u);
   let num_tiles = active_p * tiles_per_stream;
@@ -4323,12 +4625,14 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
 
   let tid = ly * 16u + lx;
   ${isG8 ? 'let qs = gloat8_qshift(); sh_g8_lut[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
-    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
+    : isG16 ? 'sh_g16_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();'
+    : isG32 ? 'sh_g32_mant[tid] = uni.gloat_lut[tid >> 2u][tid & 3u]; workgroupBarrier();' : ''}
   let kh = tid >> 3u;
   let kmp = tid & 7u;
-  ${isG8 ? 'let mq_col = (wid.x << 2u) + (kmp >> 1u); let bsh = (kmp & 1u) << 4u;' : 'let mp_col = (wid.x << 3u) + kmp;'}
+  ${isG8 ? 'let mq_col = (wid.x << 2u) + (kmp >> 1u); let bsh = (kmp & 1u) << 4u;' : isG32 ? 'let mw_col = (wid.x << 4u) + (kmp << 1u);' : 'let mp_col = (wid.x << 3u) + kmp;'}
 
   var sum_wt: i32 = 0;
+  ${isG32 ? 'var sum_wt_lo: i32 = 0;' : ''}
 
   for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
     let slot_p = t / tiles_per_stream;
@@ -4351,6 +4655,13 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
       sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = sh_g8_lut[(pw >> (bsh + 8u)) & 255u];
     } else {
       sh_dx_b[kh * 16u + (kmp << 1u)] = 0; sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = 0;
+    }` : isG32 ? `
+    if (row_h < uni.hid_dim && (mw_col + 1u) < w_tile) {
+      let w_off = row_h * w_d + mw_col;
+      sh_dx_b[kh * 16u + (kmp << 1u)] = decode_g32_sram(bitcast<i32>(w_in_bwd_packed[w_off]));
+      sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = decode_g32_sram(bitcast<i32>(w_in_bwd_packed[w_off + 1u]));
+    } else {
+      sh_dx_b[kh * 16u + (kmp << 1u)] = 0; sh_dx_b[kh * 16u + (kmp << 1u) + 1u] = 0;
     }` : `
     if (row_h < uni.hid_dim && mp_col < w_tile) {
       let pw = w_in_bwd_packed[row_h * w_d + mp_col];
@@ -4363,12 +4674,13 @@ fn kernel_bwd_proj_in_dx_gemm_16x16(
 
     let ab = ly * 32u;
     ${isG16 ? `var dot_t: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { dot_t = dot_t + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; } sum_wt = sum_wt + (dot_t / 16);`
+      : isG32 ? `var th: i32 = 0; var tl: i32 = 0; for (var k: u32 = 0u; k < 32u; k = k + 1u) { let dv = sh_dx_a[ab + k]; let wv = sh_dx_b[k * 16u + lx]; let wh = wv >> 6u; th = th + dv * wh; tl = tl + dv * (wv - (wh << 6u)); } sum_wt = sum_wt + (th >> 2u); sum_wt_lo = sum_wt_lo + tl;`
       : `for (var k: u32 = 0u; k < 32u; k = k + 1u) { sum_wt = sum_wt + sh_dx_a[ab + k] * sh_dx_b[k * 16u + lx]; }`}
     workgroupBarrier();
   }
 
   if (has_b && has_m) {
-    atomicStore(&d_ctx_code[b * tile_d + m], sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'});
+    atomicStore(&d_ctx_code[b * tile_d + m], ${isG32 ? '(sum_wt + (sum_wt_lo >> 8u)) / 2048' : `sum_wt / ${isG8 ? '(128 << qs)' : isG16 ? '512' : '128'}`});
   }
 }
 
@@ -4685,7 +4997,7 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let tile_d = uni.tile_dim;
-  let c_stride = tile_d >> ${isG8 ? '2u' : '1u'};
+  let c_stride = ${isG8 ? 'tile_d >> 2u' : isG32 ? 'tile_d' : 'tile_d >> 1u'};
   let v_src_cap = i32(arrayLength(&seam_bwd_c_src) / c_stride);
   let v_tgt_cap = i32(arrayLength(&c_tok_packed) / c_stride);
   let gid_src = gold_desc & 32767;
@@ -4709,6 +5021,13 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
       let dg = (vq * (vg - vr)) / 64;
       if (dg != 0) { atomicAdd(&grad_w_seam[m0 + j], dg); }
     }
+  }` : isG32 ? `
+  for (var m: u32 = 0u; m < c_stride; m = m + 1u) {
+    let vq = decode_g32_uni(bitcast<i32>(c_tok_packed[u32(prev_tgt) * c_stride + m])) / 4096;
+    let vg = decode_g32_uni(bitcast<i32>(seam_bwd_c_src[u32(gid_src) * c_stride + m])) / 4096;
+    let vr = decode_g32_uni(bitcast<i32>(seam_bwd_c_src[u32(rid_src) * c_stride + m])) / 4096;
+    let dg = (vq * (vg - vr)) / 64;
+    if (dg != 0) { atomicAdd(&grad_w_seam[m], dg); }
   }` : `
   for (var mp: u32 = 0u; mp < c_stride; mp = mp + 1u) {
     let pq = c_tok_packed[u32(prev_tgt) * c_stride + mp];
@@ -4728,7 +5047,7 @@ fn kernel_bwd_intercoder_seam(@builtin(global_invocation_id) gid: vec3<u32>) {
   }`}
 }
 
-// --- KERNEL 4A: Zero-Drift Euclidean Remainder Packed-Int16 Updater With UGloat16 + G-Harmonic Unit-Fraction Decay! ---
+// --- KERNEL 4A: Zero-Drift Euclidean Remainder Packed Weight Updater With UGloat16 + G-Harmonic Unit-Fraction Decay! ---
 @group(0) @binding(22) var<storage, read_write> w_target_packed: array<u32>;
 @group(0) @binding(23) var<storage, read_write> rem_target_w: array<i32>;
 @group(0) @binding(24) var<storage, read_write> grad_target_w: array<atomic<i32>>;
@@ -4881,6 +5200,57 @@ fn kernel_step_packed_weights(
     }
     w_target_packed[pair_idx] = pack_pair_i16(s_lo, s_hi);
   }
+}` : isG32 ? `@compute @workgroup_size(256)
+fn kernel_step_packed_weights(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  let lx = lid.x;
+  sh_g32_mant[lx] = uni.gloat_lut[lx >> 2u][lx & 3u];
+  workgroupBarrier();
+
+  let w_idx = gid.y * 65536u + gid.x;
+  let total_w = arrayLength(&w_target_packed);
+  if (w_idx >= total_w) { return; }
+
+  let g0 = atomicExchange(&grad_target_w[w_idx], 0);
+  if (g0 == 0) { return; }
+
+  let mode = uni.loop_ctrl & 3u;
+  let loop_mult = i32(max(1u, (uni.loop_ctrl >> 4u) & 15u));
+  let raw_quantum = i32(max(1u, (uni.loop_ctrl >> 8u) & 15u));
+  // Exact 1-to-1 physical step clamp matched to Gloat16, at 64x finer Q12 resolution (1/4096 physical step)!
+  let phys_q12 = select(select(1024, raw_quantum * 2048, mode == 3u), raw_quantum * 4096, mode == 0u);
+  let base_lr = select(select(uni.lr_div_code, uni.lr_div_loop, mode == 1u), uni.lr_div_in, mode == 2u);
+  let lr_base = max(1, base_lr * loop_mult);
+  // Sparse-init-preserving caps in Q12 (64x Gloat16 Q6): loops <= 65536, wTileProj <= 81920, inputs <= 147456.
+  let cap_m13 = select(min(uni.weight_cap_loop, 81920), min(uni.weight_cap_loop, 65536), mode == 1u);
+  let loop_cap_safe = select(min(uni.weight_cap_loop, 147456), cap_m13, mode == 1u || mode == 3u);
+  let s_cap = select(uni.weight_cap_code, loop_cap_safe, mode >= 1u);
+
+  let g_harm_den = g_harmonic_denom_from_ctrl(uni.loop_ctrl);
+  let ug_recip_probe = ugloat16_recip_u32(u32(g_harm_den));
+  let harm_scale = select(11, 13, ug_recip_probe > 0x7fffu);
+  let wd_mult = select(harm_scale * 2, harm_scale * 4, mode == 1u);
+
+  var s0 = bitcast<i32>(w_target_packed[w_idx]);
+  let a0 = abs(s0);
+  let v0 = decode_g32_sram(a0);
+  let dw0 = max(1, decode_g32_sram(a0 + 1) - v0);
+  let v_signed0 = select(v0, -v0, s0 < 0);
+  let wd_n0 = select(0, -((v_signed0 >> 4u) * wd_mult) / g_harm_den, mode >= 1u);
+  // (g0 * 4096) / (base_lr * loop_mult * 16 * dw0) === (g0 * 256) / (base_lr * loop_mult * dw0) — zero i32 overflow!
+  let den0 = max(1, lr_base * dw0);
+  let max_r0 = max(1, phys_q12 / dw0);
+  let rem_cap0 = min(200000000, den0 * 4);
+  let g0_safe = clamp(g0, -4000000, 4000000);
+  let n0 = rem_target_w[w_idx] + g0_safe * 256 + wd_n0;
+  let sq0 = clamp(n0 / den0, -max_r0, max_r0);
+  rem_target_w[w_idx] = clamp(n0 - sq0 * den0, -rem_cap0, rem_cap0);
+  if (sq0 != 0) {
+    s0 = clamp(s0 + sq0, -s_cap, s_cap);
+    w_target_packed[w_idx] = bitcast<u32>(s0);
+  }
 }` : `@compute @workgroup_size(256)
 fn kernel_step_packed_weights(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pair_idx = gid.y * 65536u + gid.x;
@@ -4969,10 +5339,10 @@ fn kernel_step_biases(@builtin(global_invocation_id) gid: vec3<u32>) {
     b_target[idx] = clamp(cur_b + sqb, b_min, b_cap);
   }
 }
-${!isG8 ? `
+
 // --- KERNEL 4C: Pure-Integer Per-Row Loop & Input Weight Spherical L1 Normalization (0 floats, 1 storage buffer!) ---
-// Locks every row of packed loop/input weights (|s| <= 2304, exact linear Gloat16 Q6!) onto an L1 hypersphere
-// when row_l1 > hi_l1 (rescaling direction-preservingly back to tgt_l1 in Q10), leaving healthy rows bit-exact untouched.
+// Locks every row of packed loop/input weights onto an L1 hypersphere when row_l1 > hi_l1 (direction-preserving Q10 rescale),
+// leaving healthy rows bit-exact untouched across Gloat8, Gloat16, Gloat32, and i16!
 var<workgroup> sh_norm_l1: array<i32, 256>;
 
 @compute @workgroup_size(256)
@@ -4980,21 +5350,24 @@ fn kernel_norm_packed_rows(
   @builtin(local_invocation_id) lid: vec3<u32>,
   @builtin(workgroup_id) wid: vec3<u32>
 ) {
+  let lx = lid.x;
+  ${isG8 ? 'sh_g8_lut[lx] = uni.gloat_lut[lx >> 2u][lx & 3u]; workgroupBarrier();' : ''}
   let r = wid.y * 256u + wid.x;
   let cols = uni.enc_ctx_dim;
-  let row_pairs = cols >> 1u;
-  if (row_pairs == 0u) { return; }
-  let total_rows = arrayLength(&w_target_packed) / row_pairs;
+  let row_words = ${isG8 ? 'cols >> 2u' : isG32 ? 'cols' : 'cols >> 1u'};
+  if (row_words == 0u) { return; }
+  let total_rows = arrayLength(&w_target_packed) / row_words;
   if (r >= total_rows) { return; }
 
-  let lx = lid.x;
-  let row_base = r * row_pairs;
+  let row_base = r * row_words;
   var local_l1: i32 = 0;
   var p: u32 = lx;
   loop {
-    if (p >= row_pairs) { break; }
+    if (p >= row_words) { break; }
     let pw = w_target_packed[row_base + p];
-    local_l1 = local_l1 + abs(unpack_lo_i16(pw)) + abs(unpack_hi_i16(pw));
+    ${isG8 ? `local_l1 = local_l1 + abs(sh_g8_lut[pw & 255u]) + abs(sh_g8_lut[(pw >> 8u) & 255u]) + abs(sh_g8_lut[(pw >> 16u) & 255u]) + abs(sh_g8_lut[(pw >> 24u) & 255u]);`
+      : isG32 ? `local_l1 = local_l1 + (abs(bitcast<i32>(pw)) >> 4u);`
+      : `local_l1 = local_l1 + abs(unpack_lo_i16(pw)) + abs(unpack_hi_i16(pw));`}
     p = p + 256u;
   }
   sh_norm_l1[lx] = local_l1;
@@ -5013,17 +5386,46 @@ fn kernel_norm_packed_rows(
   let scale_q10 = clamp((tgt_l1 * 1024) / max(1, row_l1), 1, 1023);
   p = lx;
   loop {
-    if (p >= row_pairs) { break; }
+    if (p >= row_words) { break; }
     let pw = w_target_packed[row_base + p];
-    let lo = unpack_lo_i16(pw);
+    ${isG8 ? `var out_pw: u32 = 0u;
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+      let sh = k << 3u;
+      let ob = (pw >> sh) & 255u;
+      let vq = sh_g8_lut[ob];
+      if (vq != 0) {
+        let neg = vq < 0;
+        let av = abs(vq);
+        let nv = (av * scale_q10 + 512) / 1024;
+        var nb: u32 = 0u;
+        if (nv > 0) {
+          var lo: u32 = 1u;
+          var hi: u32 = 127u;
+          for (var it: u32 = 0u; it < 7u; it = it + 1u) {
+            let mid = (lo + hi) >> 1u;
+            if (sh_g8_lut[mid] < nv) { lo = mid + 1u; } else { hi = mid; }
+          }
+          var best_u = lo;
+          if (lo > 1u && abs(sh_g8_lut[lo - 1u] - nv) <= abs(sh_g8_lut[lo] - nv)) { best_u = lo - 1u; }
+          nb = select(best_u, (256u - best_u) & 255u, neg);
+        }
+        out_pw = out_pw | (nb << sh);
+      }
+    }
+    w_target_packed[row_base + p] = out_pw;`
+      : isG32 ? `let s = bitcast<i32>(pw);
+    let q_hi = s / 1024;
+    let q_lo = s - q_hi * 1024;
+    let ns = q_hi * scale_q10 + (q_lo * scale_q10 + select(-512, 512, s >= 0)) / 1024;
+    w_target_packed[row_base + p] = bitcast<u32>(ns);`
+      : `let lo = unpack_lo_i16(pw);
     let hi = unpack_hi_i16(pw);
     let n_lo = (lo * scale_q10 + select(-512, 512, lo >= 0)) / 1024;
     let n_hi = (hi * scale_q10 + select(-512, 512, hi >= 0)) / 1024;
-    w_target_packed[row_base + p] = pack_pair_i16(n_lo, n_hi);
+    w_target_packed[row_base + p] = pack_pair_i16(n_lo, n_hi);`}
     p = p + 256u;
   }
 }
-` : ''}
 `;
 }
 
@@ -5058,9 +5460,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         this.device = device;
         this.outputMacroSlots = (outputMacroSlots | 0) >= 4 ? 4 : 1;
         this.boltzmannStepQuantum = Math.max(1, Math.min(8, boltzmannStepQuantum | 0));
-        this.weightFormat = (weightFormat === 'gloat8' || weightFormat === 'i16') ? weightFormat : 'gloat16';
+        this.weightFormat = (weightFormat === 'gloat8' || weightFormat === 'gloat32' || weightFormat === 'i16') ? weightFormat : 'gloat16';
         this.g8 = this.weightFormat === 'gloat8' ? buildGloat8SuperOctProfile(gloat8Profile) : null;
         this.g16 = this.weightFormat === 'gloat16' ? buildGloat16SuperOctProfile() : null;
+        this.g32 = this.weightFormat === 'gloat32' ? buildGloat32SuperOctProfile() : null;
         this.gloat8Profile = this.g8 ? this.g8.profile : null;
         this.tieBilingualCodebook = Boolean(tieBilingualCodebook);
         this.effectiveTieCodebook = false;
@@ -5791,9 +6194,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const pipeBwdSeam = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_bwd_intercoder_seam' } });
         const pipeStepWeights = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_step_packed_weights' } });
         const pipeStepBiases = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_step_biases' } });
-        const pipeNormPackedRows = this.weightFormat !== 'gloat8'
-            ? dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_norm_packed_rows' } })
-            : null;
+        const pipeNormPackedRows = dev.createComputePipeline({ layout: 'auto', compute: { module: bwdMod, entryPoint: 'kernel_norm_packed_rows' } });
 
         let totalMetalBytes = 0;
         const allBufs = [];
@@ -5866,7 +6267,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         const residentStepSyntaxSlab = mk(effResidentSteps * 2 * 4, S_RW);
         const residentGoldSeamSlab = mk(effResidentSteps * 4, S_RW);
 
-        const packShift = this.weightFormat === 'gloat8' ? 2 : 1;
+        const packShift = this.weightFormat === 'gloat8' ? 2 : (this.weightFormat === 'gloat32' ? 0 : 1);
         const encInPackedBytes = ((H * DEnc) >> packShift) * 4;
         const encInElemCount = H * DEnc;
         const decInPackedBytes = ((H * DDec) >> packShift) * 4;
@@ -6962,6 +7363,12 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             }
             return out;
         }
+        if (this.weightFormat === 'gloat32') {
+            const packW = this.g32.packWordG32;
+            const out = new Uint32Array(arr.length);
+            for (let i = 0; i < arr.length; i++) out[i] = packW(arr[i]);
+            return out;
+        }
         const out = new Uint32Array(arr.length >> 1);
         for (let i = 0; i < out.length; i++) {
             out[i] = (((arr[i * 2] & 0xffff) | ((arr[i * 2 + 1] & 0xffff) << 16)) >>> 0);
@@ -6970,7 +7377,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
     }
 
     _unpackWeightWordsToHostI16(u32Words, dst) {
-        const elemsPerWord = this.weightFormat === 'gloat8' ? 4 : 2;
+        const elemsPerWord = this.weightFormat === 'gloat8' ? 4 : (this.weightFormat === 'gloat32' ? 1 : 2);
         const target = (dst && dst.length === u32Words.length * elemsPerWord)
             ? dst
             : new Int16Array(u32Words.length * elemsPerWord);
@@ -6990,6 +7397,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                 const w = u32Words[i];
                 target[i * 2] = dec((w << 16) >> 16);
                 target[i * 2 + 1] = dec(w >> 16);
+            }
+        } else if (this.weightFormat === 'gloat32') {
+            const dec = this.g32.decodeToReal;
+            for (let i = 0; i < u32Words.length; i++) {
+                target[i] = dec(u32Words[i] | 0);
             }
         } else {
             for (let i = 0; i < u32Words.length; i++) {
@@ -7020,7 +7432,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         dev.queue.submit([enc.finish()]);
         await arena.ckptReadBuf.mapAsync(GPUMapMode.READ, 0, arena.totalCkptBytes);
         const sections = {};
-        const qScale = this.g8 ? this.g8.qScale : (this.g16 ? this.g16.qScale : 1);
+        const qScale = this.g8 ? this.g8.qScale : (this.g16 ? this.g16.qScale : (this.g32 ? this.g32.qScale : 1));
         try {
             const full = new Uint8Array(arena.ckptReadBuf.getMappedRange(0, arena.totalCkptBytes));
             for (const s of arena.paramSections) {
@@ -7046,6 +7458,11 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                             dec[i * 2] = decQ6((w << 16) >> 16);
                             dec[i * 2 + 1] = decQ6(w >> 16);
                         }
+                        sections[s.name] = dec;
+                    } else if (this.weightFormat === 'gloat32') {
+                        const decQ12 = this.g32.decodeQ12;
+                        const dec = new Int32Array(u32.length);
+                        for (let i = 0; i < u32.length; i++) dec[i] = decQ12(u32[i] | 0);
                         sections[s.name] = dec;
                     } else {
                         const dec = new Int32Array(u32.length * 2);
@@ -7088,6 +7505,10 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
                     for (let i = 0; i < packed.length; i++) {
                         packed[i] = packP(arr[i * 2], arr[i * 2 + 1]);
                     }
+                } else if (this.weightFormat === 'gloat32') {
+                    const packW = this.g32.packWordG32Q;
+                    packed = new Uint32Array(arr.length);
+                    for (let i = 0; i < arr.length; i++) packed[i] = packW(arr[i]);
                 } else {
                     packed = new Uint32Array(arr.length >> 1);
                     for (let i = 0; i < packed.length; i++) {
@@ -7204,17 +7625,22 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         if (!arena || !dev || !arena.pipeNormPackedRows || !Array.isArray(arena.normLoopRowJobs) || arena.normLoopRowJobs.length === 0) {
             return { normalizedMatrices: 0 };
         }
-        const scaleDiv = this.weightFormat === 'gloat16' ? 1 : 64;
+        const l1Scale = this.weightFormat === 'gloat16'
+            ? 1
+            : (this.weightFormat === 'gloat32'
+                ? 4 // Q12 >> 4 = Q8 = 4x Q6!
+                : (this.weightFormat === 'gloat8' ? ((this.g8 ? this.g8.qScale : 4) / 64) : (1 / 64)));
         const dispatchGroup = (jobs, hiMeanQ6, tgtMeanQ6) => {
             if (jobs.length === 0) return 0;
             const cols = jobs[0].cols;
-            const hiL1 = Math.max(cols, Math.round((cols * hiMeanQ6) / scaleDiv));
-            const tgtL1 = Math.max(cols, Math.round((cols * tgtMeanQ6) / scaleDiv));
+            const hiL1 = Math.max(cols, Math.round(cols * hiMeanQ6 * l1Scale));
+            const tgtL1 = Math.max(cols, Math.round(cols * tgtMeanQ6 * l1Scale));
             const uniWords = new Uint32Array(16 + 256);
             const uniI32 = new Int32Array(uniWords.buffer);
             uniWords[2] = cols;
             uniI32[8] = hiL1;
             uniI32[12] = tgtL1;
+            if (this.g8) uniI32.set(this.g8.lut256, 16);
             dev.queue.writeBuffer(arena.uniBuf, 0, uniWords);
             const enc = dev.createCommandEncoder();
             const pass = enc.beginComputePass();
@@ -7558,8 +7984,8 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
         uniI32[10] = lrLoop;
         uniI32[11] = lrIn;
         uniI32[12] = this.mlpDiv;
-        uniI32[13] = this.g8 ? this.g8.rungForCap(this.weightCapCode) : (this.g16 ? this.g16.rungForCap(this.weightCapCode) : this.weightCapCode);
-        uniI32[14] = this.g8 ? this.g8.rungForCap(this.weightCapLoop) : (this.g16 ? this.g16.rungForCap(this.weightCapLoop) : this.weightCapLoop);
+        uniI32[13] = this.g8 ? this.g8.rungForCap(this.weightCapCode) : (this.g16 ? this.g16.rungForCap(this.weightCapCode) : (this.g32 ? this.g32.rungForCap(this.weightCapCode) : this.weightCapCode));
+        uniI32[14] = this.g8 ? this.g8.rungForCap(this.weightCapLoop) : (this.g16 ? this.g16.rungForCap(this.weightCapLoop) : (this.g32 ? this.g32.rungForCap(this.weightCapLoop) : this.weightCapLoop));
         const ffBit = useFarField640 ? ((1 << 30) >>> 0) : 0;
         const slot0Bit = normSlot0 ? ((1 << 29) >>> 0) : 0;
         const physBit = (this.g8 && (this.g8.physScaleStep & 1)) ? (1 << 28) : 0;
@@ -7576,6 +8002,7 @@ export class GoldenGeneralSeq2SeqEnergyPipelineWebGPU {
             : (((curLoop & 15) | ((encLoops & 15) << 4) | ((decLoops & 15) << 8) | hiFlags) >>> 0);
         if (this.g8) uniI32.set(this.g8.lut256, 16);
         else if (this.g16) uniI32.set(this.g16.mant256, 16);
+        else if (this.g32) uniI32.set(this.g32.mant256, 16);
         return uniWords;
     }
 
