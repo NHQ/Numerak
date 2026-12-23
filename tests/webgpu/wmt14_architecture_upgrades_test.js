@@ -561,7 +561,55 @@ async function main() {
                     if (ffAfterSec.wDecInPacked[base + c] !== ffInitSec.wDecInPacked[base + c]) ffDecMoved++;
                 }
             }
+            let wEncFFMoved = 0, wDecFFMoved = 0, bEncFFMoved = 0, bDecFFMoved = 0;
+            for (let i = 0; i < ffAfterSec.wEncFarFieldPacked.length; i++) {
+                if (ffAfterSec.wEncFarFieldPacked[i] !== ffInitSec.wEncFarFieldPacked[i]) wEncFFMoved++;
+                if (ffAfterSec.wDecFarFieldPacked[i] !== ffInitSec.wDecFarFieldPacked[i]) wDecFFMoved++;
+            }
+            for (let i = 0; i < ffAfterSec.bEncFarField.length; i++) {
+                if (ffAfterSec.bEncFarField[i] !== ffInitSec.bEncFarField[i]) bEncFFMoved++;
+                if (ffAfterSec.bDecFarField[i] !== ffInitSec.bDecFarField[i]) bDecFFMoved++;
+            }
             assert.ok(ffEncMoved > 0 && ffDecMoved > 0, `Expected anchor-skip adjoint to train both enc & dec FarField columns, got enc=${ffEncMoved}, dec=${ffDecMoved}`);
+            assert.ok(wEncFFMoved > 0 && wDecFFMoved > 0 && bEncFFMoved > 0 && bDecFFMoved > 0,
+                `Expected learned Q-K FarField adjoint to train W_ff & b_ff on both sides, got wEnc=${wEncFFMoved}, wDec=${wDecFFMoved}, bEnc=${bEncFFMoved}, bDec=${bDecFFMoved}`);
+            // Verify Q8 sparse-ReLU attention probabilities sum cleanly to ~256 per head when far-field tokens exist, and exact 0 when empty!
+            device.queue.writeBuffer(arFF.srcWinIdsBuf, 0, pkLong.flatSrcWinIds.subarray(0, Bchk * 16));
+            device.queue.writeBuffer(arFF.encMetaBuf, 0, pkLong.flatEncMeta.subarray(0, Bchk * 64));
+            device.queue.writeBuffer(arFF.decWinIdsBuf, 0, pkLong.flatDecWinIds.subarray(0, Bchk * 6));
+            device.queue.writeBuffer(arFF.decMetaBuf, 0, pkLong.flatDecMeta.subarray(0, Bchk * 64));
+            device.queue.writeBuffer(arFF.encFarFieldIdsBuf, 0, pkLong.flatEncFarFieldIds.subarray(0, Bchk * 16));
+            device.queue.writeBuffer(arFF.decFarFieldIdsBuf, 0, pkLong.flatDecFarFieldIds.subarray(0, Bchk * 16));
+            await mFF._runForwardEncDecGPU(Bchk, { encLoops: 4, decLoops: 4, useExactHalting: false });
+            const ffCacheStride = mFF.tileCodeDim * 2 + 128;
+            const ffCache = await readGpuBufferTyped(device, arFF.encFfCacheBuf, 0, Bchk * ffCacheStride, Int32Array);
+            let checkedHeads = 0, sparseZeros = 0;
+            for (let b = 0; b < Bchk; b++) {
+                let hasAny = false;
+                for (let f = 0; f < 16; f++) if (pkLong.flatEncFarFieldIds[b * 16 + f] >= 0) hasAny = true;
+                if (!hasAny) continue;
+                for (let hd = 0; hd < 8; hd++) {
+                    const pBase = b * ffCacheStride + mFF.tileCodeDim * 2 + hd * 16;
+                    let pSum = 0;
+                    for (let f = 0; f < 16; f++) {
+                        const pf = ffCache[pBase + f];
+                        assert.ok(pf >= 0 && pf <= 256, `Invalid Q8 FarField weight ${pf}`);
+                        if (pf === 0) sparseZeros++;
+                        pSum += pf;
+                    }
+                    assert.ok(pSum >= 240 && pSum <= 256, `Expected Q8 FarField head probability sum in [240..256], got ${pSum}`);
+                    checkedHeads++;
+                }
+            }
+            assert.ok(checkedHeads > 0, 'Expected at least one long-context sample with active FarField heads');
+            // Verify empty far-field (short sentence) yields strictly 0 far-field slice
+            device.queue.writeBuffer(arFF.encFarFieldIdsBuf, 0, new Int32Array(Bchk * 16).fill(-1));
+            await mFF._runForwardEncDecGPU(Bchk, { encLoops: 4, decLoops: 4, useExactHalting: false });
+            const ctxShortFF = await readGpuBufferTyped(device, arFF.encCtxBuf, 0, Bchk * mFF.encCtxDim, Int32Array);
+            let emptyFFEnergy = 0;
+            for (let b = 0; b < Bchk; b++) for (let j = 192; j < 320; j++) emptyFFEnergy += Math.abs(ctxShortFF[b * 320 + j]);
+            assert.equal(emptyFFEnergy, 0, `Empty far-field must yield exact 0 slice, got ${emptyFFEnergy}`);
+
             const evFF1 = await evaluatePackedTopKOnGPU(device, mFF, pkReloaded);
             const ffCkpt = path.join(tmpRoot, 's5_ff_ckpt');
             await mFF.saveWeightsToDisk(ffCkpt);
@@ -584,7 +632,7 @@ async function main() {
             await device.queue.onSubmittedWorkDone();
             mFFReload.destroy();
 
-            console.log(`[PASS] Stages 5A+5B: Per-row L1 norm (healthyDiff=0, hotMean=${hotMean.toFixed(1)}) + AnchorAdjoint FF wake-up (encMoved=${ffEncMoved}, decMoved=${ffDecMoved}) + Dedicated FarField (localDiff=0, ffEnergy=${ffEnergy}) + .nmk4 & 0-ULP ckpt (Top1=${evFF1.top1}%) + decode smoke passed!`);
+            console.log(`[PASS] Stages 5A+5B+5D: LoopRowNorm (healthyDiff=0, hotMean=${hotMean.toFixed(1)}) + Learned 8-Head Q-K-V FarField (localDiff=0, emptyFF=0, ffEnergy=${ffEnergy}, wInFF=${ffEncMoved}/${ffDecMoved}, wFF=${wEncFFMoved}/${wDecFFMoved}, bFF=${bEncFFMoved}/${bDecFFMoved}, heads=${checkedHeads}, sparse0=${sparseZeros}) + 0-ULP ckpt (Top1=${evFF1.top1}%) passed!`);
 
             // 5C: Full gloat8 & gloat32 end-to-end verification (StreamNorm + Exact/Anchor Adjoint + LoopRowNorm + FarField + 0-ULP ckpt)
             for (const fmt of ['gloat8', 'gloat32']) {
