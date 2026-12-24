@@ -268,7 +268,45 @@ export async function loadNativeCpuSimd({ addonPath = null } = {}) {
       return native.wrapRelayHopArx512(lo, hi, routeTag8U8, innerFlags >>> 0, innerU8, hopKey32U8, nonce12U8, outU8) >>> 0;
     },
     peelRelayHopArx512: (envU8, hopKey32U8, outMeta20U8, outInnerU8) =>
-      native.peelRelayHopArx512(envU8, hopKey32U8, outMeta20U8, outInnerU8) >>> 0
+      native.peelRelayHopArx512(envU8, hopKey32U8, outMeta20U8, outInnerU8) >>> 0,
+    zkSparseTernaryMulRns3: (aU32, cIdxU32, cSgnI8, outU32, n) =>
+      native.zkSparseTernaryMulRns3(aU32, cIdxU32, cSgnI8, outU32, n >>> 0),
+    zkSparseTernaryMulI64: (aLoU32, aHiI32, cIdxU32, cSgnI8, outLoU32, outHiI32, n) =>
+      native.zkSparseTernaryMulI64(aLoU32, aHiI32, cIdxU32, cSgnI8, outLoU32, outHiI32, n >>> 0),
+    zkRns3CheckInfNormU90: (limbsU32, maxB0, maxB1, maxB2, n) =>
+      (native.zkRns3CheckInfNormU90(limbsU32, maxB0 >>> 0, maxB1 >>> 0, maxB2 >>> 0, n >>> 0) >>> 0) !== 0,
+    zkLatticeLinearVerifyRns3: (aU32, zHatU32, zeU32OrNull, cIdxU32, cSgnI8, targetU32, negateAz, outWU32, n) =>
+      native.zkLatticeLinearVerifyRns3(
+        aU32,
+        zHatU32,
+        zeU32OrNull || aU32,
+        zeU32OrNull ? 1 : 0,
+        cIdxU32,
+        cSgnI8,
+        targetU32,
+        negateAz ? 1 : 0,
+        outWU32,
+        n >>> 0
+      ),
+    zkFpNttForward: (aU32) => native.zkFpNttForward(aU32),
+    zkFpNttInverse: (aU32) => native.zkFpNttInverse(aU32),
+    zkFpCosetEvalBatch: (coeffsU32, outLdeU32, polyLen, ldeLen, numCols, cosetShift) =>
+      native.zkFpCosetEvalBatch(coeffsU32, outLdeU32, polyLen >>> 0, ldeLen >>> 0, numCols >>> 0, cosetShift >>> 0),
+    zkMerkleHashU32Rows: (rowsU32, rowWidthU32, numRows, outLeavesU8) =>
+      native.zkMerkleHashU32Rows(rowsU32, rowWidthU32 >>> 0, numRows >>> 0, outLeavesU8),
+    zkMerkleBuildLayer: (childrenU8, numParents, outParentsU8) =>
+      native.zkMerkleBuildLayer(childrenU8, numParents >>> 0, outParentsU8),
+    zkFriFoldLayerFp4: (evalsU32, beta4, cosetShift, layerLen, outNextU32) =>
+      native.zkFriFoldLayerFp4(
+        evalsU32,
+        beta4[0] >>> 0,
+        beta4[1] >>> 0,
+        beta4[2] >>> 0,
+        beta4[3] >>> 0,
+        cosetShift >>> 0,
+        layerLen >>> 0,
+        outNextU32
+      )
   });
 }
 
@@ -866,6 +904,148 @@ export async function loadWasmCpuSimd({ wasmBytes = null, wasmUrl = null } = {})
         outInnerU8.set(b.subarray(innerPtr, innerPtr + innerLen), 0);
       }
       return code;
+    },
+
+    zkSparseTernaryMulRns3(aU32, cIdxU32, cSgnI8, outU32, n) {
+      const words = 3 * n;
+      const tau = Math.min(cIdxU32.length, cSgnI8.length);
+      const aPtr = basePtr;
+      const oPtr = (aPtr + words * 4 + 63) & ~63;
+      const ciPtr = (oPtr + words * 4 + 63) & ~63;
+      const csPtr = (ciPtr + tau * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(aU32.subarray(0, words), aPtr >>> 2);
+      uv.set(cIdxU32.subarray(0, tau), ciPtr >>> 2);
+      u8View().set(new Uint8Array(cSgnI8.buffer, cSgnI8.byteOffset, tau), csPtr);
+      ex.numerak_zk_sparse_ternary_mul_rns3(aPtr, ciPtr, csPtr, tau >>> 0, oPtr, n >>> 0);
+      outU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    zkSparseTernaryMulI64(aLoU32, aHiI32, cIdxU32, cSgnI8, outLoU32, outHiI32, n) {
+      const tau = Math.min(cIdxU32.length, cSgnI8.length);
+      const aloPtr = basePtr;
+      const ahiPtr = (aloPtr + n * 4 + 63) & ~63;
+      const oloPtr = (ahiPtr + n * 4 + 63) & ~63;
+      const ohiPtr = (oloPtr + n * 4 + 63) & ~63;
+      const ciPtr = (ohiPtr + n * 4 + 63) & ~63;
+      const csPtr = (ciPtr + tau * 4 + 63) & ~63;
+      const uv = u32View();
+      const iv = i32View();
+      uv.set(aLoU32.subarray(0, n), aloPtr >>> 2);
+      iv.set(aHiI32.subarray(0, n), ahiPtr >>> 2);
+      uv.set(cIdxU32.subarray(0, tau), ciPtr >>> 2);
+      u8View().set(new Uint8Array(cSgnI8.buffer, cSgnI8.byteOffset, tau), csPtr);
+      ex.numerak_zk_sparse_ternary_mul_i64(aloPtr, ahiPtr, ciPtr, csPtr, tau >>> 0, oloPtr, ohiPtr, n >>> 0);
+      outLoU32.set(uv.subarray(oloPtr >>> 2, (oloPtr >>> 2) + n), 0);
+      outHiI32.set(iv.subarray(ohiPtr >>> 2, (ohiPtr >>> 2) + n), 0);
+    },
+
+    zkRns3CheckInfNormU90(limbsU32, maxB0, maxB1, maxB2, n) {
+      const words = 3 * n;
+      const ptr = basePtr;
+      u32View().set(limbsU32.subarray(0, words), ptr >>> 2);
+      return (ex.numerak_zk_rns3_check_inf_norm_u90(ptr, maxB0 >>> 0, maxB1 >>> 0, maxB2 >>> 0, n >>> 0) >>> 0) !== 0;
+    },
+
+    zkLatticeLinearVerifyRns3(aU32, zHatU32, zeU32OrNull, cIdxU32, cSgnI8, targetU32, negateAz, outWU32, n) {
+      const words = 3 * n;
+      const tau = Math.min(cIdxU32.length, cSgnI8.length);
+      const aPtr = basePtr;
+      const zhPtr = (aPtr + words * 4 + 63) & ~63;
+      const zePtr = (zhPtr + words * 4 + 63) & ~63;
+      const tPtr = (zePtr + words * 4 + 63) & ~63;
+      const oPtr = (tPtr + words * 4 + 63) & ~63;
+      const ciPtr = (oPtr + words * 4 + 63) & ~63;
+      const csPtr = (ciPtr + tau * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(aU32.subarray(0, words), aPtr >>> 2);
+      uv.set(zHatU32.subarray(0, words), zhPtr >>> 2);
+      if (zeU32OrNull) uv.set(zeU32OrNull.subarray(0, words), zePtr >>> 2);
+      uv.set(targetU32.subarray(0, words), tPtr >>> 2);
+      uv.set(cIdxU32.subarray(0, tau), ciPtr >>> 2);
+      u8View().set(new Uint8Array(cSgnI8.buffer, cSgnI8.byteOffset, tau), csPtr);
+      ex.numerak_zk_lattice_linear_verify_rns3(
+        aPtr,
+        zhPtr,
+        zeU32OrNull ? zePtr : aPtr,
+        zeU32OrNull ? 1 : 0,
+        ciPtr,
+        csPtr,
+        tau >>> 0,
+        tPtr,
+        negateAz ? 1 : 0,
+        oPtr,
+        n >>> 0
+      );
+      outWU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + words), 0);
+    },
+
+    zkFpNttForward(aU32) {
+      const n = aU32.length;
+      const ptr = basePtr;
+      const uv = u32View();
+      uv.set(aU32, ptr >>> 2);
+      ex.numerak_zk_fp_ntt_forward(ptr, n >>> 0);
+      aU32.set(uv.subarray(ptr >>> 2, (ptr >>> 2) + n), 0);
+    },
+
+    zkFpNttInverse(aU32) {
+      const n = aU32.length;
+      const ptr = basePtr;
+      const uv = u32View();
+      uv.set(aU32, ptr >>> 2);
+      ex.numerak_zk_fp_ntt_inverse(ptr, n >>> 0);
+      aU32.set(uv.subarray(ptr >>> 2, (ptr >>> 2) + n), 0);
+    },
+
+    zkFpCosetEvalBatch(coeffsU32, outLdeU32, polyLen, ldeLen, numCols, cosetShift) {
+      const cWords = numCols * polyLen;
+      const oWords = numCols * ldeLen;
+      const cPtr = basePtr;
+      const oPtr = (cPtr + cWords * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(coeffsU32.subarray(0, cWords), cPtr >>> 2);
+      ex.numerak_zk_fp_coset_eval_batch(cPtr, oPtr, polyLen >>> 0, ldeLen >>> 0, numCols >>> 0, cosetShift >>> 0);
+      outLdeU32.set(uv.subarray(oPtr >>> 2, (oPtr >>> 2) + oWords), 0);
+    },
+
+    zkMerkleHashU32Rows(rowsU32, rowWidthU32, numRows, outLeavesU8) {
+      const rWords = numRows * rowWidthU32;
+      const rPtr = basePtr;
+      const oPtr = (rPtr + rWords * 4 + 63) & ~63;
+      u32View().set(rowsU32.subarray(0, rWords), rPtr >>> 2);
+      ex.numerak_zk_merkle_hash_u32_rows(rPtr, rowWidthU32 >>> 0, numRows >>> 0, oPtr);
+      outLeavesU8.set(u8View().subarray(oPtr, oPtr + numRows * 32), 0);
+    },
+
+    zkMerkleBuildLayer(childrenU8, numParents, outParentsU8) {
+      const cBytes = numParents * 64;
+      const cPtr = basePtr;
+      const oPtr = (cPtr + cBytes + 63) & ~63;
+      const b = u8View();
+      b.set(childrenU8.subarray(0, cBytes), cPtr);
+      ex.numerak_zk_merkle_build_layer(cPtr, numParents >>> 0, oPtr);
+      outParentsU8.set(b.subarray(oPtr, oPtr + numParents * 32), 0);
+    },
+
+    zkFriFoldLayerFp4(evalsU32, beta4, cosetShift, layerLen, outNextU32) {
+      const inWords = layerLen * 4;
+      const outWords = (layerLen >>> 1) * 4;
+      const inPtr = basePtr;
+      const outPtr = (inPtr + inWords * 4 + 63) & ~63;
+      const uv = u32View();
+      uv.set(evalsU32.subarray(0, inWords), inPtr >>> 2);
+      ex.numerak_zk_fri_fold_layer_fp4(
+        inPtr,
+        beta4[0] >>> 0,
+        beta4[1] >>> 0,
+        beta4[2] >>> 0,
+        beta4[3] >>> 0,
+        cosetShift >>> 0,
+        layerLen >>> 0,
+        outPtr
+      );
+      outNextU32.set(uv.subarray(outPtr >>> 2, (outPtr >>> 2) + outWords), 0);
     }
   });
 }

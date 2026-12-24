@@ -74,7 +74,9 @@ export const BAND_MSG_KIND = Object.freeze({
   BLIND_STATE: 9,
   RECEIPT: 10,
   RELAY_ENVELOPE: 11,
-  COVER_TRAFFIC: 12
+  COVER_TRAFFIC: 12,
+  ZK_LATTICE_PROOF: 13,
+  ZK_FRI_PROOF: 14
 });
 
 // ============================================================================

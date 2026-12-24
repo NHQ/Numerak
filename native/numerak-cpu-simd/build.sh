@@ -16,7 +16,7 @@ else
   cp target/release/libnumerak_cpu_simd.so pkg/numerak_cpu_simd.node
 fi
 
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=native" cargo build --release --bin numerak-simd-bench
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=native" cargo build --release --bin numerak-simd-bench --bin numerak-diamond-io
 
 echo "-> [2/2] Building #![no_std] wasm32-unknown-unknown +simd128 binary (.wasm, 100% offline)..."
 SYSROOT="$(rustc --print sysroot)"

@@ -13,6 +13,11 @@ name = "numerak-simd-bench"
 path = "src/bin/numerak_simd_bench.rs"
 required-features = ["std"]
 
+[[bin]]
+name = "numerak-diamond-io"
+path = "src/bin/numerak_diamond_io.rs"
+required-features = ["std"]
+
 [features]
 default = ["std"]
 std = []

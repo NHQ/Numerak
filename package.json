@@ -4,6 +4,10 @@
   "type": "module",
   "description": "Numerak Golden/MWN Mathematics, Post-Quantum & Homomorphic Cryptography, QCSP, Compositional Tiled SMT, GHIL Silicon Compiler, and WebGPU Opcode VM.",
   "main": "numerak.js",
+  "scripts": {
+    "fhe-service": "node --watch visualizer/fhe-service/server.js",
+    "diamond-io": "bash crypto/diamond_io/run_tier1_proof.sh"
+  },
   "exports": {
     ".": "./numerak.js",
     "./full": "./numerak.js",
@@ -39,6 +43,8 @@
     "./fhe-sdk/host": "./distributions/fhe-sdk.host.js",
     "./fhe-sdk/threshold": "./distributions/fhe-sdk.threshold.js",
     "./fhe-sdk/tape": "./distributions/fhe-sdk.tape.js",
+    "./fhe-sdk/zk-lattice": "./distributions/fhe-sdk.zk-lattice.js",
+    "./fhe-sdk/zk-fri": "./distributions/fhe-sdk.zk-fri.js",
     "./*": "./*"
   },
   "dependencies": {

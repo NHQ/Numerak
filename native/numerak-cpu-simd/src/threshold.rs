@@ -147,6 +147,8 @@ pub const BAND_MSG_BLIND_STATE: u16 = 9;
 pub const BAND_MSG_RECEIPT: u16 = 10;
 pub const BAND_MSG_RELAY_ENVELOPE: u16 = 11;
 pub const BAND_MSG_COVER_TRAFFIC: u16 = 12;
+pub const BAND_MSG_ZK_LATTICE_PROOF: u16 = 13;
+pub const BAND_MSG_ZK_FRI_PROOF: u16 = 14;
 
 pub const ERR_INVALID_MAGIC: u32 = 1;
 pub const ERR_INVALID_LEN: u32 = 2;

@@ -13,4 +13,5 @@ residuallayers.pdf
 data/wmt14_fr_en/checkpoints/
 native/*/target/
 native/*/pkg/*.node
+crypto/diamond_io/out/
 

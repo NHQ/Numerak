@@ -9,7 +9,7 @@ use core::ptr;
 use crate::{
     arx, arx1024_xor_stream_dispatch, arx512_xor_stream_dispatch, cached_phi_mod_l313, fhe_full,
     gloat, gloat16_mul_dispatch, he_ntt_forward_batch, he_ntt_inverse_batch, mwn,
-    mwn_mont_mul_cios_dispatch, pool, rns_ntt, threshold, DEFAULT_U32_LANES,
+    mwn_mont_mul_cios_dispatch, pool, rns_ntt, threshold, zk_fri, zk_lattice, DEFAULT_U32_LANES,
 };
 
 pub type NapiEnv = *mut c_void;
@@ -632,6 +632,176 @@ unsafe extern "C" fn js_peel_relay_hop_arx512(env: NapiEnv, info: NapiCallbackIn
     zero
 }
 
+unsafe extern "C" fn js_zk_sparse_ternary_mul_rns3(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([a_v, ci_v, cs_v, out_v, n_v]) = get_args::<5>(env, info) {
+        if let (Ok(a), Ok(ci), Ok(cs), Ok(out), Ok(n)) = (
+            get_ta_slice::<u32>(env, a_v),
+            get_ta_slice::<u32>(env, ci_v),
+            get_ta_slice::<i8>(env, cs_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+            get_u32(env, n_v),
+        ) {
+            zk_lattice::sparse_ternary_mul_rns3(a, ci, cs, out, n as usize);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_sparse_ternary_mul_i64(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([alo_v, ahi_v, ci_v, cs_v, olo_v, ohi_v, n_v]) = get_args::<7>(env, info) {
+        if let (Ok(alo), Ok(ahi), Ok(ci), Ok(cs), Ok(olo), Ok(ohi), Ok(n)) = (
+            get_ta_slice::<u32>(env, alo_v),
+            get_ta_slice::<i32>(env, ahi_v),
+            get_ta_slice::<u32>(env, ci_v),
+            get_ta_slice::<i8>(env, cs_v),
+            get_ta_slice_mut::<u32>(env, olo_v),
+            get_ta_slice_mut::<i32>(env, ohi_v),
+            get_u32(env, n_v),
+        ) {
+            zk_lattice::sparse_ternary_mul_i64_split(alo, ahi, ci, cs, olo, ohi, n as usize);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_rns3_check_inf_norm_u90(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([limbs_v, b0_v, b1_v, b2_v, n_v]) = get_args::<5>(env, info) {
+        if let (Ok(limbs), Ok(b0), Ok(b1), Ok(b2), Ok(n)) = (
+            get_ta_slice::<u32>(env, limbs_v),
+            get_u32(env, b0_v),
+            get_u32(env, b1_v),
+            get_u32(env, b2_v),
+            get_u32(env, n_v),
+        ) {
+            let ok = zk_lattice::rns3_check_centered_inf_norm_u90(limbs, b0, b1, b2, n as usize);
+            let mut res = ptr::null_mut();
+            napi_create_uint32(env, ok, &mut res);
+            return res;
+        }
+    }
+    let mut zero = ptr::null_mut();
+    napi_create_uint32(env, 0, &mut zero);
+    zero
+}
+
+unsafe extern "C" fn js_zk_lattice_linear_verify_rns3(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([a_v, zh_v, ze_v, has_ze_v, ci_v, cs_v, t_v, neg_v, out_v, n_v]) =
+        get_args::<10>(env, info)
+    {
+        if let (Ok(a), Ok(zh), Ok(has_ze), Ok(ci), Ok(cs), Ok(t), Ok(neg), Ok(out), Ok(n)) = (
+            get_ta_slice::<u32>(env, a_v),
+            get_ta_slice::<u32>(env, zh_v),
+            get_u32(env, has_ze_v),
+            get_ta_slice::<u32>(env, ci_v),
+            get_ta_slice::<i8>(env, cs_v),
+            get_ta_slice::<u32>(env, t_v),
+            get_u32(env, neg_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+            get_u32(env, n_v),
+        ) {
+            let ze_opt = if has_ze != 0 {
+                match get_ta_slice::<u32>(env, ze_v) {
+                    Ok(s) => Some(s),
+                    Err(_) => return undef(env),
+                }
+            } else {
+                None
+            };
+            zk_lattice::zk_lattice_linear_verify_rns3_simd(
+                a,
+                zh,
+                ze_opt,
+                ci,
+                cs,
+                t,
+                neg != 0,
+                out,
+                n as usize,
+            );
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_fp_ntt_forward(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([a_v]) = get_args::<1>(env, info) {
+        if let Ok(a) = get_ta_slice_mut::<u32>(env, a_v) {
+            zk_fri::fp_ntt_forward_inplace(a);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_fp_ntt_inverse(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([a_v]) = get_args::<1>(env, info) {
+        if let Ok(a) = get_ta_slice_mut::<u32>(env, a_v) {
+            zk_fri::fp_ntt_inverse_inplace(a);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_fp_coset_eval_batch(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([c_v, out_v, pl_v, ll_v, nc_v, shift_v]) = get_args::<6>(env, info) {
+        if let (Ok(c), Ok(out), Ok(pl), Ok(ll), Ok(nc), Ok(shift)) = (
+            get_ta_slice::<u32>(env, c_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+            get_u32(env, pl_v),
+            get_u32(env, ll_v),
+            get_u32(env, nc_v),
+            get_u32(env, shift_v),
+        ) {
+            zk_fri::fp_coset_eval_polys_batch(c, out, pl as usize, ll as usize, nc as usize, shift);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_merkle_hash_u32_rows(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([r_v, rw_v, nr_v, out_v]) = get_args::<4>(env, info) {
+        if let (Ok(r), Ok(rw), Ok(nr), Ok(out)) = (
+            get_ta_slice::<u32>(env, r_v),
+            get_u32(env, rw_v),
+            get_u32(env, nr_v),
+            get_ta_slice_mut::<u8>(env, out_v),
+        ) {
+            zk_fri::merkle_hash_u32_rows_sponge512(r, rw as usize, nr as usize, out);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_merkle_build_layer(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([ch_v, np_v, out_v]) = get_args::<3>(env, info) {
+        if let (Ok(ch), Ok(np), Ok(out)) = (
+            get_ta_slice::<u8>(env, ch_v),
+            get_u32(env, np_v),
+            get_ta_slice_mut::<u8>(env, out_v),
+        ) {
+            zk_fri::merkle_build_layer_sponge512(ch, np as usize, out);
+        }
+    }
+    undef(env)
+}
+
+unsafe extern "C" fn js_zk_fri_fold_layer_fp4(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    if let Ok([ev_v, b0_v, b1_v, b2_v, b3_v, shift_v, ll_v, out_v]) = get_args::<8>(env, info) {
+        if let (Ok(ev), Ok(b0), Ok(b1), Ok(b2), Ok(b3), Ok(shift), Ok(ll), Ok(out)) = (
+            get_ta_slice::<u32>(env, ev_v),
+            get_u32(env, b0_v),
+            get_u32(env, b1_v),
+            get_u32(env, b2_v),
+            get_u32(env, b3_v),
+            get_u32(env, shift_v),
+            get_u32(env, ll_v),
+            get_ta_slice_mut::<u32>(env, out_v),
+        ) {
+            zk_fri::fri_fold_layer_fp4(ev, zk_fri::Fp4([b0, b1, b2, b3]), shift, ll as usize, out);
+        }
+    }
+    undef(env)
+}
+
 unsafe fn export_fn(env: NapiEnv, exports: NapiValue, name_nul: &'static [u8], cb: NapiCallback) {
     let mut f = ptr::null_mut();
     let cname = name_nul.as_ptr().cast::<c_char>();
@@ -675,5 +845,15 @@ pub unsafe extern "C" fn napi_register_module_v1(env: NapiEnv, exports: NapiValu
     );
     export_fn(env, exports, b"wrapRelayHopArx512\0", js_wrap_relay_hop_arx512);
     export_fn(env, exports, b"peelRelayHopArx512\0", js_peel_relay_hop_arx512);
+    export_fn(env, exports, b"zkSparseTernaryMulRns3\0", js_zk_sparse_ternary_mul_rns3);
+    export_fn(env, exports, b"zkSparseTernaryMulI64\0", js_zk_sparse_ternary_mul_i64);
+    export_fn(env, exports, b"zkRns3CheckInfNormU90\0", js_zk_rns3_check_inf_norm_u90);
+    export_fn(env, exports, b"zkLatticeLinearVerifyRns3\0", js_zk_lattice_linear_verify_rns3);
+    export_fn(env, exports, b"zkFpNttForward\0", js_zk_fp_ntt_forward);
+    export_fn(env, exports, b"zkFpNttInverse\0", js_zk_fp_ntt_inverse);
+    export_fn(env, exports, b"zkFpCosetEvalBatch\0", js_zk_fp_coset_eval_batch);
+    export_fn(env, exports, b"zkMerkleHashU32Rows\0", js_zk_merkle_hash_u32_rows);
+    export_fn(env, exports, b"zkMerkleBuildLayer\0", js_zk_merkle_build_layer);
+    export_fn(env, exports, b"zkFriFoldLayerFp4\0", js_zk_fri_fold_layer_fp4);
     exports
 }

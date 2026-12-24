@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Numerak Blind FHE, ZK Verification &amp; Encrypted Storage Service</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-block">
+        <p class="eyebrow">Post-Quantum Exact-Integer Infrastructure</p>
+        <h1>Numerak Blind FHE, ZK Verification &amp; Encrypted Storage Service</h1>
+        <p class="lede">
+          Self-bootstrapping hardware-adaptive blind compute host, content-addressed opaque ciphertext vault,
+          auditable key-shard re-encryption enclave, and dual post-quantum zero-knowledge verifier
+          (<code>zk-lattice</code> + <code>zk-fri</code>). Secret keys stay exclusively inside the client SDK.
+        </p>
+      </div>
+
+      <section class="speedup-strip" aria-label="Post-quantum security tiers and measured FHE speedups">
+        <div class="speedup-card">
+          <span class="speedup-mult">134.6x – 178.6x</span>
+          <span class="speedup-title">Packed RNS-BFV Tensor FHE</span>
+          <span class="speedup-detail">0.53 ms mul+relin (4,096 slots, 7.79–9.92 Mops/s); 5x–15x faster than 60-bit BigInt RNS-BFV engines</span>
+        </div>
+        <div class="speedup-card">
+          <span class="speedup-mult">279.55 Mops/s</span>
+          <span class="speedup-title">Depth-0 Multiplicative &amp; Ratio FHE</span>
+          <span class="speedup-detail">3.58 ns/slot GPU-resident across 1,000+ chained products, quotients, reciprocals &amp; powers</span>
+        </div>
+        <div class="speedup-card">
+          <span class="speedup-mult">100x – 500x</span>
+          <span class="speedup-title">1-Round Auditable Depth Refresh</span>
+          <span class="speedup-detail">2.7 ms/shard depth reset &amp; recipient key-switch across 4,096 slots vs 500–4,000 ms local PBS</span>
+        </div>
+        <div class="speedup-card">
+          <span class="speedup-mult">128 / 192 / 256-Bit+</span>
+          <span class="speedup-title">Post-Quantum Security Levels</span>
+          <span class="speedup-detail">140-bit to 354-bit Quantum Core-SVP hardness, 0-ULP bit-exact parity across CPU, WASM &amp; GPU</span>
+        </div>
+      </section>
+
+      <section class="sdk-download-bar" aria-labelledby="sdk-dl-heading">
+        <div class="sdk-dl-header">
+          <h2 id="sdk-dl-heading">Download Client &amp; Full SDK via curl</h2>
+          <div class="sdk-dl-links">
+            <a href="/sdk/manifest.json" target="_blank" rel="noopener">SDK Manifest JSON</a>
+            <a href="/whitepaper.clean.md" download="exact-integer-post-quantum-cryptography-whitepaper.md">Download Whitepaper (.md)</a>
+          </div>
+        </div>
+
+        <div class="curl-grid">
+          <div class="curl-card">
+            <div class="curl-card-top">
+              <span id="curl-full-label" class="curl-label">Complete FHE + Enclave Re-Encryption + ZK SDK (incl. 147 KB WASM simd128)</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="curl-full-cmd" aria-label="Copy full SDK curl command">
+                  <span class="copy-glyph" aria-hidden="true">Copy</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre role="region" aria-labelledby="curl-full-label" tabindex="0"><code id="curl-full-cmd">curl -fsSL http://127.0.0.1:8787/sdk/download/numerak-fhe-sdk.tar.gz | tar -xz</code></pre>
+          </div>
+
+          <div class="curl-card">
+            <div class="curl-card-top">
+              <span id="curl-client-label" class="curl-label">Thin Zero-WGSL Client Only (97.5 KB raw, zero evaluator code)</span>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="curl-client-cmd" aria-label="Copy thin client SDK curl command">
+                  <span class="copy-glyph" aria-hidden="true">Copy</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre role="region" aria-labelledby="curl-client-label" tabindex="0"><code id="curl-client-cmd">curl -fsSL http://127.0.0.1:8787/sdk/download/numerak-fhe-client.tar.gz | tar -xz</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="telemetry-strip" aria-label="Live server runtime telemetry">
+        <div class="metric-pill">
+          <span class="metric-label">Server Compute Substrate</span>
+          <strong id="stat-backend" class="metric-value">Detecting...</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Available Substrates</span>
+          <strong id="stat-substrates" class="metric-value">Probing CPU / WASM / GPU</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Enclave Bootstrap Epoch</span>
+          <strong id="stat-epoch" class="metric-value">Loading...</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Host Secret-Key Custody</span>
+          <strong id="stat-custody" class="metric-value ok-text">ZERO (Blind Host)</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Browser Client SDK Engine</span>
+          <strong id="stat-browser-simd" class="metric-value">Initializing WASM simd128...</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Encrypted Vault Blobs</span>
+          <strong id="stat-vault-count" class="metric-value">0</strong>
+        </div>
+      </section>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <div class="tabs-container">
+      <div class="tablist" role="tablist" aria-label="Service views">
+        <button type="button" role="tab" id="tab-pipeline" aria-selected="true" tabindex="0">Automatic Do-Everything Pipeline</button>
+        <button type="button" role="tab" id="tab-guarantees" aria-selected="false" tabindex="-1">Security Levels, FHE Modalities &amp; Speedups</button>
+        <button type="button" role="tab" id="tab-vault" aria-selected="false" tabindex="-1">Encrypted Storage &amp; Verification</button>
+        <button type="button" role="tab" id="tab-examples" aria-selected="false" tabindex="-1">Practical Steps &amp; Smart Contract</button>
+        <button type="button" role="tab" id="tab-whitepaper" aria-selected="false" tabindex="-1">Core Whitepaper</button>
+      </div>
+
+      <!-- TAB 1: AUTOMATIC DO-EVERYTHING PIPELINE -->
+      <section role="tabpanel" id="panel-pipeline" aria-labelledby="tab-pipeline" tabindex="0">
+        <div class="panel-inner">
+          <div class="panel-head">
+            <div>
+              <h2>Live End-to-End Cryptographic Pipeline (Browser Client SDK to Blind Server to ZK)</h2>
+              <p class="muted">
+                Executes live on page load using real client-side key generation, encryption, and proof generation
+                in your browser (zero secret keys transmitted) against this server's blind FHE evaluator,
+                encrypted vault, isolated 3-of-5 key-shard re-encryption enclave, and transparent STARK verifier.
+              </p>
+            </div>
+            <div class="control-row">
+              <label class="control-field">
+                <span>Server Backend</span>
+                <select id="ctrl-backend">
+                  <option value="auto">Auto (Optimal)</option>
+                  <option value="native-simd">Native Multi-Core SIMD</option>
+                  <option value="wasm-simd">WASM simd128</option>
+                  <option value="webgpu">WebGPU GPU</option>
+                  <option value="js">Pure-JS Reference</option>
+                </select>
+              </label>
+              <label class="control-field">
+                <span>Adversarial Fault Injection</span>
+                <select id="ctrl-fault">
+                  <option value="none">None (Honest Execution)</option>
+                  <option value="tamper-receipt">Tamper FHE Output (Receipt Check)</option>
+                  <option value="forge-lattice">Forge zk-lattice Vault Admission</option>
+                  <option value="corrupt-shard">Corrupt Enclave Key-Switch Shard</option>
+                  <option value="forge-fri">Forge zk-fri STARK Public Claim</option>
+                </select>
+              </label>
+              <button type="button" id="btn-run-pipeline" class="btn-primary">Run Full Pipeline</button>
+              <button type="button" id="btn-rebootstrap" class="btn-secondary">Rotate Epoch (Re-Bootstrap)</button>
+            </div>
+          </div>
+
+          <div id="pipeline-banner" class="status-banner" role="status" aria-live="polite">
+            Preparing browser WASM simd128 client SDK and querying server enclave bootstrap state...
+          </div>
+
+          <div id="stage-grid" class="stage-grid" aria-label="Pipeline stage results"></div>
+
+          <section class="transcript-section" aria-labelledby="transcript-heading">
+            <div class="section-bar">
+              <h3 id="transcript-heading">Printed Cryptographic Analysis Transcript</h3>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="pipeline-transcript" aria-label="Copy full cryptographic transcript">
+                  <span class="copy-glyph" aria-hidden="true">Copy JSON/Log</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre role="region" aria-labelledby="transcript-heading" tabindex="0" class="transcript-pre"><code id="pipeline-transcript">Waiting for pipeline execution...</code></pre>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 2: SECURITY LEVELS, FHE MODALITIES & MEASURED SPEEDUPS -->
+      <section role="tabpanel" id="panel-guarantees" aria-labelledby="tab-guarantees" hidden="until-found">
+        <div class="panel-inner">
+          <h2>Post-Quantum Security Levels, FHE Modalities &amp; Measured Platform Speedups</h2>
+          <p class="muted">
+            Concrete cryptographic security tiers, supported homomorphic computation modalities, and measured benchmark
+            multipliers for cryptographers and blockchain engineers. Formal algebraic proofs reside in the Core Whitepaper tab.
+          </p>
+
+          <section class="table-section" aria-labelledby="tiers-heading">
+            <h3 id="tiers-heading">1. Available Post-Quantum Security Levels</h3>
+            <div class="tier-grid">
+              <article class="tier-card">
+                <div class="tier-head">
+                  <span class="tier-kicker">Tier I — Standard Production</span>
+                  <span class="badge badge-info">128-Bit+ PQ</span>
+                </div>
+                <h3>140-Bit Quantum / 155-Bit Classical Core-SVP</h3>
+                <ul class="spec-list">
+                  <li><strong>FHE Ring Profile:</strong> <code>N = 4,096</code> packed slots/ct, 90-bit RNS-3 ciphertext basis + 120-bit RNS-4 auxiliary Garner basis (210-bit extended modulus, BKZ-530, <code>&lt; 2^-140</code> decryption failure).</li>
+                  <li><strong>IND-CCA2 Key Encapsulation:</strong> Module-LWE rank-3 (<code>MLWE-768</code>, 167-bit Quantum / 184-bit Classical Core-SVP) and Sparse-Support Scalar KEM (<code>SSLW-128</code>).</li>
+                  <li><strong>Active Integrity &amp; ZK:</strong> ARX-512 stream framing + 218-bit prime-field execution receipts (<code>&lt; 2^-191</code> forgery); <code>zk-lattice</code> (<code>&gt; 326-bit</code> challenge entropy) + <code>zk-fri</code> (120-bit quartic extension IOP).</li>
+                </ul>
+              </article>
+
+              <article class="tier-card">
+                <div class="tier-head">
+                  <span class="tier-kicker">Tier II — High-Assurance Settlement</span>
+                  <span class="badge badge-info">192-Bit+ PQ</span>
+                </div>
+                <h3>190 to 230-Bit Quantum Core-SVP</h3>
+                <ul class="spec-list">
+                  <li><strong>FHE Multiplicative / Ratio Profile:</strong> <code>N = 2,048</code> exact wrap-one LWE/RLWE domain (BKZ-720, <code>&gt; 190-bit</code> Quantum / <code>&gt; 210-bit</code> Classical Core-SVP, <code>&lt; 2^-180</code> failure bound).</li>
+                  <li><strong>IND-CCA2 Key Encapsulation:</strong> Module-LWE rank-4 (<code>MLWE-1024</code>, BKZ-870, 230-bit Quantum / 254-bit Classical Core-SVP, <code>&lt; 2^-174</code> Golay failure bound) and <code>SSLW-192</code> (<code>&lt; 2^-192</code> failure).</li>
+                  <li><strong>Zero Trusted Setup ZK:</strong> High-query <code>zk-fri</code> (68 queries, <code>&lt; 2^-124</code> query error, 256-bit sponge capacity) + rejection-sampled <code>zk-lattice</code> proofs.</li>
+                </ul>
+              </article>
+
+              <article class="tier-card" data-tier="ultra">
+                <div class="tier-head">
+                  <span class="tier-kicker">Tier III — Sovereign &amp; Archival Grade</span>
+                  <span class="badge badge-ok">256-Bit+ Ultra PQ</span>
+                </div>
+                <h3>280 to 354-Bit Quantum Core-SVP</h3>
+                <ul class="spec-list">
+                  <li><strong>FHE Ring Profile:</strong> <code>N = 8,192</code> packed slots/ct, 90-bit RNS-3 / 210-bit RNS-7 extended Garner basis (BKZ-1060, 280-bit Quantum / 310-bit Classical Core-SVP, <code>&lt; 2^-160</code> decryption failure).</li>
+                  <li><strong>IND-CCA2 Key Encapsulation:</strong> Module-LWE rank-5/6 (<code>MLWE-1280</code> / <code>MLWE-1536</code>, BKZ-1100..1335, 292–354-bit Quantum / 321–390-bit Classical Core-SVP) and <code>SSLW-256</code> (279-bit Classical / 256-bit Quantum).</li>
+                  <li><strong>Active Integrity &amp; Framing:</strong> Wide-state ARX-1024 cipher (512-bit sponge capacity) + 600-bit prime-field execution receipts (<code>&lt; 2^-572</code> single-query forgery bound).</li>
+                </ul>
+              </article>
+            </div>
+          </section>
+
+          <section class="table-section" aria-labelledby="fhe-speedup-heading">
+            <h3 id="fhe-speedup-heading">2. FHE Modalities Executed &amp; Measured Speedups on Numerak</h3>
+            <p class="muted">
+              Numerak maps every RNS prime into native 30-bit 2-adic Proth machine words with division-free triangular Garner scaling
+              and 6-digit CRT-idempotent limb-split key-switching — eliminating 128-bit emulated multi-precision carries and floating-point drift across CPU SIMD, WASM <code>simd128</code>, and WebGPU L1-SRAM kernels.
+            </p>
+            <div class="table-wrap" tabindex="0" role="region" aria-labelledby="fhe-speedup-heading">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col">FHE Modality &amp; Workload Class</th>
+                    <th scope="col">Security &amp; Packing</th>
+                    <th scope="col">Measured Numerak Latency</th>
+                    <th scope="col">Slot Throughput</th>
+                    <th scope="col">Speedup vs Scalar Reference</th>
+                    <th scope="col">Speedup vs Conventional FHE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Packed RNS-BFV Exact Tensor Mul + Relin</th>
+                    <td>128-bit+ PQ (<code>N = 4,096</code> slots)</td>
+                    <td><code>0.53 ms/ct</code> (Native SIMD)<br><code>2.94 ms/ct</code> (WASM <code>simd128</code>)</td>
+                    <td><code>7.79 Mops/s</code> (CPU)<br><code>9.92 Mops/s</code> (WebGPU)</td>
+                    <td><strong class="ok-text">134.6x</strong> (Native)<br><strong>24.1x</strong> (1-core WASM)</td>
+                    <td><strong class="ok-text">5x – 15x faster</strong> than 60-bit BigInt/GMP RNS-BFV on equal cores</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Ultra-PQ RNS-BFV Tensor Mul + Relin &amp; 7-Prime NTT</th>
+                    <td>256-bit+ PQ (<code>N = 8,192</code> slots)</td>
+                    <td><code>1.30 ms/ct</code> (Mul + Relin)<br><code>0.06 ms</code> (7-Prime NTT)</td>
+                    <td><code>6.30 Mops/s</code> (Mul)<br><code>136.5 Mslots/s</code> (NTT)</td>
+                    <td><strong class="ok-text">108.6x</strong> (Mul+Relin)<br><strong class="ok-text">178.6x</strong> (NTT batch)</td>
+                    <td><strong class="ok-text">6x – 18x faster</strong> than multi-word 256-bit PQ lattice evaluators</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Galois Slot Rotations &amp; Halevi-Shoup Matrix / PIR</th>
+                    <td>128-bit+ &amp; 256-bit+ PQ (<code>N = 4,096 / 8,192</code>)</td>
+                    <td><code>0.18 ms/rot</code> (<code>N = 4,096</code>)<br><code>0.46 ms/rot</code> (<code>N = 8,192</code>)</td>
+                    <td><code>22.7 Mslots/s</code></td>
+                    <td><strong class="ok-text">108.6x</strong></td>
+                    <td><strong class="ok-text">4x – 10x faster</strong> encrypted diagonal matrix &amp; PIR transforms</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Depth-0 Multiplicative, Ratio, Reciprocal &amp; Power FHE</th>
+                    <td>190-bit+ PQ (<code>N = 2,048</code>, 1,000+ chain)</td>
+                    <td><code>3.58 ns/slot</code> (WebGPU)<br><code>18.37 ns/slot</code> (CPU)</td>
+                    <td><strong class="ok-text">279.55 Mops/s</strong> (GPU)<br><code>54.42 Mops/s</code> (CPU)</td>
+                    <td><strong class="ok-text">78x – 279x</strong></td>
+                    <td><strong class="ok-text">100x – 1,000x+ faster</strong> than leveled BFV/CKKS on deep ratio &amp; power chains (zero relin keys)</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">1-Round Auditable Enclave Depth Refresh &amp; Key-Switch</th>
+                    <td>128-bit+ &amp; 256-bit+ PQ (<code>zk-lattice</code> 4-eq verified)</td>
+                    <td><code>~2.7 ms/shard</code><br>(<code>~8.1 ms</code> 3-of-5 verified)</td>
+                    <td><code>505 Kslots/s</code> refreshed to depth 0</td>
+                    <td>—</td>
+                    <td><strong class="ok-text">100x – 500x faster per slot</strong> than 500–4,000 ms local RGSW/CKKS bootstrapping</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Micro-Ring Edge FHE &amp; Tier 2/3 Blind Program Tapes</th>
+                    <td>Edge <code>N = 256</code> &amp; Padded <code>N = 4,096</code> Blind ALU</td>
+                    <td><code>0.064 ms</code> (1-core Native)<br><code>0.147 ms</code> (WASM <code>simd128</code>)</td>
+                    <td><code>4.00 Mops/s</code> (1-core)</td>
+                    <td><strong class="ok-text">45.7x</strong> (1-core)</td>
+                    <td>Sub-100-microsecond encrypted edge control &amp; zero circuit-topology leakage on cloud hosts</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <div class="card-grid">
+            <article class="spec-card">
+              <h3>1. Exact-Integer Post-Quantum Core</h3>
+              <ul class="spec-list">
+                <li><strong>Zero Floating-Point Surface:</strong> All ring arithmetic, NTT butterflies, Garner CRT scaling, key-switching, and MACs execute strictly in bounded 32-bit/64-bit integer lanes.</li>
+                <li><strong>0-ULP Cross-Substrate Determinism:</strong> Scalar JS, Rust <code>core::simd</code> multi-core (NEON/AVX2), <code>no_std</code> WASM <code>simd128</code>, and WebGPU SIMT produce bit-identical ciphertexts, receipts, and proofs.</li>
+                <li><strong>Scale-Agile Security Profiles:</strong> Drop-in selection across 128-bit+, 192-bit+, and 256-bit+ post-quantum tiers with zero application code changes.</li>
+              </ul>
+            </article>
+
+            <article class="spec-card">
+              <h3>2. Strict 3-Role Blind Compute Architecture</h3>
+              <ul class="spec-list">
+                <li><strong>Role 1 — AOT Compiler:</strong> Typed DSL, 5-pass DAG optimizer, Halevi-Shoup linear blocks, and coherent static noise pre-flight rejecting overflowing circuits prior to deployment.</li>
+                <li><strong>Role 2 — Zero-WGSL Thin Client (97.5 KB):</strong> Isolated private-closure secret-key custody, manifest-minimal eval-key export, auto-chunked streaming encryption, and receipt-first decryption.</li>
+                <li><strong>Role 3 — Blind Compute Host:</strong> Zero secret keys, zero decryption code, hardware-adaptive dispatch across multi-core CPU SIMD, WASM <code>simd128</code>, WebGPU megakernels, and JS.</li>
+              </ul>
+            </article>
+
+            <article class="spec-card">
+              <h3>3. Active Transport &amp; IND-CPA<sup>D</sup> Discipline</h3>
+              <ul class="spec-list">
+                <li><strong>IND-CCA3 Symmetric Framing:</strong> Wide-state ARX-512/1024 counter-mode cipher + universal prime-field Carter-Wegman Poly-MAC (218-bit and 600-bit fields) verified in constant time.</li>
+                <li><strong>IND-CCA2 Key Encapsulation:</strong> Structured Module-LWE and Sparse-Support Scalar KEMs under Fujisaki-Okamoto implicit rejection.</li>
+                <li><strong>Exact Discrete Decryption:</strong> Eliminates approximate-HE noise-leakage decryption oracles; prime-field receipts authenticate every delegated output prior to client decryption.</li>
+              </ul>
+            </article>
+
+            <article class="spec-card">
+              <h3>4. Isolated Key-Shard Enclave &amp; Blind Tapes</h3>
+              <ul class="spec-list">
+                <li><strong>Verifiable Enclave Self-Bootstrap:</strong> Isolated <code>t</code>-of-<code>k</code> RLWE key-shard closure synthesizes public relinearization and Galois keys without exposing any secret key to the evaluator.</li>
+                <li><strong>1-Round Auditable Depth Refresh &amp; Recipient Key-Switch:</strong> Resets noise to depth 0 or re-encrypts vault ciphertexts directly to a recipient public key after 4-equation <code>zk-lattice</code> verification.</li>
+                <li><strong>Tier 2 &amp; Tier 3 Blind Universal Tapes:</strong> Encrypted weights, thresholds, and multiplexer ALU opcodes execute under uniform padded program digests so untrusted hosts learn neither data nor logic.</li>
+              </ul>
+            </article>
+
+            <article class="spec-card">
+              <h3>5. Dual Post-Quantum ZK (Zero Trusted Setup)</h3>
+              <ul class="spec-list">
+                <li><strong>zk-lattice (FHE-Native):</strong> Rejection-sampled Module-SIS / RLWE proofs for public-key well-formedness, vault ciphertext admission (~6 ms verify), and 4-equation auditable key-switch shards (identifiable fault abort).</li>
+                <li><strong>zk-fri (General-Purpose STARK):</strong> Transparent DEEP-ALI + sibling-paired FRI over a 30-bit 2-adic Proth field and its 120-bit quartic extension with sponge Merkle commitments and active trace blinding.</li>
+                <li><strong>Portable Native &amp; Browser Execution:</strong> Identical <code>no_std</code> Rust <code>core::simd</code> kernels power server native threads and the 147 KB browser WASM <code>simd128</code> prover.</li>
+              </ul>
+            </article>
+
+            <article class="spec-card">
+              <h3>6. Honest Threat &amp; Leakage Boundaries</h3>
+              <ul class="spec-list">
+                <li><strong>Hidden by Cryptography:</strong> All plaintexts, encrypted vault payloads, Tier 2 backend weights/rules, Tier 3 encrypted ALU opcodes, ZK witnesses, and enclave secret shards.</li>
+                <li><strong>Visible Without Padding:</strong> Public substrate capabilities, coarse security tier (<code>N = 4,096</code> vs <code>8,192</code>), and request timing (mitigated via uniform padded Tier 2/3 program templates).</li>
+                <li><strong>Enclave Quorum Assumption:</strong> 1-round shard refresh assumes fewer than <code>t</code> compromised shards inside the re-encryption enclave; standalone leveled FHE and single-key modes require zero enclave interaction.</li>
+              </ul>
+            </article>
+          </div>
+
+          <section class="table-section" aria-labelledby="matrix-heading">
+            <h3 id="matrix-heading">3. Cryptographic Security Games &amp; Subsystem Matrix</h3>
+            <div class="table-wrap" tabindex="0" role="region" aria-labelledby="matrix-heading">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Layer / Module</th>
+                    <th scope="col">Hardness / Security Model</th>
+                    <th scope="col">Trusted Setup</th>
+                    <th scope="col">Post-Quantum Tiers</th>
+                    <th scope="col">Subpath Distribution</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">AEAD &amp; Execution Receipts</th>
+                    <td>IND-CCA3 (IND-CPA + INT-CTXT), constant-time verification</td>
+                    <td>None</td>
+                    <td>128-bit+ &amp; 256-bit+</td>
+                    <td><code>./crypto-bootstrap</code>, <code>./fhe-sdk/client</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KEM &amp; Session Establishment</th>
+                    <td>MLWE &amp; SSLW IND-CCA2 (Fujisaki-Okamoto QROM implicit rejection)</td>
+                    <td>None</td>
+                    <td>128 / 192 / 256-bit+</td>
+                    <td><code>./crypto-bootstrap</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">RNS-BFV &amp; Depth-0 Homomorphic Core</th>
+                    <td>RLWE / LWE IND-CPA &amp; IND-CPA<sup>D</sup> isolated exact discrete decryption</td>
+                    <td>None</td>
+                    <td>128 / 192 / 256-bit+</td>
+                    <td><code>./fhe-sdk/compiler</code>, <code>./fhe-sdk/client</code>, <code>./fhe-sdk/host</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Enclave Depth Refresh &amp; Key-Switch</th>
+                    <td>RLWE + statistical smudging + 4-eq identifiable fault abort</td>
+                    <td>None</td>
+                    <td>128-bit+ &amp; 256-bit+</td>
+                    <td><code>./fhe-sdk/threshold</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Blind Universal Tapes (Tier 2 / 3)</th>
+                    <td>Uniform padded ProgramBundle digest + encrypted weights/opcodes</td>
+                    <td>None</td>
+                    <td>128-bit+ &amp; 256-bit+</td>
+                    <td><code>./fhe-sdk/tape</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Lattice-Native ZK (<code>zk-lattice</code>)</th>
+                    <td>Module-SIS / RLWE Fiat-Shamir-with-Aborts (perfect box ZK)</td>
+                    <td>None</td>
+                    <td>128-bit+ &amp; 256-bit+</td>
+                    <td><code>./fhe-sdk/zk-lattice</code></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Transparent FRI-AIR (<code>zk-fri</code>)</th>
+                    <td>Hash/IOP DEEP-ALI + FRI, 120-bit quartic extension, ZK trace blinding</td>
+                    <td>None</td>
+                    <td>120-bit+ PQ IOP</td>
+                    <td><code>./fhe-sdk/zk-fri</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="table-section" aria-labelledby="hw-heading">
+            <h3 id="hw-heading">4. Live Server Hardware Probe &amp; Enclave Self-Bootstrap Audit</h3>
+            <div class="table-wrap" tabindex="0" role="region" aria-labelledby="hw-heading">
+              <pre role="region" aria-labelledby="hw-heading" tabindex="0"><code id="hw-audit-json">Loading hardware telemetry...</code></pre>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 3: ENCRYPTED STORAGE & VERIFICATION WORKBENCH -->
+      <section role="tabpanel" id="panel-vault" aria-labelledby="tab-vault" hidden="until-found">
+        <div class="panel-inner">
+          <h2>Encrypted Content-Addressed Storage Vault &amp; Verification Console</h2>
+          <p class="muted">
+            Every object stored on this server is an opaque ciphertext or proof blob indexed by its sponge digest.
+            The server verifies optional <code>zk-lattice</code> well-formedness proofs prior to admission and holds zero decryption keys.
+          </p>
+
+          <div class="workbench-grid">
+            <form id="vault-encrypt-form" class="work-card">
+              <h3>Encrypt Locally &amp; Admit to Vault</h3>
+              <p class="muted">
+                Encrypts under the vault's RLWE public key right inside your browser, generates a
+                <code>zk-lattice</code> RLWE well-formedness proof, and submits only opaque ciphertext bytes.
+              </p>
+              <label class="field-stack">
+                <span>Vault Object Label</span>
+                <input type="text" id="vault-label" value="private-portfolio-slice" required>
+              </label>
+              <label class="field-stack">
+                <span>Secret Integer Vector (comma-separated)</span>
+                <input type="text" id="vault-values" value="150, 420, 880, 1250, 310, 995" required>
+              </label>
+              <div class="form-actions">
+                <button type="submit" class="btn-primary">Encrypt + Prove zk-lattice + Store</button>
+                <button type="button" id="btn-vault-refresh" class="btn-secondary">Refresh Vault List</button>
+              </div>
+              <div id="vault-form-status" class="inline-status" role="status" aria-live="polite"></div>
+            </form>
+
+            <div class="work-card">
+              <h3>Vault Inspection &amp; Server Audit Trail</h3>
+              <p class="muted">
+                All server-side storage entries and recent cryptographic verification events. Zero plaintext is ever available to the backend.
+              </p>
+              <div id="vault-audit-log" class="audit-feed"></div>
+            </div>
+          </div>
+
+          <section class="table-section" aria-labelledby="vault-list-heading">
+            <h3 id="vault-list-heading">Stored Encrypted Objects</h3>
+            <div class="table-wrap" tabindex="0" role="region" aria-labelledby="vault-list-heading">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Vault Digest</th>
+                    <th scope="col">Label / Kind</th>
+                    <th scope="col">Opaque Size &amp; RNS Layout</th>
+                    <th scope="col">zk-lattice Admission</th>
+                    <th scope="col">Opaque Wire Prefix</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="vault-table-body">
+                  <tr><td colspan="6" class="muted">No encrypted blobs stored yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 4: PRACTICAL STEPS & SMART CONTRACT EXAMPLE -->
+      <section role="tabpanel" id="panel-examples" aria-labelledby="tab-examples" hidden="until-found">
+        <div class="panel-inner">
+          <h2>Practical Integration Steps &amp; Production Examples</h2>
+          <p class="muted">
+            End-to-end developer workflow from SDK installation to confidential smart-contract settlement,
+            encrypted vault workflows, and multi-modality blind FHE programs.
+          </p>
+
+          <ol class="steps-grid">
+            <li class="step-card">
+              <h3>Step 1: Fetch SDK via curl</h3>
+              <p>Download the zero-dependency ES module archive (or the 97.5 KB thin client bundle) with built-in 147 KB WASM <code>simd128</code> acceleration.</p>
+            </li>
+            <li class="step-card">
+              <h3>Step 2: Compile Circuit AOT</h3>
+              <p>Author typed vector/matrix inputs, fixed-point transforms, and reductions in <code>defineFheProgram</code> across 128-bit+ or 256-bit+ PQ security tiers.</p>
+            </li>
+            <li class="step-card">
+              <h3>Step 3: Encrypt &amp; Prove on Client</h3>
+              <p>Instantiate <code>createFheClient</code> locally. Export minimal eval keys, encrypt inputs, and attach optional <code>zk-lattice</code> well-formedness proofs.</p>
+            </li>
+            <li class="step-card">
+              <h3>Step 4: Execute Blindly &amp; Anchor ZK</h3>
+              <p>Dispatch ciphertexts to any hardware-adaptive blind host, verify prime-field execution receipts prior to decryption, and anchor transparent <code>zk-fri</code> STARKs on-chain.</p>
+            </li>
+          </ol>
+
+          <section class="example-block" aria-labelledby="sc-heading">
+            <div class="section-bar">
+              <div>
+                <h3 id="sc-heading">Example 1: Confidential Sealed-Bid Auction Smart Contract (EVM + Blind FHE + Dual ZK)</h3>
+                <p class="muted">
+                  Bidders submit encrypted bids + <code>zk-lattice</code> admission proofs to the encrypted vault; blind hosts compute encrypted
+                  notional clearing and escrow balances; the auditable enclave executes 1-round Recipient Key-Switch to the winner; a transparent
+                  <code>zk-fri</code> range-checked solvency STARK and execution receipt anchor final settlement on-chain.
+                </p>
+              </div>
+              <div class="control-row">
+                <button type="button" id="btn-run-contract" class="btn-primary">Execute Live Contract Settlement</button>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="solidity-code" aria-label="Copy Solidity smart contract code">
+                    <span class="copy-glyph" aria-hidden="true">Copy Solidity</span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div id="contract-live-output" class="contract-result" hidden></div>
+
+            <pre role="region" aria-labelledby="sc-heading" tabindex="0"><code id="solidity-code">Loading ConfidentialSealedAuctionSettlement.sol...</code></pre>
+          </section>
+
+          <section class="example-block" aria-labelledby="ex2-heading">
+            <div class="section-bar">
+              <h3 id="ex2-heading">Example 2: Client-Side SDK Invocation Against This Backend</h3>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="js-sdk-example" aria-label="Copy JavaScript SDK example">
+                  <span class="copy-glyph" aria-hidden="true">Copy JS</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre role="region" aria-labelledby="ex2-heading" tabindex="0"><code id="js-sdk-example">import { defineFheProgram, FheType } from './numerak-fhe-sdk/distributions/fhe-sdk.compiler.js';
+import { createFheClient } from './numerak-fhe-sdk/distributions/fhe-sdk.client.js';
+import { loadWasmCpuSimd } from './numerak-fhe-sdk/engine/NumerakCpuSimd.js';
+
+const wasmSimd = await loadWasmCpuSimd();
+const program = defineFheProgram('confidential-clearing-v1', {
+  securityBits: 128, // Switch to 256 for N=8192 (280-bit Quantum Core-SVP)
+  inputs: { bid: FheType.vec(FheType.int(), 8), qty: FheType.vec(FheType.int(), 8) },
+  body: (_ctx, { bid, qty }) =&gt; ({ notional: bid.mul(qty).addConst(100) })
+});
+
+// Secret key never leaves client closure
+const client = createFheClient(program.manifest, { cpuSimd: wasmSimd });
+const evalKeys = client.exportEvalKeys();
+const { receiptKey } = client.exportSessionKeys();
+const encrypted = client.encrypt({ bid: [120, 95, 140, 80, 110, 105, 130, 90], qty: [3, 5, 2, 4, 6, 3, 2, 5] });
+
+// Register evalKeys.bytes + receiptKey once, then dispatch opaque bytes to blind server
+const resp = await fetch('http://127.0.0.1:8787/api/fhe/execute', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({
+    programId: program.manifest.programDigestHex,
+    clientId: 'trading-desk-01',
+    inputPackageBase64: Buffer.from(encrypted.toBytes()).toString('base64')
+  })
+}).then((r) =&gt; r.json());
+
+const decrypted = client.decrypt(Buffer.from(resp.resultPackageBase64, 'base64'), { inputPackage: encrypted });
+console.log(decrypted.values.notional.slice(0, 8));</code></pre>
+          </section>
+
+          <section class="example-block" aria-labelledby="ex3-heading">
+            <div class="section-bar">
+              <h3 id="ex3-heading">Example 3: Halevi-Shoup Depth-0 Matrix Algebra &amp; Tier 2 Blind Encrypted-Weight Tape</h3>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="blind-tape-example" aria-label="Copy Halevi-Shoup and Blind Tape example">
+                  <span class="copy-glyph" aria-hidden="true">Copy JS</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <pre role="region" aria-labelledby="ex3-heading" tabindex="0"><code id="blind-tape-example">import { compileUniversalBlindLayerTemplate, packTier2EncryptedWeights } from './numerak-fhe-sdk/distributions/fhe-sdk.tape.js';
+import { createFheClient } from './numerak-fhe-sdk/distributions/fhe-sdk.client.js';
+import { loadWasmCpuSimd } from './numerak-fhe-sdk/engine/NumerakCpuSimd.js';
+
+const wasmSimd = await loadWasmCpuSimd();
+
+// Uniform padded ProgramBundle: untrusted cloud host sees neither plaintexts NOR proprietary model weights
+const blindLayer = compileUniversalBlindLayerTemplate({ securityBits: 128 });
+const client = createFheClient(blindLayer.manifest, { cpuSimd: wasmSimd });
+
+const encryptedTape = client.encrypt({
+  x: [12, 8, 15, 6],
+  ...packTier2EncryptedWeights({
+    diagonals: [[3, 3, 3, 3], [1, 1, 1, 1], [0, 0, 0, 0], [2, 2, 2, 2]],
+    bias: [10, 20, 30, 40],
+    quadGain: [1, 1, 1, 1]
+  })
+});
+// Dispatch `encryptedTape.toBytes()` to `/api/fhe/execute` across Native SIMD, WASM simd128, or WebGPU with 0-ULP parity</code></pre>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 5: CORE WHITEPAPER -->
+      <section role="tabpanel" id="panel-whitepaper" aria-labelledby="tab-whitepaper" hidden="until-found">
+        <div class="panel-inner">
+          <div class="section-bar">
+            <div>
+              <h2>Core Cryptographic Whitepaper</h2>
+              <p class="muted">
+                Complete formal specification, algebraic correctness proofs, noise variance theorems, and security reductions.
+              </p>
+            </div>
+            <div class="control-row">
+              <a class="btn-secondary link-btn" href="/whitepaper.clean.md" download="exact-integer-post-quantum-cryptography-whitepaper.md">Download Markdown</a>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="curl-wp-cmd" aria-label="Copy whitepaper curl command">
+                  <span class="copy-glyph" aria-hidden="true">Copy curl</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <code id="curl-wp-cmd" class="visually-hidden">curl -fsSL http://127.0.0.1:8787/whitepaper.clean.md -o whitepaper.md</code>
+            </div>
+          </div>
+
+          <div class="whitepaper-layout">
+            <aside class="wp-toc" aria-label="Whitepaper sections">
+              <h3>Sections</h3>
+              <ul id="wp-toc-list"></ul>
+            </aside>
+            <article id="whitepaper-content" class="wp-body" aria-label="Core whitepaper text">
+              <p class="muted">Loading formal whitepaper...</p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>Numerak Exact-Integer Post-Quantum FHE, Encrypted Storage &amp; Zero-Knowledge Infrastructure — Zero trusted setup, zero client WGSL, 0-ULP cross-substrate parity.</p>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

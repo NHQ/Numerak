@@ -17,6 +17,11 @@ pub mod gloat;
 pub mod mwn;
 pub mod rns_ntt;
 pub mod threshold;
+pub mod zk_fri;
+pub mod zk_lattice;
+
+#[cfg(feature = "std")]
+pub mod diamond_io;
 
 #[cfg(feature = "std")]
 pub mod pool;
@@ -694,6 +699,171 @@ pub extern "C" fn numerak_peel_relay_hop_arx512(
     }
 }
 
+#[no_mangle]
+pub extern "C" fn numerak_zk_sparse_ternary_mul_rns3(
+    a_ptr: *const u32,
+    c_idx_ptr: *const u32,
+    c_sgn_ptr: *const i8,
+    tau: u32,
+    out_ptr: *mut u32,
+    n: u32,
+) {
+    let nu = n as usize;
+    let tu = tau as usize;
+    let a = unsafe { core::slice::from_raw_parts(a_ptr, 3 * nu) };
+    let c_idx = unsafe { core::slice::from_raw_parts(c_idx_ptr, tu) };
+    let c_sgn = unsafe { core::slice::from_raw_parts(c_sgn_ptr, tu) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, 3 * nu) };
+    zk_lattice::sparse_ternary_mul_rns3(a, c_idx, c_sgn, out, nu);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_sparse_ternary_mul_i64(
+    a_lo_ptr: *const u32,
+    a_hi_ptr: *const i32,
+    c_idx_ptr: *const u32,
+    c_sgn_ptr: *const i8,
+    tau: u32,
+    out_lo_ptr: *mut u32,
+    out_hi_ptr: *mut i32,
+    n: u32,
+) {
+    let nu = n as usize;
+    let tu = tau as usize;
+    let a_lo = unsafe { core::slice::from_raw_parts(a_lo_ptr, nu) };
+    let a_hi = unsafe { core::slice::from_raw_parts(a_hi_ptr, nu) };
+    let c_idx = unsafe { core::slice::from_raw_parts(c_idx_ptr, tu) };
+    let c_sgn = unsafe { core::slice::from_raw_parts(c_sgn_ptr, tu) };
+    let out_lo = unsafe { core::slice::from_raw_parts_mut(out_lo_ptr, nu) };
+    let out_hi = unsafe { core::slice::from_raw_parts_mut(out_hi_ptr, nu) };
+    zk_lattice::sparse_ternary_mul_i64_split(a_lo, a_hi, c_idx, c_sgn, out_lo, out_hi, nu);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_rns3_check_inf_norm_u90(
+    limbs_ptr: *const u32,
+    max_b0: u32,
+    max_b1: u32,
+    max_b2: u32,
+    n: u32,
+) -> u32 {
+    let nu = n as usize;
+    let limbs = unsafe { core::slice::from_raw_parts(limbs_ptr, 3 * nu) };
+    zk_lattice::rns3_check_centered_inf_norm_u90(limbs, max_b0, max_b1, max_b2, nu)
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_lattice_linear_verify_rns3(
+    a_ptr: *const u32,
+    z_hat_ptr: *const u32,
+    ze_ptr: *const u32,
+    has_ze: u32,
+    c_idx_ptr: *const u32,
+    c_sgn_ptr: *const i8,
+    tau: u32,
+    target_ptr: *const u32,
+    negate_az: u32,
+    out_w_ptr: *mut u32,
+    n: u32,
+) {
+    let nu = n as usize;
+    let tu = tau as usize;
+    let a = unsafe { core::slice::from_raw_parts(a_ptr, 3 * nu) };
+    let z_hat = unsafe { core::slice::from_raw_parts(z_hat_ptr, 3 * nu) };
+    let ze_opt = if has_ze != 0 {
+        Some(unsafe { core::slice::from_raw_parts(ze_ptr, 3 * nu) })
+    } else {
+        None
+    };
+    let c_idx = unsafe { core::slice::from_raw_parts(c_idx_ptr, tu) };
+    let c_sgn = unsafe { core::slice::from_raw_parts(c_sgn_ptr, tu) };
+    let target = unsafe { core::slice::from_raw_parts(target_ptr, 3 * nu) };
+    let out_w = unsafe { core::slice::from_raw_parts_mut(out_w_ptr, 3 * nu) };
+    zk_lattice::zk_lattice_linear_verify_rns3_simd(
+        a,
+        z_hat,
+        ze_opt,
+        c_idx,
+        c_sgn,
+        target,
+        negate_az != 0,
+        out_w,
+        nu,
+    );
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_fp_ntt_forward(a_ptr: *mut u32, n: u32) {
+    let a = unsafe { core::slice::from_raw_parts_mut(a_ptr, n as usize) };
+    zk_fri::fp_ntt_forward_inplace(a);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_fp_ntt_inverse(a_ptr: *mut u32, n: u32) {
+    let a = unsafe { core::slice::from_raw_parts_mut(a_ptr, n as usize) };
+    zk_fri::fp_ntt_inverse_inplace(a);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_fp_coset_eval_batch(
+    coeffs_ptr: *const u32,
+    out_lde_ptr: *mut u32,
+    poly_len: u32,
+    lde_len: u32,
+    num_cols: u32,
+    coset_shift: u32,
+) {
+    let pl = poly_len as usize;
+    let ll = lde_len as usize;
+    let nc = num_cols as usize;
+    let coeffs = unsafe { core::slice::from_raw_parts(coeffs_ptr, nc * pl) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_lde_ptr, nc * ll) };
+    zk_fri::fp_coset_eval_polys_batch(coeffs, out, pl, ll, nc, coset_shift);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_merkle_hash_u32_rows(
+    rows_ptr: *const u32,
+    row_width_u32: u32,
+    num_rows: u32,
+    out_leaves_ptr: *mut u8,
+) {
+    let rw = row_width_u32 as usize;
+    let nr = num_rows as usize;
+    let rows = unsafe { core::slice::from_raw_parts(rows_ptr, nr * rw) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_leaves_ptr, nr * 32) };
+    zk_fri::merkle_hash_u32_rows_sponge512(rows, rw, nr, out);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_merkle_build_layer(
+    children_ptr: *const u8,
+    num_parents: u32,
+    out_parents_ptr: *mut u8,
+) {
+    let np = num_parents as usize;
+    let ch = unsafe { core::slice::from_raw_parts(children_ptr, np * 64) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_parents_ptr, np * 32) };
+    zk_fri::merkle_build_layer_sponge512(ch, np, out);
+}
+
+#[no_mangle]
+pub extern "C" fn numerak_zk_fri_fold_layer_fp4(
+    evals_ptr: *const u32,
+    beta0: u32,
+    beta1: u32,
+    beta2: u32,
+    beta3: u32,
+    coset_shift: u32,
+    layer_len: u32,
+    out_next_ptr: *mut u32,
+) {
+    let ll = layer_len as usize;
+    let evals = unsafe { core::slice::from_raw_parts(evals_ptr, ll * 4) };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_next_ptr, (ll >> 1) * 4) };
+    zk_fri::fri_fold_layer_fp4(evals, zk_fri::Fp4([beta0, beta1, beta2, beta3]), coset_shift, ll, out);
+}
+
 #[cfg(not(feature = "std"))]
 #[panic_handler]
 fn panic_handler(_info: &core::panic::PanicInfo) -> ! {
@@ -1096,5 +1266,158 @@ mod tests {
                 assert_eq!(recovered, msg[i], "3-of-5 threshold refresh mismatch at N={} idx={}", n, i);
             }
         }
+    }
+
+    #[test]
+    fn zk_lattice_sparse_conv_norm_and_schnorr_verify_exact() {
+        let n = 4096usize;
+        let q = threshold::Q90_LIMBS;
+        // Build random-looking A, secret s, error e, and target t = A*s + e (mod Q_90)
+        let mut a = vec![0u32; 3 * n];
+        let mut s = vec![0u32; 3 * n];
+        let mut e = vec![0u32; 3 * n];
+        let mut ys = vec![0u32; 3 * n];
+        let mut ye = vec![0u32; 3 * n];
+        for i in 0..n {
+            let sv: i32 = (i as i32 % 3) - 1;
+            let ev: i32 = (i as i32 % 11) - 5;
+            let ysv: i32 = (i as i32 % 500) - 250;
+            let yev: i32 = (i as i32 % 700) - 350;
+            for l in 0..3 {
+                a[l * n + i] = ((i as u32).wrapping_mul(1664525).wrapping_add(1013904223 + l as u32 * 77)) % q[l];
+                s[l * n + i] = if sv < 0 { (q[l] as i32 + sv) as u32 } else { sv as u32 };
+                e[l * n + i] = if ev < 0 { (q[l] as i32 + ev) as u32 } else { ev as u32 };
+                ys[l * n + i] = if ysv < 0 { (q[l] as i32 + ysv) as u32 } else { ysv as u32 };
+                ye[l * n + i] = if yev < 0 { (q[l] as i32 + yev) as u32 } else { yev as u32 };
+            }
+        }
+        let pidxs = [0u32, 1u32, 2u32];
+        let mut s_hat = vec![0u32; 3 * n];
+        let mut ys_hat = vec![0u32; 3 * n];
+        he_ntt_forward_batch(&s, &mut s_hat, n, &pidxs);
+        he_ntt_forward_batch(&ys, &mut ys_hat, n, &pidxs);
+
+        let mut target = vec![0u32; 3 * n];
+        threshold::he_rns3_poly_mul_acc_simd(&a, &s_hat, Some(&e), false, &mut target, n);
+
+        let mut w_commit = vec![0u32; 3 * n];
+        threshold::he_rns3_poly_mul_acc_simd(&a, &ys_hat, Some(&ye), false, &mut w_commit, n);
+
+        // Sparse ternary challenge c (tau = 36)
+        let mut c_idx = [0u32; 36];
+        let mut c_sgn = [0i8; 36];
+        for t in 0..36 {
+            c_idx[t] = (t as u32 * 113 + 7) % (n as u32);
+            c_sgn[t] = if t % 2 == 0 { 1 } else { -1 };
+        }
+
+        // Responses: z_s = y_s + c*s, z_e = y_e + c*e (mod Q_90)
+        let mut cs = vec![0u32; 3 * n];
+        let mut ce = vec![0u32; 3 * n];
+        zk_lattice::sparse_ternary_mul_rns3(&s, &c_idx, &c_sgn, &mut cs, n);
+        zk_lattice::sparse_ternary_mul_rns3(&e, &c_idx, &c_sgn, &mut ce, n);
+
+        let mut zs = vec![0u32; 3 * n];
+        let mut ze = vec![0u32; 3 * n];
+        for l in 0..3 {
+            for i in 0..n {
+                let mut vs = ys[l * n + i] + cs[l * n + i];
+                if vs >= q[l] { vs -= q[l]; }
+                zs[l * n + i] = vs;
+                let mut ve = ye[l * n + i] + ce[l * n + i];
+                if ve >= q[l] { ve -= q[l]; }
+                ze[l * n + i] = ve;
+            }
+        }
+        assert_eq!(zk_lattice::rns3_check_centered_inf_norm_u90(&zs, 500, 0, 0, n), 1);
+        assert_eq!(zk_lattice::rns3_check_centered_inf_norm_u90(&ze, 600, 0, 0, n), 1);
+        assert_eq!(zk_lattice::rns3_check_centered_inf_norm_u90(&zs, 10, 0, 0, n), 0);
+
+        let mut zs_hat = vec![0u32; 3 * n];
+        he_ntt_forward_batch(&zs, &mut zs_hat, n, &pidxs);
+        let mut w_verified = vec![0u32; 3 * n];
+        zk_lattice::zk_lattice_linear_verify_rns3_simd(
+            &a,
+            &zs_hat,
+            Some(&ze),
+            &c_idx,
+            &c_sgn,
+            &target,
+            false,
+            &mut w_verified,
+            n,
+        );
+        assert_eq!(w_verified, w_commit, "Schnorr-over-R_Q90 verification mismatch");
+    }
+
+    #[test]
+    fn zk_fri_fp4_ntt_coset_lde_merkle_and_fold_identities() {
+        // 1. Verify u^4 - 11 irreducibility & Fp4 inverse exactness
+        let p = zk_fri::ZK_FRI_P;
+        assert_eq!(zk_fri::fp_pow(zk_fri::ZK_FRI_EXT_BETA, (p - 1) / 2), p - 1);
+        let x = zk_fri::Fp4([123456789, 987654321, 42424242, 7777777]);
+        let x_inv = x.inv();
+        assert_eq!(x.mul(x_inv), zk_fri::Fp4::ONE);
+
+        // 2. Verify cyclic F_p NTT roundtrip across sizes 16, 256, 2048
+        for &n in &[16usize, 256, 2048] {
+            let mut v: Vec<u32> = (0..n).map(|i| ((i as u32 * 2654435) + 19) % p).collect();
+            let orig = v.clone();
+            zk_fri::fp_ntt_forward_inplace(&mut v);
+            zk_fri::fp_ntt_inverse_inplace(&mut v);
+            assert_eq!(v, orig, "zk_fri cyclic NTT roundtrip failed for n={}", n);
+        }
+
+        // 3. Verify FRI folding preserves exact low-degree polynomial identity
+        // f(X) = c0 + c1*X + c2*X^2 + c3*X^3 -> folded with beta gives (c0 + beta*c1) + (c2 + beta*c3)*Y
+        let layer_len = 64usize;
+        let shift = zk_fri::ZK_FRI_GEN;
+        let omega = zk_fri::fp_two_adic_root(6);
+        let c = [
+            zk_fri::Fp4([5, 11, 17, 23]),
+            zk_fri::Fp4([7, 13, 19, 29]),
+            zk_fri::Fp4([31, 37, 41, 43]),
+            zk_fri::Fp4([47, 53, 59, 61]),
+        ];
+        let mut evals = vec![0u32; layer_len * 4];
+        let mut xi = shift;
+        for i in 0..layer_len {
+            let x2 = zk_fri::fp_mul(xi, xi);
+            let x3 = zk_fri::fp_mul(x2, xi);
+            let fx = c[0]
+                .add(c[1].mul_base(xi))
+                .add(c[2].mul_base(x2))
+                .add(c[3].mul_base(x3));
+            evals[i * 4..i * 4 + 4].copy_from_slice(&fx.0);
+            xi = zk_fri::fp_mul(xi, omega);
+        }
+        let beta = zk_fri::Fp4([101, 202, 303, 404]);
+        let mut folded = vec![0u32; (layer_len / 2) * 4];
+        zk_fri::fri_fold_layer_fp4(&evals, beta, shift, layer_len, &mut folded);
+
+        let e0 = c[0].add(beta.mul(c[1]));
+        let e1 = c[2].add(beta.mul(c[3]));
+        let mut yi = zk_fri::fp_mul(shift, shift);
+        let omega2 = zk_fri::fp_mul(omega, omega);
+        for i in 0..(layer_len / 2) {
+            let expected = e0.add(e1.mul_base(yi));
+            let got = zk_fri::Fp4([
+                folded[i * 4],
+                folded[i * 4 + 1],
+                folded[i * 4 + 2],
+                folded[i * 4 + 3],
+            ]);
+            assert_eq!(got, expected, "FRI fold mismatch at idx {}", i);
+            yi = zk_fri::fp_mul(yi, omega2);
+        }
+
+        // 4. Verify Merkle tree builder runs deterministically across 64 leaves
+        let rows: Vec<u32> = (0..64 * 4).map(|i| (i as u32) * 17 + 3).collect();
+        let mut leaves = vec![0u8; 64 * 32];
+        zk_fri::merkle_hash_u32_rows_sponge512(&rows, 4, 64, &mut leaves);
+        let mut parents = vec![0u8; 32 * 32];
+        zk_fri::merkle_build_layer_sponge512(&leaves, 32, &mut parents);
+        let expected_p0 = zk_fri::golden_sponge512_hash_chunks(&[b"ZN", &leaves[0..64]]);
+        assert_eq!(&parents[0..32], &expected_p0);
     }
 }
