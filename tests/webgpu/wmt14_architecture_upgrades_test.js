@@ -56,14 +56,18 @@ async function main() {
     for (const fmt of ['gloat32', 'gloat16', 'gloat8', 'i16']) {
         for (const [k, src] of [
             ['fwd', buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: fmt })],
+            ['fwd_golden_cursor', buildMultiLayerSeq2SeqEnergyWGSL({ weightFormat: fmt, enableLearnedGoldenCursor: true, maxGoldenSeqLen: 144 })],
             ['bwd', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt })],
-            ['bwd_exact_adjoint', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true })]
+            ['bwd_exact_adjoint', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true })],
+            ['bwd_lion_boltz16', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true, optimizerMode: 'lion', useBoltzmannTopK16: true })],
+            ['bwd_nesterov_boltz16', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true, optimizerMode: 'nesterov', useBoltzmannTopK16: true })],
+            ['bwd_gain_golden_cursor', buildGpuTrainBackwardAndStepWGSL({ weightFormat: fmt, exactLoopAdjoint: true, optimizerMode: 'nesterov', useBoltzmannTopK16: true, enableInterLayerGain: true, enableLearnedGoldenCursor: true, maxGoldenSeqLen: 144 })]
         ]) {
             const bad = src.match(/\b(f32|f16|vec[234]<f)\b/g);
             assert.equal(bad, null, `Unexpected float token in ${fmt} ${k} WGSL: ${bad}`);
         }
     }
-    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat32, gloat16, gloat8, and i16 (including exactLoopAdjoint).');
+    console.log('[PASS] Zero-float pure-integer WGSL invariant verified across gloat32, gloat16, gloat8, and i16 (including exactLoopAdjoint, Lion, Nesterov, Boltzmann Top-16, Inter-Layer GAIN, and Learned Golden Cursor).');
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'numerak_arch_upgrades_'));
     try {
@@ -677,10 +681,257 @@ async function main() {
                 mfR.destroy();
                 console.log(`[PASS] Stage 5C (${fmt}): StreamNorm + AnchorAdjoint + LoopRowNorm + FarField + 0-ULP ckpt passed (L3Moved=${movedL3}, FFMoved=${movedInFF}, Top1=${ev1.top1}%).`);
             }
+
+            // 5E: Pure-Integer Zero-VRAM Optimizers (Lion & Nesterov) + Top-16 Boltzmann Partition Loss across all 4 formats
+            for (const optMode of ['lion', 'nesterov']) {
+                for (const fmt of ['gloat32', 'gloat16', 'gloat8', 'i16']) {
+                    const mlb = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                        ...common5,
+                        weightFormat: fmt,
+                        enableQuantizedFarField640: true,
+                        optimizerMode: optMode,
+                        lossMode: 'boltzmann_topk16'
+                    });
+                    mlb.tokenizer.attachSharedBpeCodec(codec);
+                    mlb._initWeights(1597);
+                    mlb._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                    const ev0 = await evaluatePackedTopKOnGPU(device, mlb, pkReloaded);
+                    const preLB = (await mlb.readDecodedParamSectionsFromGPU()).sections;
+                    const stepsLB = (fmt === 'gloat32' || fmt === 'gloat16') ? 32 : 16;
+                    await trainStepsOnShardsGPU(device, mlb, Array(stepsLB).fill(pkReloaded), {
+                        maxOptimizerSteps: stepsLB, miniBatchSteps: 32, shuffleSteps: true,
+                        lrCode: (fmt === 'i16' || fmt === 'gloat8') ? 16 : 400,
+                        lrLoop: fmt === 'i16' ? 12 : 300,
+                        lrIn: fmt === 'i16' ? 12 : (fmt === 'gloat8' ? 16 : 240),
+                        boltzmannStepQuantum: 1,
+                        seed: 5588, normalizeCodebookEvery: 0, normalizeTileProjEvery: 0,
+                        normLoopRowsEvery: 2, hiLoopMeanQ6: 68, targetLoopMeanQ6: 62, hiInMeanQ6: 72, targetInMeanQ6: 66
+                    });
+                    const postLB = (await mlb.readDecodedParamSectionsFromGPU()).sections;
+                    const countDiff = (a, b) => {
+                        let c = 0;
+                        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) c++;
+                        return c;
+                    };
+                    const movedInE = countDiff(preLB.wEncInPacked, postLB.wEncInPacked);
+                    const movedInD = countDiff(preLB.wDecInPacked, postLB.wDecInPacked);
+                    const movedL3 = countDiff(preLB.wDecLoopStage3Packed, postLB.wDecLoopStage3Packed);
+                    const movedFF = countDiff(preLB.wEncFarFieldPacked, postLB.wEncFarFieldPacked);
+                    const movedCTok = countDiff(preLB.cTokPacked, postLB.cTokPacked);
+                    assert.ok(movedCTok > 0, `Stage 5E (${optMode}/${fmt}): expected cTok updates under ${optMode}+Boltz16`);
+                    if (fmt === 'gloat32' || fmt === 'gloat16') {
+                        assert.ok(movedInE > 0 && movedInD > 0 && movedL3 > 0 && movedFF > 0,
+                            `Stage 5E (${optMode}/${fmt}): expected all layers to update under ${optMode}+Boltz16, got InE=${movedInE}, InD=${movedInD}, L3=${movedL3}, FF=${movedFF}`);
+                    }
+                    const ev1 = await evaluatePackedTopKOnGPU(device, mlb, pkReloaded);
+                    if (fmt === 'gloat32' || fmt === 'gloat16') {
+                        assert.ok(ev1.top1 > ev0.top1, `Stage 5E (${optMode}/${fmt}): expected ${optMode}+Boltz16 Top-1 to rise (${ev0.top1}% -> ${ev1.top1}%)`);
+                    }
+                    const ckptLB = path.join(tmpRoot, `s5e_${optMode}_${fmt}_ckpt`);
+                    await mlb.saveWeightsToDisk(ckptLB);
+                    await device.queue.onSubmittedWorkDone();
+                    mlb.destroy();
+
+                    // Reload into default inference mode (sgd + hinge3) to verify 0-ULP cross-mode weight compatibility!
+                    const mlbInfer = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                        ...common5,
+                        weightFormat: fmt,
+                        enableQuantizedFarField640: true
+                    });
+                    mlbInfer.tokenizer.attachSharedBpeCodec(codec);
+                    mlbInfer._initWeights(1597);
+                    mlbInfer._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                    assert.equal(mlbInfer.isCheckpointCompatible(ckptLB), true, `Stage 5E (${optMode}/${fmt}): ${optMode}+Boltz16 ckpt must be compatible with default inference pipeline`);
+                    mlbInfer.loadWeightsFromDisk(ckptLB);
+                    const ev2 = await evaluatePackedTopKOnGPU(device, mlbInfer, pkReloaded);
+                    assert.equal(ev2.top1, ev1.top1, `Stage 5E (${optMode}/${fmt}) 0-ULP cross-mode reload Top-1 mismatch`);
+                    assert.equal(ev2.top5, ev1.top5, `Stage 5E (${optMode}/${fmt}) 0-ULP cross-mode reload Top-5 mismatch`);
+                    await device.queue.onSubmittedWorkDone();
+                    mlbInfer.destroy();
+                    console.log(`[PASS] Stage 5E (${optMode}/${fmt}): Zero-VRAM ${optMode} + Top-16 Boltzmann Partition verified (InE=${movedInE}, InD=${movedInD}, L3=${movedL3}, FF=${movedFF}, Top1 ${ev0.top1}% -> ${ev1.top1}%, 0-ULP cross-mode ckpt).`);
+                }
+            }
+
+            // 5F: Inter-Layer Sampled GAIN + GPU-Learned Sliding Golden Cursor (Learned Longer Input, 0 Q-K-V) across all 4 formats + Brain A gloat16
+            {
+                const superLongPair = {
+                    fr: `${longPair.fr} et les délégués régionaux rappellent également que la coopération internationale reste indispensable pour assurer la stabilité financière des infrastructures publiques modernes durant toute la décennie à venir dans chaque capitale européenne`,
+                    en: `${longPair.en} and the regional delegates also recall that international cooperation remains essential to ensure the financial stability of modern public infrastructure throughout the coming decade in every european capital`
+                };
+                const mQkvRef = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                    ...common5,
+                    weightFormat: 'gloat32',
+                    enableQuantizedFarField640: true
+                });
+                mQkvRef.tokenizer.attachSharedBpeCodec(codec);
+                mQkvRef._initWeights(1597);
+                const qkvParams = mQkvRef.totalDenseParameters;
+                mQkvRef.destroy();
+
+                let gloat32SectionsForBrainA = null;
+                let gloat32PkForBrainA = null;
+                let gloat32Top1 = 0;
+
+                for (const fmt of ['gloat32', 'gloat16', 'gloat8', 'i16']) {
+                    const mgc = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                        ...common5,
+                        weightFormat: fmt,
+                        optimizerMode: 'nesterov',
+                        lossMode: 'boltzmann_topk16',
+                        enableInterLayerGain: true,
+                        enableLearnedGoldenCursor: true,
+                        maxGoldenSeqLen: 144
+                    });
+                    assert.equal(mgc.useLearnedFarFieldAttn, false, `Stage 5F (${fmt}): Learned Golden Cursor must disable Q-K-V`);
+                    assert.equal(mgc.farFieldMode, 'golden_cursor');
+                    assert.equal(mgc.cursorParamLen, ((mgc.tileCodeDim >> 4) * 48) + 48);
+
+                    mgc.tokenizer.attachSharedBpeCodec(codec);
+                    mgc._initWeights(1597);
+                    assert.ok(mgc.totalDenseParameters < qkvParams,
+                        `Stage 5F (${fmt}): Golden Cursor params (${mgc.totalDenseParameters}) must be smaller than Q-K-V (${qkvParams})`);
+                    mgc._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+
+                    const pkGC = mgc.packBidirectionalDataset([superLongPair, longPair, ...trainPairs.slice(0, 4)], {
+                        mode: '2way_bilingual', enableMaskedDraft: false
+                    });
+                    assert.ok(pkGC.flatSrcSeqIds && pkGC.flatDecSeqIds && pkGC.goldenSeqStride === 146,
+                        `Stage 5F (${fmt}): expected flatSrcSeqIds & flatDecSeqIds with stride 146`);
+                    // Verify super-long sentence stores >32 source tokens cleanly (no 32-tile truncation!)
+                    let maxPackedSrcLen = 0;
+                    for (let st = 0; st < pkGC.numSteps; st++) {
+                        const sl = pkGC.flatSrcSeqIds[st * pkGC.goldenSeqStride];
+                        if (sl > maxPackedSrcLen) maxPackedSrcLen = sl;
+                    }
+                    assert.ok(maxPackedSrcLen > 32, `Stage 5F (${fmt}): expected super-long sentence length > 32, got ${maxPackedSrcLen}`);
+
+                    // Verify .nmk4 round-trip preserves flatSrcSeqIds & flatDecSeqIds bit-exact
+                    const gcShardPath = path.join(tmpRoot, `stage5f_${fmt}.nmk4`);
+                    writeMacro4ShardFile(gcShardPath, pkGC);
+                    const pkGCReloaded = await readMacro4ShardFileAsync(gcShardPath);
+                    assert.equal(pkGCReloaded.goldenSeqStride, pkGC.goldenSeqStride);
+                    assert.equal(pkGCReloaded.flatSrcSeqIds.length, pkGC.flatSrcSeqIds.length);
+                    assert.equal(pkGCReloaded.flatDecSeqIds.length, pkGC.flatDecSeqIds.length);
+                    for (let i = 0; i < pkGC.flatSrcSeqIds.length; i++) {
+                        assert.equal(pkGCReloaded.flatSrcSeqIds[i], pkGC.flatSrcSeqIds[i]);
+                        assert.equal(pkGCReloaded.flatDecSeqIds[i], pkGC.flatDecSeqIds[i]);
+                    }
+
+                    const ev0 = await evaluatePackedTopKOnGPU(device, mgc, pkGCReloaded);
+                    const preSec = (await mgc.readDecodedParamSectionsFromGPU()).sections;
+                    const stepsGC = (fmt === 'gloat32' || fmt === 'gloat16') ? 32 : 16;
+                    await trainStepsOnShardsGPU(device, mgc, Array(stepsGC).fill(pkGCReloaded), {
+                        maxOptimizerSteps: stepsGC, miniBatchSteps: 32, shuffleSteps: true,
+                        lrCode: (fmt === 'i16' || fmt === 'gloat8') ? 16 : 400,
+                        lrLoop: fmt === 'i16' ? 12 : 300,
+                        lrIn: fmt === 'i16' ? 12 : (fmt === 'gloat8' ? 16 : 240),
+                        boltzmannStepQuantum: 1,
+                        seed: 5599, normalizeCodebookEvery: 0, normalizeTileProjEvery: 0,
+                        normLoopRowsEvery: 2, hiLoopMeanQ6: 68, targetLoopMeanQ6: 62, hiInMeanQ6: 72, targetInMeanQ6: 66
+                    });
+                    const postSec = (await mgc.readDecodedParamSectionsFromGPU()).sections;
+                    const countDiff = (a, b) => {
+                        let c = 0;
+                        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) c++;
+                        return c;
+                    };
+                    const movedEncCur = countDiff(preSec.encCursorParams, postSec.encCursorParams);
+                    const movedDecCur = countDiff(preSec.decCursorParams, postSec.decCursorParams);
+                    const movedL2 = countDiff(preSec.wDecLoopStage2Packed, postSec.wDecLoopStage2Packed);
+                    const movedL3 = countDiff(preSec.wDecLoopStage3Packed, postSec.wDecLoopStage3Packed);
+                    assert.ok(movedEncCur > 0 && movedDecCur > 0,
+                        `Stage 5F (${fmt}): expected Learned Golden Cursor params to train on both sides, got enc=${movedEncCur}, dec=${movedDecCur}`);
+                    assert.ok(movedL2 > 0 && movedL3 > 0,
+                        `Stage 5F (${fmt}): expected Banach loop stages to train with Inter-Layer GAIN, got L2=${movedL2}, L3=${movedL3}`);
+
+                    const gainStats = await mgc.readInterLayerGainStatsGPU(32 * mgc.outputMacroSlots);
+                    assert.ok(gainStats && gainStats.validSlots > 0, `Stage 5F (${fmt}): expected valid Inter-Layer GAIN telemetry slots`);
+                    assert.ok(Number.isFinite(gainStats.meanGainL1) && Number.isFinite(gainStats.meanGainL2) && Number.isFinite(gainStats.meanGainL3));
+
+                    const curStats = await mgc.readLearnedGoldenCursorStatsGPU();
+                    assert.ok(curStats && curStats.maxGoldenSeqLen === 144);
+                    assert.ok(curStats.enc.meanWideSpanTok > curStats.enc.meanNearSpanTok,
+                        `Stage 5F (${fmt}): expected Wide heads to span wider than Near heads`);
+
+                    const ev1 = await evaluatePackedTopKOnGPU(device, mgc, pkGCReloaded);
+                    if (fmt === 'gloat32' || fmt === 'gloat16') {
+                        assert.ok(ev1.top1 > ev0.top1, `Stage 5F (${fmt}): expected Top-1 to rise (${ev0.top1}% -> ${ev1.top1}%)`);
+                    }
+
+                    // Decode smoke test on super-long sentence (>32 tiles)
+                    const decGC = await mgc.translateBidirectionalBatchGPU([superLongPair.fr], {
+                        direction: 'fr->en', beamWidth: 2, useRL: false, useCycleRerank: true, usePass2Gibbs: true
+                    });
+                    assert.equal(decGC.translations.length, 1);
+
+                    // 0-ULP disk checkpoint save & reload
+                    const ckptGC = path.join(tmpRoot, `s5f_${fmt}_ckpt`);
+                    await mgc.saveWeightsToDisk(ckptGC);
+                    if (fmt === 'gloat32') {
+                        gloat32SectionsForBrainA = await mgc.readDecodedParamSectionsFromGPU();
+                        gloat32PkForBrainA = pkGCReloaded;
+                        gloat32Top1 = ev1.top1;
+                    }
+                    await device.queue.onSubmittedWorkDone();
+                    mgc.destroy();
+
+                    const mgcReload = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                        ...common5,
+                        weightFormat: fmt,
+                        enableInterLayerGain: false,
+                        enableLearnedGoldenCursor: true,
+                        maxGoldenSeqLen: 144
+                    });
+                    mgcReload.tokenizer.attachSharedBpeCodec(codec);
+                    mgcReload._initWeights(1597);
+                    mgcReload._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                    assert.equal(mgcReload.isCheckpointCompatible(ckptGC), true, `Stage 5F (${fmt}): ckpt must be compatible on reload`);
+                    mgcReload.loadWeightsFromDisk(ckptGC);
+                    const ev2 = await evaluatePackedTopKOnGPU(device, mgcReload, pkGCReloaded);
+                    assert.equal(ev2.top1, ev1.top1, `Stage 5F (${fmt}) 0-ULP ckpt Top-1 mismatch`);
+                    assert.equal(ev2.top5, ev1.top5, `Stage 5F (${fmt}) 0-ULP ckpt Top-5 mismatch`);
+                    await device.queue.onSubmittedWorkDone();
+                    mgcReload.destroy();
+
+                    console.log(`[PASS] Stage 5F (${fmt}): Inter-Layer GAIN (dG=${gainStats.meanGainL1}/${gainStats.meanGainL2}/${gainStats.meanGainL3}, midTop1=${gainStats.midTop1L1Pct}/${gainStats.midTop1L2Pct}/${gainStats.midTop1L3Pct}%) + GoldenCursor(maxSeq=144, maxSrc=${maxPackedSrcLen}, 0 QKV, encCurMoved=${movedEncCur}, decCurMoved=${movedDecCur}, spans=${curStats.enc.meanNearSpanTok}/${curStats.enc.meanWideSpanTok} tok) Top1 ${ev0.top1}% -> ${ev1.top1}% + 0-ULP ckpt.`);
+                }
+
+                // Brain A zero-retrain gloat32 -> gloat16 projection check for Golden Cursor model
+                const mBrainA = new GoldenGeneralSeq2SeqEnergyPipelineWebGPU({
+                    ...common5,
+                    weightFormat: 'gloat16',
+                    enableLearnedGoldenCursor: true,
+                    maxGoldenSeqLen: 144
+                });
+                mBrainA.tokenizer.attachSharedBpeCodec(codec);
+                mBrainA._initWeights(1597);
+                mBrainA._ensureMetalGpuArena(64, { maxResidentSteps: 256 });
+                const srcQ = gloat32SectionsForBrainA.qScale;
+                const dstQ = mBrainA.g16.qScale;
+                const projSections = {};
+                for (const s of mBrainA._gpuArena.paramSections) {
+                    const arr = gloat32SectionsForBrainA.sections[s.name];
+                    if (!arr) continue;
+                    if (s.dtype === 'uint32') {
+                        const conv = new Int32Array(arr.length);
+                        for (let i = 0; i < arr.length; i++) conv[i] = Math.round((arr[i] * dstQ) / srcQ);
+                        projSections[s.name] = conv;
+                    } else {
+                        projSections[s.name] = new Int32Array(arr);
+                    }
+                }
+                mBrainA.writeEncodedParamSectionsToGPU({ weightFormat: 'gloat16', qScale: dstQ, sections: projSections });
+                const evBrainA = await evaluatePackedTopKOnGPU(device, mBrainA, gloat32PkForBrainA);
+                assert.ok(Math.abs(evBrainA.top1 - gloat32Top1) <= 3.0,
+                    `Stage 5F Brain A gloat16 projection drift too large: gloat32=${gloat32Top1}%, brainA=${evBrainA.top1}%`);
+                await device.queue.onSubmittedWorkDone();
+                mBrainA.destroy();
+                console.log(`[PASS] Stage 5F Brain A (gloat32 -> gloat16 zero-retrain): Top1=${evBrainA.top1}% (vs gloat32=${gloat32Top1}%).`);
+            }
         }
 
         assert.equal(dawnErrs, 0, `Expected 0 Dawn WebGPU errors, got ${dawnErrs}`);
-        console.log('ALL STAGES 1-5 PURE-INTEGER ARCHITECTURAL UPGRADE TESTS PASSED.');
+        console.log('ALL STAGES 1-5F PURE-INTEGER ARCHITECTURAL UPGRADE TESTS PASSED.');
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
